@@ -803,5 +803,128 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
         state.puzzles[0].timeLimitSeconds - 1.5,
       );
     });
+
+    it('navigates moving barriers and consecutive obstacles across seeds 1-20 with zero approach reversals and full 5-gate completion', () => {
+      const dt = 1 / 60;
+
+      for (let seed = 1; seed <= 20; seed += 1) {
+        let state = createInitialMatchState({
+          player2Mode: 'AUTO_RIVAL',
+          seed,
+        });
+
+        const laneCenter = state.config.track.laneCenters.player2;
+        const minX = laneCenter - state.config.track.laneHalfWidth;
+        const maxX = laneCenter + state.config.track.laneHalfWidth;
+
+        let prevX = state.players.player2.position.x;
+        let prevApproachDir = 0;
+        let lastObstacleId: string | null = null;
+        let reversalsDuringApproach = 0;
+        let obstacleHits = 0;
+        let lastHitAt: number | null = null;
+
+        for (let step = 0; step < 60 * 60; step += 1) {
+          if (state.status === 'FINISHED') {
+            break;
+          }
+          const nextState = stepSimulation(state, {}, dt);
+          const p2 = nextState.players.player2;
+
+          expect(p2.position.x).toBeGreaterThanOrEqual(minX - 1e-9);
+          expect(p2.position.x).toBeLessThanOrEqual(maxX + 1e-9);
+
+          if (p2.lastHitAtSeconds !== null && p2.lastHitAtSeconds !== lastHitAt) {
+            lastHitAt = p2.lastHitAtSeconds;
+            obstacleHits += 1;
+          }
+
+          const currentObsId = nextState.autoRivalState.committedObstacleId ?? null;
+          if (currentObsId !== lastObstacleId) {
+            prevApproachDir = 0;
+            lastObstacleId = currentObsId;
+          }
+
+          if (currentObsId !== null) {
+            const dx = p2.position.x - prevX;
+            const dir = Math.abs(dx) > 1e-6 ? Math.sign(dx) : 0;
+            if (dir !== 0 && prevApproachDir !== 0 && dir !== prevApproachDir) {
+              reversalsDuringApproach += 1;
+            }
+            if (dir !== 0) {
+              prevApproachDir = dir;
+            }
+          }
+
+          prevX = p2.position.x;
+          state = nextState;
+        }
+
+        expect(state.status).toBe('FINISHED');
+        expect(state.winnerId).toBe('player2');
+        expect(state.players.player2.checkpoints.every((c) => c.status === 'UNLOCKED')).toBe(
+          true,
+        );
+        expect(obstacleHits).toBe(0);
+        expect(reversalsDuringApproach).toBe(0);
+      }
+    });
+
+    it('recovers forward collisions to +Z and backward collisions to -Z without clipping through obstacles', () => {
+      const base = createInitialMatchState({ player2Mode: 'LOCAL_HUMAN', seed: 1 });
+      const hurdle = base.config.track.obstacles.find((o) => o.id === 'obs-0-hurdle')!;
+      expect(hurdle.z).toBe(-15);
+
+      // Forward collision from +Z side (prevZ = -14.4) recovers to +Z front side (> -15)
+      const frontStart: MatchState = {
+        ...base,
+        players: {
+          ...base.players,
+          player1: {
+            ...base.players.player1,
+            position: { x: -3.5, y: 0, z: -14.4 },
+          },
+        },
+      };
+      const afterFront = stepSimulation(
+        frontStart,
+        { player1: FORWARD_INPUT },
+        MAX_SIMULATION_DT,
+      );
+      expect(afterFront.players.player1.lastHitAtSeconds).not.toBeNull();
+      expect(afterFront.players.player1.staggerRemainingSeconds).toBeGreaterThan(0);
+      expect(afterFront.players.player1.position.z).toBeGreaterThan(hurdle.z);
+
+      // Backward collision from -Z side (prevZ = -15.6) recovers to -Z back side (< -15)
+      const backStart: MatchState = {
+        ...base,
+        players: {
+          ...base.players,
+          player1: {
+            ...base.players.player1,
+            position: { x: -3.5, y: 0, z: -15.6 },
+          },
+        },
+      };
+      const afterBack = stepSimulation(
+        backStart,
+        {
+          player1: {
+            forward: false,
+            backward: true,
+            left: false,
+            right: false,
+            jump: false,
+          },
+        },
+        MAX_SIMULATION_DT,
+      );
+      expect(afterBack.players.player1.lastHitAtSeconds).not.toBeNull();
+      expect(afterBack.players.player1.staggerRemainingSeconds).toBeGreaterThan(0);
+      expect(afterBack.players.player1.position.z).toBeLessThan(hurdle.z);
+      expect(afterBack.players.player1.position.z).toBeGreaterThan(
+        base.config.track.checkpoints[0].z,
+      );
+    });
   });
 });

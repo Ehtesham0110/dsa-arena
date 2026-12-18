@@ -407,12 +407,25 @@ function stepRacingPlayer(
         continue;
       }
 
-      // Collision confirmed: recover safely just in front of obstacle (+Z), bounded to segment
-      const safeRecoveryZ = Math.min(
-        segmentStartZ,
-        obs.z + obs.depth / 2 + PLAYER_HITBOX.halfDepth + 0.08,
-      );
-      rawNextZ = Math.max(rawNextZ, safeRecoveryZ);
+      // Collision confirmed: recover safely on the side the player approached from, bounded to segment
+      const segmentEndZ =
+        cpIndex < track.checkpoints.length
+          ? track.checkpoints[cpIndex].z
+          : track.finishZ;
+      const approachingFromBehind = prevZ < obs.z;
+      if (approachingFromBehind) {
+        const safeBackRecoveryZ = Math.max(
+          segmentEndZ,
+          obs.z - obs.depth / 2 - PLAYER_HITBOX.halfDepth - 0.08,
+        );
+        rawNextZ = Math.min(rawNextZ, safeBackRecoveryZ);
+      } else {
+        const safeFrontRecoveryZ = Math.min(
+          segmentStartZ,
+          obs.z + obs.depth / 2 + PLAYER_HITBOX.halfDepth + 0.08,
+        );
+        rawNextZ = Math.max(rawNextZ, safeFrontRecoveryZ);
+      }
       velocityZ = 0;
       nextStagger = OBSTACLE_STAGGER_SECONDS;
       nextInvuln = OBSTACLE_INVULN_SECONDS;
@@ -463,9 +476,108 @@ function stepRacingPlayer(
   };
 }
 
-function computeAutoRivalInput(state: MatchState, player: PlayerState): PlayerInput {
+const MOVING_BARRIER_APPROACH_DISTANCE = 7.5;
+const MOVING_BARRIER_SAFE_OFFSET = 1.42;
+const MOVING_BARRIER_INNER_STOP_OFFSET = 1.36;
+const MOVING_BARRIER_CLEAR_BACK_MARGIN = 0.05;
+
+function evaluateMovingBarrierSideClearance(
+  obs: MatchState['config']['track']['obstacles'][number],
+  elapsedSeconds: number,
+  tStart: number,
+  tEnd: number,
+  candidateOffsetX: number,
+): number {
+  const combinedHalfWidth = PLAYER_HITBOX.halfWidth + obs.width / 2;
+  const conservativeOffsetX =
+    Math.sign(candidateOffsetX) * MOVING_BARRIER_INNER_STOP_OFFSET;
+  const samples = 5;
+  let minClearance = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < samples; i += 1) {
+    const frac = i / (samples - 1);
+    const sampleTime = elapsedSeconds + tStart + (tEnd - tStart) * frac;
+    const obsOffsetX = getObstacleLaneOffsetX(obs, sampleTime);
+    const clearance = Math.abs(conservativeOffsetX - obsOffsetX) - combinedHalfWidth;
+    if (clearance < minClearance) {
+      minClearance = clearance;
+    }
+  }
+
+  return minClearance;
+}
+
+function chooseMovingBarrierTargetOffset(
+  state: MatchState,
+  player: PlayerState,
+  obs: MatchState['config']['track']['obstacles'][number],
+  distanceAhead: number,
+): number {
+  const { track } = state.config;
+  const laneCenter = track.laneCenters[player.id];
+  const playerOffsetX = player.position.x - laneCenter;
+  const effectiveSpeed = Math.max(
+    0.1,
+    track.forwardSpeed * state.config.autoRival.speedFactor,
+  );
+
+  const overlapHalfZ = obs.depth / 2 + PLAYER_HITBOX.halfDepth;
+  const tStart = Math.max(0, (distanceAhead - overlapHalfZ) / effectiveSpeed);
+  const tEnd = Math.max(tStart, (distanceAhead + overlapHalfZ) / effectiveSpeed);
+
+  const leftOffset = -MOVING_BARRIER_SAFE_OFFSET;
+  const rightOffset = MOVING_BARRIER_SAFE_OFFSET;
+
+  const leftClearance = evaluateMovingBarrierSideClearance(
+    obs,
+    state.elapsedSeconds,
+    tStart,
+    tEnd,
+    leftOffset,
+  );
+  const rightClearance = evaluateMovingBarrierSideClearance(
+    obs,
+    state.elapsedSeconds,
+    tStart,
+    tEnd,
+    rightOffset,
+  );
+
+  const leftReachable =
+    Math.abs(leftOffset - playerOffsetX) / track.strafeSpeed <= tStart + 0.04;
+  const rightReachable =
+    Math.abs(rightOffset - playerOffsetX) / track.strafeSpeed <= tStart + 0.04;
+
+  const leftScore = leftClearance + (leftReachable ? 0 : -10);
+  const rightScore = rightClearance + (rightReachable ? 0 : -10);
+
+  // If both sides offer comfortable clearance and are reachable, keep current lane side
+  if (
+    leftReachable &&
+    rightReachable &&
+    leftClearance >= 0.25 &&
+    rightClearance >= 0.25
+  ) {
+    return playerOffsetX <= 0 ? leftOffset : rightOffset;
+  }
+
+  return leftScore >= rightScore ? leftOffset : rightOffset;
+}
+
+function computeAutoRivalInput(
+  state: MatchState,
+  player: PlayerState,
+): {
+  readonly input: PlayerInput;
+  readonly committedObstacleId: string | null;
+  readonly committedTargetOffsetX: number | null;
+} {
   if (player.status !== 'RACING') {
-    return IDLE_INPUT;
+    return {
+      input: IDLE_INPUT,
+      committedObstacleId: null,
+      committedTargetOffsetX: null,
+    };
   }
 
   const { track } = state.config;
@@ -475,6 +587,14 @@ function computeAutoRivalInput(state: MatchState, player: PlayerState): PlayerIn
   let jump = false;
   let left = false;
   let right = false;
+  let committedObstacleId = state.autoRivalState.committedObstacleId ?? null;
+  let committedTargetOffsetX = state.autoRivalState.committedTargetOffsetX ?? null;
+  let activeMovingBarrier:
+    | {
+        readonly obs: MatchState['config']['track']['obstacles'][number];
+        readonly distanceAhead: number;
+      }
+    | null = null;
 
   for (const obs of track.obstacles) {
     if (obs.segmentIndex !== cpIndex) {
@@ -482,7 +602,12 @@ function computeAutoRivalInput(state: MatchState, player: PlayerState): PlayerIn
     }
 
     const distanceAhead = player.position.z - obs.z;
-    if (distanceAhead < 0) {
+    const clearBackThreshold = -(
+      obs.depth / 2 +
+      PLAYER_HITBOX.halfDepth +
+      MOVING_BARRIER_CLEAR_BACK_MARGIN
+    );
+    if (distanceAhead < clearBackThreshold) {
       continue;
     }
 
@@ -496,24 +621,58 @@ function computeAutoRivalInput(state: MatchState, player: PlayerState): PlayerIn
       jump = true;
     }
 
-    if (obs.kind === 'MOVING_BARRIER' && distanceAhead <= 6.5) {
-      const predictedOffset = getObstacleLaneOffsetX(obs, state.elapsedSeconds + 0.25);
-      const targetOffsetX = predictedOffset >= 0 ? -1.3 : 1.3;
-      const targetX = laneCenter + targetOffsetX;
-      if (player.position.x < targetX - 0.15) {
-        right = true;
-      } else if (player.position.x > targetX + 0.15) {
-        left = true;
-      }
+    if (
+      obs.kind === 'MOVING_BARRIER' &&
+      distanceAhead <= MOVING_BARRIER_APPROACH_DISTANCE &&
+      (!activeMovingBarrier || distanceAhead < activeMovingBarrier.distanceAhead)
+    ) {
+      activeMovingBarrier = { obs, distanceAhead };
     }
   }
 
+  if (activeMovingBarrier && player.staggerRemainingSeconds <= 0) {
+    const { obs, distanceAhead } = activeMovingBarrier;
+    if (committedObstacleId !== obs.id || committedTargetOffsetX === null) {
+      committedObstacleId = obs.id;
+      committedTargetOffsetX = chooseMovingBarrierTargetOffset(
+        state,
+        player,
+        obs,
+        distanceAhead,
+      );
+    }
+
+    const targetX = clamp(
+      laneCenter + committedTargetOffsetX,
+      laneCenter - track.laneHalfWidth,
+      laneCenter + track.laneHalfWidth,
+    );
+
+    // Move monotonically toward the committed lane side without bouncing back
+    if (committedTargetOffsetX < 0) {
+      if (player.position.x > targetX + 0.06) {
+        left = true;
+      }
+    } else if (committedTargetOffsetX > 0) {
+      if (player.position.x < targetX - 0.06) {
+        right = true;
+      }
+    }
+  } else {
+    committedObstacleId = null;
+    committedTargetOffsetX = null;
+  }
+
   return {
-    forward: true,
-    backward: false,
-    left,
-    right,
-    jump,
+    input: {
+      forward: true,
+      backward: false,
+      left,
+      right,
+      jump,
+    },
+    committedObstacleId,
+    committedTargetOffsetX,
   };
 }
 
@@ -752,8 +911,11 @@ export function stepSimulation(
 
   const p1Input = inputs.player1 ?? IDLE_INPUT;
   const isAutoRival = state.player2Mode === 'AUTO_RIVAL';
-  const p2Input: PlayerInput = isAutoRival
+  const autoRivalDecision = isAutoRival
     ? computeAutoRivalInput(state, state.players.player2)
+    : null;
+  const p2Input: PlayerInput = isAutoRival
+    ? autoRivalDecision!.input
     : (inputs.player2 ?? IDLE_INPUT);
 
   // 1. Tick checkpoint timers/cooldowns for players currently waiting at a checkpoint
@@ -771,7 +933,13 @@ export function stepSimulation(
   );
 
   let nextRng = state.rngState;
-  let nextAutoRivalState = state.autoRivalState;
+  let nextAutoRivalState: AutoRivalState = autoRivalDecision
+    ? {
+        ...state.autoRivalState,
+        committedObstacleId: autoRivalDecision.committedObstacleId,
+        committedTargetOffsetX: autoRivalDecision.committedTargetOffsetX,
+      }
+    : state.autoRivalState;
 
   if (isAutoRival && p2Move.enteredCheckpoint) {
     const scheduled = scheduleAutoRivalThink(nextRng, state.config.autoRival, []);
@@ -789,6 +957,8 @@ export function stepSimulation(
       thinkTimerSeconds: 0,
       targetThinkSeconds: 0,
       triedOptionIndices: [],
+      committedObstacleId: null,
+      committedTargetOffsetX: null,
     };
   }
 

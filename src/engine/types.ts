@@ -160,6 +160,8 @@ export interface AutoRivalState {
   readonly thinkTimerSeconds: number;
   readonly targetThinkSeconds: number;
   readonly triedOptionIndices: readonly number[];
+  readonly committedObstacleId?: string | null;
+  readonly committedTargetOffsetX?: number | null;
 }
 
 export interface PlayerState {
