@@ -1,0 +1,666 @@
+import {
+  IDLE_INPUT,
+  MAX_SIMULATION_DT,
+  createInitialMatchState,
+  getPlayerActivePuzzlePrompt,
+  getPlayerTrackProgress,
+  resetMatch,
+  setPlayer2Mode as engineSetPlayer2Mode,
+  stepSimulation,
+  submitPuzzleAnswer,
+} from '../engine';
+import type {
+  AnswerFeedback,
+  CheckpointGateStatus,
+  CreateMatchOptions,
+  Difficulty,
+  MatchState,
+  MatchStatus,
+  Player2Mode,
+  PlayerCheckpointState,
+  PlayerId,
+  PlayerInput,
+  PlayerStatus,
+  PublicPuzzlePrompt,
+  SubmitAnswerRejectReason,
+  TrackConfig,
+  Vec3,
+} from '../engine';
+
+export const DEFAULT_UI_UPDATE_INTERVAL_SECONDS = 0.1;
+
+export interface UnlockedCheckpointBanner {
+  readonly checkpointIndex: number;
+  readonly message: string;
+  readonly explanation?: string;
+}
+
+export interface PlayerUiSnapshot {
+  readonly id: PlayerId;
+  readonly label: string;
+  readonly position: Vec3;
+  readonly velocityZ: number;
+  readonly status: PlayerStatus;
+  readonly progress: number;
+  readonly currentCheckpointIndex: number;
+  readonly timeRemainingSeconds: number;
+  readonly cooldownRemainingSeconds: number;
+  readonly attempts: number;
+  readonly timedOutCount: number;
+  readonly feedback: AnswerFeedback;
+  readonly lastUnlockedCheckpoint: UnlockedCheckpointBanner | null;
+  readonly activeCheckpoint: PlayerCheckpointState | null;
+  readonly checkpoints: readonly PlayerCheckpointState[];
+  readonly activePuzzle: PublicPuzzlePrompt | null;
+  readonly finishTimeSeconds: number | null;
+}
+
+export interface MatchUiSnapshot {
+  readonly status: MatchStatus;
+  readonly elapsedSeconds: number;
+  readonly difficulty: Difficulty;
+  readonly player2Mode: Player2Mode;
+  readonly winnerId: PlayerId | null;
+  readonly checkpointCount: number;
+  readonly track: TrackConfig;
+  readonly players: Readonly<Record<PlayerId, PlayerUiSnapshot>>;
+}
+
+export interface PlayerRenderSnapshot {
+  readonly id: PlayerId;
+  readonly position: Vec3;
+  readonly velocityY: number;
+  readonly velocityZ: number;
+  readonly isGrounded: boolean;
+  readonly staggerRemainingSeconds: number;
+  readonly invulnerableRemainingSeconds: number;
+  readonly lastLandedAtSeconds: number | null;
+  readonly lastHitAtSeconds: number | null;
+  readonly status: PlayerStatus;
+  readonly currentCheckpointIndex: number;
+  readonly checkpointStatuses: readonly CheckpointGateStatus[];
+}
+
+export interface MatchRenderSnapshot {
+  readonly status: MatchStatus;
+  readonly elapsedSeconds: number;
+  readonly player2Mode: Player2Mode;
+  readonly winnerId: PlayerId | null;
+  readonly track: TrackConfig;
+  readonly players: Readonly<Record<PlayerId, PlayerRenderSnapshot>>;
+}
+
+export interface StoreSubmitAnswerResult {
+  readonly accepted: boolean;
+  readonly correct: boolean;
+  readonly unlockedCheckpointIndex: number | null;
+  readonly reason?: SubmitAnswerRejectReason;
+  readonly snapshot: MatchUiSnapshot;
+}
+
+export type MatchStoreListener = (snapshot: MatchUiSnapshot) => void;
+
+export interface KeyboardEventLike {
+  readonly key: string;
+  readonly code?: string;
+  readonly repeat?: boolean;
+  preventDefault?: () => void;
+}
+
+export interface KeyboardEventTarget {
+  addEventListener(type: 'keydown' | 'keyup' | 'blur', listener: (event: any) => void): void;
+  removeEventListener(
+    type: 'keydown' | 'keyup' | 'blur',
+    listener: (event: any) => void,
+  ): void;
+}
+
+export interface MatchStoreOptions extends CreateMatchOptions {
+  /** Minimum interval in seconds between continuous HUD progress/timer notifications (~10 Hz default). */
+  readonly uiUpdateIntervalSeconds?: number;
+}
+
+type Direction = keyof PlayerInput;
+
+interface KeyBinding {
+  readonly playerId: PlayerId;
+  readonly direction: Direction;
+  readonly token: string;
+}
+
+const KEY_BINDINGS: Readonly<Record<string, KeyBinding>> = {
+  // Player 1: WASD + Space (supports KeyboardEvent.code and KeyboardEvent.key)
+  KeyW: { playerId: 'player1', direction: 'forward', token: 'w' },
+  w: { playerId: 'player1', direction: 'forward', token: 'w' },
+  KeyS: { playerId: 'player1', direction: 'backward', token: 's' },
+  s: { playerId: 'player1', direction: 'backward', token: 's' },
+  KeyA: { playerId: 'player1', direction: 'left', token: 'a' },
+  a: { playerId: 'player1', direction: 'left', token: 'a' },
+  KeyD: { playerId: 'player1', direction: 'right', token: 'd' },
+  d: { playerId: 'player1', direction: 'right', token: 'd' },
+  Space: { playerId: 'player1', direction: 'jump', token: 'Space' },
+  ' ': { playerId: 'player1', direction: 'jump', token: 'Space' },
+
+  // Player 2: Arrow keys + Right Shift / Slash / Numpad0
+  ArrowUp: { playerId: 'player2', direction: 'forward', token: 'ArrowUp' },
+  ArrowDown: { playerId: 'player2', direction: 'backward', token: 'ArrowDown' },
+  ArrowLeft: { playerId: 'player2', direction: 'left', token: 'ArrowLeft' },
+  ArrowRight: { playerId: 'player2', direction: 'right', token: 'ArrowRight' },
+  ShiftRight: { playerId: 'player2', direction: 'jump', token: 'ShiftRight' },
+  Slash: { playerId: 'player2', direction: 'jump', token: 'Slash' },
+  '/': { playerId: 'player2', direction: 'jump', token: 'Slash' },
+  Numpad0: { playerId: 'player2', direction: 'jump', token: 'Numpad0' },
+};
+
+const PREVENT_DEFAULT_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Space',
+  ' ',
+]);
+
+function cloneTrackConfig(track: TrackConfig): TrackConfig {
+  return {
+    startZ: track.startZ,
+    finishZ: track.finishZ,
+    laneCenters: { ...track.laneCenters },
+    laneHalfWidth: track.laneHalfWidth,
+    forwardSpeed: track.forwardSpeed,
+    backwardSpeed: track.backwardSpeed,
+    strafeSpeed: track.strafeSpeed,
+    jumpVelocity: track.jumpVelocity,
+    gravity: track.gravity,
+    checkpoints: track.checkpoints.map((cp) => ({ ...cp })),
+    obstacles: track.obstacles.map((obs) => ({ ...obs })),
+  };
+}
+
+function cloneCheckpointState(cp: PlayerCheckpointState): PlayerCheckpointState {
+  return {
+    ...cp,
+    feedback: { ...cp.feedback },
+  };
+}
+
+function buildPlayerUiSnapshot(state: MatchState, playerId: PlayerId): PlayerUiSnapshot {
+  const player = state.players[playerId];
+  const checkpoints = player.checkpoints.map(cloneCheckpointState);
+  const activeCheckpoint = checkpoints[player.currentCheckpointIndex] ?? null;
+  const displayCheckpoint =
+    activeCheckpoint ?? checkpoints[checkpoints.length - 1] ?? null;
+
+  const previousCp =
+    player.currentCheckpointIndex > 0
+      ? checkpoints[player.currentCheckpointIndex - 1] ?? null
+      : null;
+  const lastUnlockedCheckpoint: UnlockedCheckpointBanner | null =
+    previousCp &&
+    previousCp.status === 'UNLOCKED' &&
+    previousCp.feedback.kind === 'UNLOCKED'
+      ? {
+          checkpointIndex: previousCp.checkpointIndex,
+          message: previousCp.feedback.message,
+          explanation: previousCp.feedback.explanation,
+        }
+      : null;
+
+  return {
+    id: player.id,
+    label: player.label,
+    position: { ...player.position },
+    velocityZ: player.velocityZ,
+    status: player.status,
+    progress: getPlayerTrackProgress(state, playerId),
+    currentCheckpointIndex: player.currentCheckpointIndex,
+    timeRemainingSeconds: displayCheckpoint?.timeRemainingSeconds ?? 0,
+    cooldownRemainingSeconds: displayCheckpoint?.cooldownRemainingSeconds ?? 0,
+    attempts: displayCheckpoint?.attempts ?? 0,
+    timedOutCount: displayCheckpoint?.timedOutCount ?? 0,
+    feedback: displayCheckpoint
+      ? { ...displayCheckpoint.feedback }
+      : { kind: 'NONE', message: '' },
+    lastUnlockedCheckpoint,
+    activeCheckpoint,
+    checkpoints,
+    activePuzzle: getPlayerActivePuzzlePrompt(state, playerId),
+    finishTimeSeconds: player.finishTimeSeconds,
+  };
+}
+
+function buildUiSnapshot(state: MatchState): MatchUiSnapshot {
+  return {
+    status: state.status,
+    elapsedSeconds: state.elapsedSeconds,
+    difficulty: state.difficulty,
+    player2Mode: state.player2Mode,
+    winnerId: state.winnerId,
+    checkpointCount: state.config.checkpointCount,
+    track: cloneTrackConfig(state.config.track),
+    players: {
+      player1: buildPlayerUiSnapshot(state, 'player1'),
+      player2: buildPlayerUiSnapshot(state, 'player2'),
+    },
+  };
+}
+
+function buildPlayerRenderSnapshot(
+  state: MatchState,
+  playerId: PlayerId,
+): PlayerRenderSnapshot {
+  const player = state.players[playerId];
+  return {
+    id: player.id,
+    position: { ...player.position },
+    velocityY: player.velocityY,
+    velocityZ: player.velocityZ,
+    isGrounded: player.isGrounded,
+    staggerRemainingSeconds: player.staggerRemainingSeconds,
+    invulnerableRemainingSeconds: player.invulnerableRemainingSeconds,
+    lastLandedAtSeconds: player.lastLandedAtSeconds,
+    lastHitAtSeconds: player.lastHitAtSeconds,
+    status: player.status,
+    currentCheckpointIndex: player.currentCheckpointIndex,
+    checkpointStatuses: player.checkpoints.map((cp) => cp.status),
+  };
+}
+
+function buildRenderSnapshot(state: MatchState): MatchRenderSnapshot {
+  return {
+    status: state.status,
+    elapsedSeconds: state.elapsedSeconds,
+    player2Mode: state.player2Mode,
+    winnerId: state.winnerId,
+    track: cloneTrackConfig(state.config.track),
+    players: {
+      player1: buildPlayerRenderSnapshot(state, 'player1'),
+      player2: buildPlayerRenderSnapshot(state, 'player2'),
+    },
+  };
+}
+
+function hasPlayerDiscreteChange(prev: PlayerUiSnapshot, curr: PlayerUiSnapshot): boolean {
+  if (
+    prev.status !== curr.status ||
+    prev.label !== curr.label ||
+    prev.currentCheckpointIndex !== curr.currentCheckpointIndex ||
+    prev.attempts !== curr.attempts ||
+    prev.timedOutCount !== curr.timedOutCount ||
+    prev.feedback.kind !== curr.feedback.kind ||
+    prev.feedback.message !== curr.feedback.message ||
+    prev.lastUnlockedCheckpoint?.checkpointIndex !==
+      curr.lastUnlockedCheckpoint?.checkpointIndex ||
+    prev.activePuzzle?.id !== curr.activePuzzle?.id ||
+    prev.finishTimeSeconds !== curr.finishTimeSeconds
+  ) {
+    return true;
+  }
+
+  if (prev.checkpoints.length !== curr.checkpoints.length) {
+    return true;
+  }
+
+  for (let i = 0; i < curr.checkpoints.length; i += 1) {
+    if (prev.checkpoints[i].status !== curr.checkpoints[i].status) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function hasDiscreteUiChange(prev: MatchUiSnapshot, curr: MatchUiSnapshot): boolean {
+  return (
+    prev.status !== curr.status ||
+    prev.difficulty !== curr.difficulty ||
+    prev.player2Mode !== curr.player2Mode ||
+    prev.winnerId !== curr.winnerId ||
+    prev.checkpointCount !== curr.checkpointCount ||
+    hasPlayerDiscreteChange(prev.players.player1, curr.players.player1) ||
+    hasPlayerDiscreteChange(prev.players.player2, curr.players.player2)
+  );
+}
+
+function hasPlayerContinuousChange(prev: PlayerUiSnapshot, curr: PlayerUiSnapshot): boolean {
+  return (
+    prev.progress !== curr.progress ||
+    prev.timeRemainingSeconds !== curr.timeRemainingSeconds ||
+    prev.cooldownRemainingSeconds !== curr.cooldownRemainingSeconds
+  );
+}
+
+function hasContinuousUiChange(prev: MatchUiSnapshot, curr: MatchUiSnapshot): boolean {
+  return (
+    hasPlayerContinuousChange(prev.players.player1, curr.players.player1) ||
+    hasPlayerContinuousChange(prev.players.player2, curr.players.player2)
+  );
+}
+
+function resolveKeyBinding(keyOrCode: string): KeyBinding | undefined {
+  if (KEY_BINDINGS[keyOrCode]) {
+    return KEY_BINDINGS[keyOrCode];
+  }
+  if (keyOrCode.length === 1) {
+    return KEY_BINDINGS[keyOrCode.toLowerCase()];
+  }
+  return undefined;
+}
+
+export interface MatchStore {
+  /** Read-only ref exposing sanitized 60 FPS render state for R3F useFrame loops. */
+  readonly renderRef: { readonly current: MatchRenderSnapshot };
+  /** Initializes a new match with optional configuration overrides. */
+  initialize(options?: CreateMatchOptions): MatchUiSnapshot;
+  /** Resets the current match while preserving active configuration unless overridden. */
+  reset(overrides?: CreateMatchOptions): MatchUiSnapshot;
+  /** Advances the pure simulation by `dt` seconds without triggering unnecessary UI re-renders. */
+  step(dt: number, inputOverrides?: Partial<Record<PlayerId, PlayerInput>>): void;
+  /** Submits a checkpoint puzzle answer for a player through the engine. */
+  submitAnswer(playerId: PlayerId, selectedOptionIndex: number): StoreSubmitAnswerResult;
+  /** Switches Player 2 between Auto-Rival and Local 2-Player keyboard control. */
+  setPlayer2Mode(mode: Player2Mode): MatchUiSnapshot;
+  /** Returns the memoized sanitized UI snapshot (safe for React useSyncExternalStore). */
+  getUiSnapshot(): MatchUiSnapshot;
+  /** Returns the memoized sanitized 3D render snapshot (zero answer-key exposure). */
+  getRenderSnapshot(): MatchRenderSnapshot;
+  /** Subscribes to meaningful UI-visible state changes. Returns an unsubscribe callback. */
+  subscribe(listener: MatchStoreListener): () => void;
+  /** Updates a key state (`WASD` / `Arrow*`) and returns true if the key is bound. */
+  setKeyState(keyOrCode: string, pressed: boolean): boolean;
+  /** Sets directional input directly for a player (useful for touch/gamepad/tests). */
+  setPlayerInput(playerId: PlayerId, input: Partial<PlayerInput>): void;
+  /** Clears all held keyboard/directional inputs. */
+  clearInputs(): void;
+  /** Returns a copy of the current directional inputs per player. */
+  getInputs(): Readonly<Record<PlayerId, PlayerInput>>;
+  /** Attaches keydown/keyup/blur listeners and returns a detach cleanup callback. */
+  attachKeyboardListeners(target?: KeyboardEventTarget): () => void;
+}
+
+export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchStore {
+  const { uiUpdateIntervalSeconds: rawThrottle, ...matchOptions } = initialOptions;
+  const uiUpdateIntervalSeconds = Math.max(
+    0,
+    Number.isFinite(rawThrottle) ? rawThrottle! : DEFAULT_UI_UPDATE_INTERVAL_SECONDS,
+  );
+
+  let activePuzzlePool = matchOptions.puzzlePool;
+  let state: MatchState = createInitialMatchState(matchOptions);
+  let cachedUiState: MatchState = state;
+  let cachedUiSnapshot: MatchUiSnapshot = buildUiSnapshot(state);
+  let cachedRenderState: MatchState = state;
+  let cachedRenderSnapshot: MatchRenderSnapshot = buildRenderSnapshot(state);
+  let lastNotifiedSnapshot: MatchUiSnapshot = cachedUiSnapshot;
+  let uiNotifyAccumulatorSeconds = 0;
+
+  const listeners = new Set<MatchStoreListener>();
+  const pressedKeys: Record<PlayerId, Record<Direction, Set<string>>> = {
+    player1: {
+      forward: new Set(),
+      backward: new Set(),
+      left: new Set(),
+      right: new Set(),
+      jump: new Set(),
+    },
+    player2: {
+      forward: new Set(),
+      backward: new Set(),
+      left: new Set(),
+      right: new Set(),
+      jump: new Set(),
+    },
+  };
+
+  let inputs: Record<PlayerId, PlayerInput> = {
+    player1: { ...IDLE_INPUT },
+    player2: { ...IDLE_INPUT },
+  };
+
+  function getUiSnapshot(): MatchUiSnapshot {
+    if (cachedUiState !== state) {
+      cachedUiState = state;
+      cachedUiSnapshot = buildUiSnapshot(state);
+    }
+    return cachedUiSnapshot;
+  }
+
+  function getRenderSnapshot(): MatchRenderSnapshot {
+    if (cachedRenderState !== state) {
+      cachedRenderState = state;
+      cachedRenderSnapshot = buildRenderSnapshot(state);
+    }
+    return cachedRenderSnapshot;
+  }
+
+  function notify(): void {
+    const snapshot = getUiSnapshot();
+    lastNotifiedSnapshot = snapshot;
+    for (const listener of [...listeners]) {
+      listener(snapshot);
+    }
+  }
+
+  function clearInputs(): void {
+    for (const playerId of ['player1', 'player2'] as const) {
+      pressedKeys[playerId].forward.clear();
+      pressedKeys[playerId].backward.clear();
+      pressedKeys[playerId].left.clear();
+      pressedKeys[playerId].right.clear();
+      pressedKeys[playerId].jump.clear();
+    }
+    inputs = {
+      player1: { ...IDLE_INPUT },
+      player2: { ...IDLE_INPUT },
+    };
+  }
+
+  function syncPlayerInputFromKeys(playerId: PlayerId): void {
+    const keys = pressedKeys[playerId];
+    inputs = {
+      ...inputs,
+      [playerId]: {
+        forward: keys.forward.size > 0,
+        backward: keys.backward.size > 0,
+        left: keys.left.size > 0,
+        right: keys.right.size > 0,
+        jump: keys.jump.size > 0,
+      },
+    };
+  }
+
+  function setKeyState(keyOrCode: string, pressed: boolean): boolean {
+    const binding = resolveKeyBinding(keyOrCode);
+    if (!binding) {
+      return false;
+    }
+
+    const keySet = pressedKeys[binding.playerId][binding.direction];
+    if (pressed) {
+      keySet.add(binding.token);
+    } else {
+      keySet.delete(binding.token);
+    }
+
+    syncPlayerInputFromKeys(binding.playerId);
+    return true;
+  }
+
+  function setPlayerInput(playerId: PlayerId, partialInput: Partial<PlayerInput>): void {
+    inputs = {
+      ...inputs,
+      [playerId]: {
+        ...inputs[playerId],
+        ...partialInput,
+      },
+    };
+  }
+
+  function getInputs(): Readonly<Record<PlayerId, PlayerInput>> {
+    return {
+      player1: { ...inputs.player1 },
+      player2: { ...inputs.player2 },
+    };
+  }
+
+  function initialize(options: CreateMatchOptions = {}): MatchUiSnapshot {
+    activePuzzlePool = options.puzzlePool;
+    state = createInitialMatchState(options);
+    clearInputs();
+    uiNotifyAccumulatorSeconds = 0;
+    notify();
+    return getUiSnapshot();
+  }
+
+  function reset(overrides: CreateMatchOptions = {}): MatchUiSnapshot {
+    if (overrides.puzzlePool !== undefined) {
+      activePuzzlePool = overrides.puzzlePool;
+    }
+    state = resetMatch(state, {
+      ...overrides,
+      puzzlePool: activePuzzlePool,
+    });
+    clearInputs();
+    uiNotifyAccumulatorSeconds = 0;
+    notify();
+    return getUiSnapshot();
+  }
+
+  function step(
+    dt: number,
+    inputOverrides?: Partial<Record<PlayerId, PlayerInput>>,
+  ): void {
+    if (!Number.isFinite(dt) || dt <= 0) {
+      return;
+    }
+
+    const resolvedInputs: Partial<Record<PlayerId, PlayerInput>> = {
+      player1: inputOverrides?.player1 ?? inputs.player1,
+      player2: inputOverrides?.player2 ?? inputs.player2,
+    };
+
+    const nextState = stepSimulation(state, resolvedInputs, dt);
+    if (nextState === state) {
+      return;
+    }
+
+    state = nextState;
+    const currentSnapshot = getUiSnapshot();
+
+    if (hasDiscreteUiChange(lastNotifiedSnapshot, currentSnapshot)) {
+      uiNotifyAccumulatorSeconds = 0;
+      notify();
+      return;
+    }
+
+    uiNotifyAccumulatorSeconds += Math.min(dt, MAX_SIMULATION_DT);
+    if (uiNotifyAccumulatorSeconds >= uiUpdateIntervalSeconds) {
+      uiNotifyAccumulatorSeconds = 0;
+      if (hasContinuousUiChange(lastNotifiedSnapshot, currentSnapshot)) {
+        notify();
+      }
+    }
+  }
+
+  function submitAnswer(
+    playerId: PlayerId,
+    selectedOptionIndex: number,
+  ): StoreSubmitAnswerResult {
+    const result = submitPuzzleAnswer(state, playerId, selectedOptionIndex);
+    if (result.state !== state) {
+      state = result.state;
+      uiNotifyAccumulatorSeconds = 0;
+      notify();
+    }
+
+    return {
+      accepted: result.accepted,
+      correct: result.correct,
+      unlockedCheckpointIndex: result.unlockedCheckpointIndex,
+      reason: result.reason,
+      snapshot: getUiSnapshot(),
+    };
+  }
+
+  function setPlayer2Mode(mode: Player2Mode): MatchUiSnapshot {
+    const nextState = engineSetPlayer2Mode(state, mode);
+    if (nextState !== state) {
+      state = nextState;
+      uiNotifyAccumulatorSeconds = 0;
+      notify();
+    }
+    return getUiSnapshot();
+  }
+
+  function subscribe(listener: MatchStoreListener): () => void {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  function attachKeyboardListeners(target?: KeyboardEventTarget): () => void {
+    const resolvedTarget: KeyboardEventTarget | undefined =
+      target ?? (typeof window !== 'undefined' ? window : undefined);
+    if (!resolvedTarget) {
+      return () => {};
+    }
+
+    const onKeyDown = (event: KeyboardEventLike): void => {
+      const keyId = event.code || event.key;
+      const handled = setKeyState(keyId, true) || setKeyState(event.key, true);
+      if (
+        handled &&
+        (PREVENT_DEFAULT_KEYS.has(event.key) || PREVENT_DEFAULT_KEYS.has(keyId))
+      ) {
+        event.preventDefault?.();
+      }
+    };
+
+    const onKeyUp = (event: KeyboardEventLike): void => {
+      const keyId = event.code || event.key;
+      setKeyState(keyId, false);
+      setKeyState(event.key, false);
+    };
+
+    const onBlur = (): void => {
+      clearInputs();
+    };
+
+    resolvedTarget.addEventListener('keydown', onKeyDown);
+    resolvedTarget.addEventListener('keyup', onKeyUp);
+    resolvedTarget.addEventListener('blur', onBlur);
+
+    return () => {
+      resolvedTarget.removeEventListener('keydown', onKeyDown);
+      resolvedTarget.removeEventListener('keyup', onKeyUp);
+      resolvedTarget.removeEventListener('blur', onBlur);
+      clearInputs();
+    };
+  }
+
+  const renderRef = {
+    get current(): MatchRenderSnapshot {
+      return getRenderSnapshot();
+    },
+  };
+
+  return {
+    renderRef,
+    initialize,
+    reset,
+    step,
+    submitAnswer,
+    setPlayer2Mode,
+    getUiSnapshot,
+    getRenderSnapshot,
+    subscribe,
+    setKeyState,
+    setPlayerInput,
+    clearInputs,
+    getInputs,
+    attachKeyboardListeners,
+  };
+}
+
+export const matchStore: MatchStore = createMatchStore();

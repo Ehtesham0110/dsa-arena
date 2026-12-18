@@ -1,0 +1,227 @@
+export type PlayerId = 'player1' | 'player2';
+
+export type Player2Mode = 'AUTO_RIVAL' | 'LOCAL_HUMAN';
+
+export type Difficulty = 'easy' | 'medium' | 'hard';
+
+export type PuzzleCategory =
+  | 'CODE_TRACING'
+  | 'DATA_STRUCTURES'
+  | 'DEBUGGING'
+  | 'ALGORITHM_TRACING'
+  | 'COMPLEXITY';
+
+export type MatchStatus = 'RACING' | 'FINISHED';
+
+export type PlayerStatus = 'RACING' | 'AT_CHECKPOINT' | 'FINISHED';
+
+export type CheckpointGateStatus = 'LOCKED' | 'UNLOCKED';
+
+export type AnswerFeedbackKind = 'NONE' | 'INCORRECT' | 'TIMED_OUT' | 'UNLOCKED';
+
+/**
+ * Configurable timeout behavior when a player's checkpoint puzzle timer reaches 0.
+ *
+ * - 'COOLDOWN_RETRY': Locks submissions for `cooldownSeconds` with TIMED_OUT feedback,
+ *   then resets the puzzle timer so the player can retry without softlocking.
+ * - 'RESPAWN_SEGMENT': Moves the player back to the start of the current track segment
+ *   and sets status to RACING while keeping the checkpoint LOCKED.
+ * - 'HARD_EXPIRE': Keeps timeRemainingSeconds at 0 and blocks further submissions
+ *   until an explicit reset or external handler intervenes.
+ */
+export type TimeoutPolicy =
+  | {
+      mode: 'COOLDOWN_RETRY';
+      cooldownSeconds: number;
+    }
+  | {
+      mode: 'RESPAWN_SEGMENT';
+    }
+  | {
+      mode: 'HARD_EXPIRE';
+    };
+
+export interface PuzzleDefinition {
+  readonly id: string;
+  readonly category: PuzzleCategory;
+  readonly topic: string;
+  readonly difficulty: Difficulty;
+  readonly question: string;
+  readonly codeSnippet?: string;
+  readonly options: readonly string[];
+  readonly correctOptionIndex: number;
+  readonly explanation: string;
+  readonly timeLimitSeconds: number;
+}
+
+/**
+ * Sanitized puzzle view safe for presentation/UI or future client transport
+ * without exposing `correctOptionIndex`.
+ */
+export interface PublicPuzzlePrompt {
+  readonly id: string;
+  readonly category: PuzzleCategory;
+  readonly topic: string;
+  readonly difficulty: Difficulty;
+  readonly question: string;
+  readonly codeSnippet?: string;
+  readonly options: readonly string[];
+  readonly timeLimitSeconds: number;
+}
+
+export interface AdaptiveDifficultyInput {
+  /** Explicit override if a match difficulty is forced (e.g., menu selection or tests). */
+  readonly explicitDifficulty?: Difficulty;
+  /** Combined historical accuracy across participants in [0, 1]. */
+  readonly averageAccuracy?: number;
+  /** Combined MMR / skill rating if available. */
+  readonly averageRating?: number;
+}
+
+export interface Vec3 {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export interface PlayerInput {
+  readonly forward: boolean;
+  readonly backward: boolean;
+  readonly left: boolean;
+  readonly right: boolean;
+  readonly jump?: boolean;
+}
+
+export type ObstacleKind = 'STATIC_HURDLE' | 'MOVING_BARRIER';
+
+export interface TrackObstacle {
+  readonly id: string;
+  readonly segmentIndex: number;
+  readonly kind: ObstacleKind;
+  readonly z: number;
+  /** Offset from each player's lane center X so both lanes share identical layouts. */
+  readonly laneOffsetX: number;
+  readonly width: number;
+  readonly height: number;
+  readonly depth: number;
+  /** Optional horizontal oscillation parameters synchronized to match elapsedSeconds. */
+  readonly moveRangeX?: number;
+  readonly movePeriodSeconds?: number;
+  readonly movePhaseOffset?: number;
+}
+
+export interface TrackCheckpoint {
+  readonly index: number;
+  readonly z: number;
+}
+
+export interface TrackConfig {
+  readonly startZ: number;
+  readonly finishZ: number;
+  readonly laneCenters: Readonly<Record<PlayerId, number>>;
+  readonly laneHalfWidth: number;
+  readonly forwardSpeed: number;
+  readonly backwardSpeed: number;
+  readonly strafeSpeed: number;
+  readonly jumpVelocity: number;
+  readonly gravity: number;
+  readonly checkpoints: readonly TrackCheckpoint[];
+  readonly obstacles: readonly TrackObstacle[];
+}
+
+export interface AnswerFeedback {
+  readonly kind: AnswerFeedbackKind;
+  readonly message: string;
+  readonly explanation?: string;
+}
+
+export interface PlayerCheckpointState {
+  readonly checkpointIndex: number;
+  readonly status: CheckpointGateStatus;
+  readonly timeRemainingSeconds: number;
+  readonly cooldownRemainingSeconds: number;
+  readonly attempts: number;
+  readonly timedOutCount: number;
+  readonly lastSelectedOptionIndex: number | null;
+  readonly feedback: AnswerFeedback;
+}
+
+export interface AutoRivalConfig {
+  /** Speed multiplier in (0, 1] relative to standard player forwardSpeed. */
+  readonly speedFactor: number;
+  /** Probability in [0, 1] that Auto-Rival selects the correct option on an attempt. */
+  readonly accuracy: number;
+  /** Simulated thinking time range in seconds before Auto-Rival submits an answer. */
+  readonly minThinkSeconds: number;
+  readonly maxThinkSeconds: number;
+}
+
+export interface AutoRivalState {
+  readonly thinkTimerSeconds: number;
+  readonly targetThinkSeconds: number;
+  readonly triedOptionIndices: readonly number[];
+}
+
+export interface PlayerState {
+  readonly id: PlayerId;
+  readonly label: string;
+  readonly position: Vec3;
+  readonly velocityY: number;
+  readonly velocityZ: number;
+  readonly isGrounded: boolean;
+  readonly staggerRemainingSeconds: number;
+  readonly invulnerableRemainingSeconds: number;
+  readonly lastLandedAtSeconds: number | null;
+  readonly lastHitAtSeconds: number | null;
+  readonly status: PlayerStatus;
+  readonly currentCheckpointIndex: number;
+  readonly checkpoints: readonly PlayerCheckpointState[];
+  readonly finishTimeSeconds: number | null;
+}
+
+export interface MatchConfig {
+  readonly checkpointCount: number;
+  readonly timeoutPolicy: TimeoutPolicy;
+  readonly autoRival: AutoRivalConfig;
+  readonly track: TrackConfig;
+}
+
+export interface MatchState {
+  readonly status: MatchStatus;
+  readonly elapsedSeconds: number;
+  readonly difficulty: Difficulty;
+  readonly player2Mode: Player2Mode;
+  readonly winnerId: PlayerId | null;
+  readonly rngState: number;
+  readonly config: MatchConfig;
+  readonly puzzles: readonly PuzzleDefinition[];
+  readonly players: Readonly<Record<PlayerId, PlayerState>>;
+  readonly autoRivalState: AutoRivalState;
+}
+
+export type SubmitAnswerRejectReason =
+  | 'MATCH_FINISHED'
+  | 'NOT_AT_CHECKPOINT'
+  | 'ALREADY_UNLOCKED'
+  | 'INVALID_OPTION'
+  | 'TIMER_EXPIRED'
+  | 'COOLDOWN_ACTIVE'
+  | 'DUPLICATE_SUBMISSION';
+
+export interface SubmitAnswerResult {
+  readonly state: MatchState;
+  readonly accepted: boolean;
+  readonly correct: boolean;
+  readonly unlockedCheckpointIndex: number | null;
+  readonly reason?: SubmitAnswerRejectReason;
+}
+
+export interface CreateMatchOptions {
+  readonly checkpointCount?: number;
+  readonly player2Mode?: Player2Mode;
+  readonly adaptiveDifficulty?: AdaptiveDifficultyInput;
+  readonly timeoutPolicy?: TimeoutPolicy;
+  readonly autoRival?: Partial<AutoRivalConfig>;
+  readonly puzzlePool?: readonly PuzzleDefinition[];
+  readonly seed?: number;
+}

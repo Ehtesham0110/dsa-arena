@@ -1,0 +1,796 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  background-color: #0f172a;
+  color: #f8fafc;
+  user-select: none;
+}
+
+.arena-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* =========================================================================
+   TOP RACE HUD
+   ========================================================================= */
+.race-hud {
+  position: absolute;
+  top: 12px;
+  left: 16px;
+  right: 16px;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: minmax(210px, 1fr) auto minmax(210px, 1fr);
+  gap: 12px;
+  align-items: start;
+  pointer-events: none;
+}
+
+.hud-player-card,
+.hud-center-panel {
+  background: rgba(15, 23, 42, 0.8);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 14px;
+  padding: 10px 14px;
+  box-shadow: 0 10px 28px rgba(2, 6, 23, 0.35);
+}
+
+.hud-player-card--p1 {
+  border-top: 3px solid #3b82f6;
+}
+
+.hud-player-card--p2 {
+  border-top: 3px solid #f97316;
+}
+
+.hud-player-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.hud-player-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #ffffff;
+}
+
+.hud-player-badge--p1 {
+  background: #2563eb;
+}
+
+.hud-player-badge--p2 {
+  background: #ea580c;
+}
+
+.hud-player-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.hud-status-pill {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(51, 65, 85, 0.9);
+  color: #cbd5e1;
+}
+
+.hud-status-pill--at_checkpoint {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.hud-status-pill--finished {
+  background: rgba(34, 197, 94, 0.22);
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.45);
+}
+
+.hud-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.95);
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.hud-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 100ms linear;
+}
+
+.hud-progress-fill--p1 {
+  background: linear-gradient(90deg, #2563eb, #60a5fa);
+}
+
+.hud-progress-fill--p2 {
+  background: linear-gradient(90deg, #ea580c, #fb923c);
+}
+
+.hud-player-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.hud-cp-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hud-cp-pip {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  background: rgba(239, 68, 68, 0.7);
+  border: 1px solid rgba(254, 202, 202, 0.4);
+}
+
+.hud-cp-pip--unlocked {
+  background: #22c55e;
+  border-color: #bbf7d0;
+}
+
+.hud-cp-count {
+  margin-left: 3px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+/* Center HUD Control Pill */
+.hud-center-panel {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  min-width: 280px;
+}
+
+.hud-center-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  justify-content: center;
+}
+
+.hud-brand {
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #f8fafc;
+}
+
+.hud-diff-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 6px;
+  letter-spacing: 0.05em;
+}
+
+.hud-diff-badge--easy {
+  background: rgba(34, 197, 94, 0.2);
+  color: #86efac;
+}
+
+.hud-diff-badge--medium {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+
+.hud-diff-badge--hard {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+.hud-timer {
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+  font-weight: 800;
+  color: #e2e8f0;
+  background: rgba(30, 41, 59, 0.9);
+  padding: 2px 8px;
+  border-radius: 7px;
+}
+
+.hud-center-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hud-mode-switch {
+  display: inline-flex;
+  background: rgba(30, 41, 59, 0.95);
+  border-radius: 9px;
+  padding: 3px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.hud-mode-btn {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.hud-mode-btn.is-active {
+  background: #3b82f6;
+  color: #ffffff;
+}
+
+.hud-reset-btn {
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(30, 41, 59, 0.95);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 6px 11px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 100ms ease;
+}
+
+.hud-reset-btn:hover {
+  background: rgba(51, 65, 85, 1);
+}
+
+.hud-reset-btn:active {
+  transform: scale(0.97);
+}
+
+.hud-center-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.hud-controls-hint kbd {
+  background: rgba(51, 65, 85, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+
+.hud-gap-indicator {
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+/* =========================================================================
+   FLOATING PUZZLE PANELS
+   ========================================================================= */
+.puzzle-overlay {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 18px;
+  z-index: 25;
+  pointer-events: none;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 16px;
+}
+
+.puzzle-overlay--single .puzzle-slot--p1 {
+  width: min(560px, 100%);
+}
+
+.puzzle-overlay--dual {
+  justify-content: space-between;
+}
+
+.puzzle-overlay--dual .puzzle-slot {
+  width: min(490px, calc(50% - 8px));
+}
+
+.puzzle-card {
+  pointer-events: auto;
+  background: rgba(15, 23, 42, 0.88);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 16px;
+  padding: 14px 16px;
+  box-shadow: 0 18px 42px rgba(2, 6, 23, 0.5);
+  animation: panel-rise 180ms ease-out;
+}
+
+.puzzle-card--p1 {
+  border-top: 4px solid #3b82f6;
+}
+
+.puzzle-card--p2 {
+  border-top: 4px solid #f97316;
+}
+
+@keyframes panel-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.puzzle-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.puzzle-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.puzzle-player-tag {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 7px;
+  color: #ffffff;
+}
+
+.puzzle-player-tag--p1 {
+  background: #2563eb;
+}
+
+.puzzle-player-tag--p2 {
+  background: #ea580c;
+}
+
+.puzzle-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgba(51, 65, 85, 0.9);
+  color: #e2e8f0;
+}
+
+.puzzle-chip--category {
+  background: rgba(14, 116, 144, 0.32);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #bae6fd;
+}
+
+.puzzle-code {
+  margin: 0 0 10px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-family: 'Cascadia Code', 'Fira Code', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #e2e8f0;
+  overflow-x: auto;
+  max-height: 120px;
+  user-select: text;
+}
+
+.puzzle-chip--easy {
+  background: rgba(34, 197, 94, 0.2);
+  color: #86efac;
+}
+
+.puzzle-chip--medium {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+
+.puzzle-chip--hard {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+.puzzle-gate-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.puzzle-meta-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.puzzle-attempts {
+  font-size: 12px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+.puzzle-timer {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: rgba(30, 41, 59, 0.95);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.puzzle-timer.is-urgent {
+  color: #fca5a5;
+  background: rgba(127, 29, 29, 0.65);
+  border-color: rgba(248, 113, 113, 0.55);
+}
+
+.puzzle-timer.is-cooldown {
+  color: #fcd34d;
+  background: rgba(120, 53, 15, 0.65);
+  border-color: rgba(251, 191, 36, 0.5);
+}
+
+.puzzle-question {
+  margin: 0 0 12px;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.puzzle-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.puzzle-option-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(30, 41, 59, 0.92);
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 90ms ease;
+}
+
+.puzzle-option-btn:hover:not(:disabled) {
+  background: rgba(51, 65, 85, 0.95);
+  border-color: rgba(148, 163, 184, 0.55);
+}
+
+.puzzle-option-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.puzzle-option-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.puzzle-option-btn.is-wrong {
+  border-color: rgba(239, 68, 68, 0.75);
+  background: rgba(127, 29, 29, 0.45);
+}
+
+.puzzle-option-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(71, 85, 105, 0.85);
+  font-size: 11px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.puzzle-option-text {
+  line-height: 1.25;
+}
+
+.puzzle-feedback {
+  margin-top: 10px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.puzzle-feedback--incorrect {
+  background: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+.puzzle-feedback--timed_out {
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+}
+
+/* Unlocked gate banner (non-blocking while player sprints to finish) */
+.puzzle-unlocked-toast {
+  pointer-events: none;
+  background: rgba(6, 78, 59, 0.86);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  border-radius: 13px;
+  padding: 10px 14px;
+  box-shadow: 0 12px 30px rgba(2, 6, 23, 0.4);
+  animation: panel-rise 160ms ease-out;
+}
+
+.puzzle-unlocked-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.puzzle-unlocked-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #a7f3d0;
+}
+
+.puzzle-unlocked-explanation {
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: #ecfdf5;
+}
+
+/* =========================================================================
+   VICTORY OVERLAY
+   ========================================================================= */
+.victory-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(2, 6, 23, 0.45);
+  backdrop-filter: blur(4px);
+}
+
+.victory-card {
+  width: min(520px, 100%);
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 20px;
+  padding: 24px;
+  text-align: center;
+  box-shadow: 0 24px 60px rgba(2, 6, 23, 0.65);
+  animation: panel-rise 200ms ease-out;
+}
+
+.victory-card--p1 {
+  border-top: 5px solid #3b82f6;
+}
+
+.victory-card--p2 {
+  border-top: 5px solid #f97316;
+}
+
+.victory-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #38bdf8;
+  margin-bottom: 6px;
+}
+
+.victory-title {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.victory-subtitle {
+  margin: 6px 0 18px;
+  font-size: 14px;
+  color: #cbd5e1;
+}
+
+.victory-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+  text-align: left;
+}
+
+.victory-stat-box {
+  background: rgba(30, 41, 59, 0.9);
+  border-radius: 12px;
+  padding: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.victory-stat-box--p1 {
+  border-left: 4px solid #3b82f6;
+}
+
+.victory-stat-box--p2 {
+  border-left: 4px solid #f97316;
+}
+
+.victory-stat-name {
+  font-size: 14px;
+  font-weight: 800;
+  margin-bottom: 8px;
+}
+
+.victory-stat-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #cbd5e1;
+  margin-top: 4px;
+}
+
+.victory-rematch-btn {
+  width: 100%;
+  border: none;
+  border-radius: 12px;
+  padding: 12px 18px;
+  font-size: 15px;
+  font-weight: 800;
+  color: #ffffff;
+  background: linear-gradient(135deg, #2563eb, #3b82f6);
+  cursor: pointer;
+  box-shadow: 0 10px 24px rgba(37, 99, 235, 0.35);
+  transition: transform 120ms ease, filter 120ms ease;
+}
+
+.victory-rematch-btn:hover {
+  filter: brightness(1.08);
+}
+
+.victory-rematch-btn:active {
+  transform: scale(0.98);
+}
+
+/* =========================================================================
+   RESPONSIVE ADJUSTMENTS FOR SMALLER LAPTOP VIEWPORTS
+   ========================================================================= */
+@media (max-width: 980px) {
+  .race-hud {
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .hud-center-panel {
+    grid-column: 1 / -1;
+    order: -1;
+    min-width: 0;
+  }
+
+  .puzzle-card {
+    padding: 11px 13px;
+  }
+
+  .puzzle-question {
+    font-size: 14px;
+    margin-bottom: 9px;
+  }
+}
+
+@media (max-width: 760px) {
+  .puzzle-options {
+    grid-template-columns: 1fr;
+  }
+
+  .puzzle-overlay--dual {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .puzzle-overlay--dual .puzzle-slot {
+    width: 100%;
+  }
+}
+
+@media (max-height: 680px) {
+  .race-hud {
+    top: 8px;
+    gap: 8px;
+  }
+
+  .hud-player-card,
+  .hud-center-panel {
+    padding: 8px 11px;
+  }
+
+  .puzzle-overlay {
+    bottom: 10px;
+  }
+
+  .puzzle-card {
+    padding: 10px 13px;
+  }
+
+  .puzzle-question {
+    margin-bottom: 8px;
+    font-size: 13.5px;
+  }
+
+  .puzzle-code {
+    margin-bottom: 8px;
+    padding: 6px 9px;
+    font-size: 11.5px;
+    max-height: 92px;
+  }
+
+  .puzzle-option-btn {
+    padding: 6px 9px;
+    font-size: 12.5px;
+  }
+}
