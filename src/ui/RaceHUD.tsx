@@ -81,7 +81,11 @@ function PlayerProgressCard({
   );
 }
 
-export function RaceHUD() {
+export interface RaceHUDProps {
+  readonly onReturnToLobby?: () => void;
+}
+
+export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
   const snapshot = useMatchSnapshot();
   const p1 = snapshot.players.player1;
   const p2 = snapshot.players.player2;
@@ -145,6 +149,20 @@ export function RaceHUD() {
           >
             Reset
           </button>
+
+          {onReturnToLobby ? (
+            <button
+              type="button"
+              className="hud-reset-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onReturnToLobby();
+              }}
+              data-testid="hud-lobby-btn"
+            >
+              Lobby
+            </button>
+          ) : null}
         </div>
 
         <div className="hud-center-sub">

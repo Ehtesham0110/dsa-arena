@@ -3,6 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { matchStore } from '../bridge/matchStore';
 import type { PlayerId } from '../engine';
+import { CharacterModel } from './CharacterModel';
 import { SHARED_MATERIALS } from './materials';
 
 export interface PlayerAvatarProps {
@@ -23,14 +24,6 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
   const stridePhaseRef = useRef(0);
 
   const isPlayer1 = playerId === 'player1';
-  const bodyMat = isPlayer1 ? SHARED_MATERIALS.p1Body : SHARED_MATERIALS.p2Body;
-  const pantsMat = isPlayer1 ? SHARED_MATERIALS.p1Pants : SHARED_MATERIALS.p2Pants;
-  const badgeMat = isPlayer1
-    ? SHARED_MATERIALS.lane1Light
-    : SHARED_MATERIALS.lane2Light;
-  const markerMat = isPlayer1
-    ? SHARED_MATERIALS.lane1Accent
-    : SHARED_MATERIALS.lane2Accent;
 
   useFrame((state, delta) => {
     const render = matchStore.renderRef.current;
@@ -219,77 +212,15 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
       </mesh>
 
       {/* Blocky Roblox-inspired character rig facing -Z */}
-      <group ref={bodyGroupRef}>
-        {/* Left Leg */}
-        <group ref={leftLegRef} position={[-0.22, 0.72, 0]}>
-          <mesh position={[0, -0.36, 0]} material={pantsMat}>
-            <boxGeometry args={[0.36, 0.72, 0.4]} />
-          </mesh>
-        </group>
-
-        {/* Right Leg */}
-        <group ref={rightLegRef} position={[0.22, 0.72, 0]}>
-          <mesh position={[0, -0.36, 0]} material={pantsMat}>
-            <boxGeometry args={[0.36, 0.72, 0.4]} />
-          </mesh>
-        </group>
-
-        {/* Torso */}
-        <mesh position={[0, 1.16, 0]} material={bodyMat}>
-          <boxGeometry args={[0.88, 0.88, 0.48]} />
-        </mesh>
-
-        {/* Back & Chest Jersey Accent */}
-        <mesh position={[0, 1.18, 0.25]} material={badgeMat}>
-          <boxGeometry args={[0.46, 0.42, 0.04]} />
-        </mesh>
-        <mesh position={[0, 1.18, -0.25]} material={badgeMat}>
-          <boxGeometry args={[0.46, 0.42, 0.04]} />
-        </mesh>
-
-        {/* Left Arm */}
-        <group ref={leftArmRef} position={[-0.62, 1.5, 0]}>
-          <mesh position={[0, -0.34, 0]} material={bodyMat}>
-            <boxGeometry args={[0.3, 0.76, 0.36]} />
-          </mesh>
-          <mesh position={[0, -0.76, 0]} material={SHARED_MATERIALS.skin}>
-            <boxGeometry args={[0.26, 0.16, 0.3]} />
-          </mesh>
-        </group>
-
-        {/* Right Arm */}
-        <group ref={rightArmRef} position={[0.62, 1.5, 0]}>
-          <mesh position={[0, -0.34, 0]} material={bodyMat}>
-            <boxGeometry args={[0.3, 0.76, 0.36]} />
-          </mesh>
-          <mesh position={[0, -0.76, 0]} material={SHARED_MATERIALS.skin}>
-            <boxGeometry args={[0.26, 0.16, 0.3]} />
-          </mesh>
-        </group>
-
-        {/* Head */}
-        <mesh position={[0, 1.9, 0]} material={SHARED_MATERIALS.skin}>
-          <boxGeometry args={[0.62, 0.58, 0.58]} />
-        </mesh>
-
-        {/* Forward Visor (-Z) + Cap Accent */}
-        <mesh position={[0, 1.92, -0.29]} material={SHARED_MATERIALS.visor}>
-          <boxGeometry args={[0.46, 0.16, 0.05]} />
-        </mesh>
-        <mesh position={[0, 2.22, -0.02]} material={bodyMat}>
-          <boxGeometry args={[0.66, 0.12, 0.64]} />
-        </mesh>
-      </group>
-
-      {/* Floating low-poly diamond beacon for clear visibility across lane distance */}
-      <mesh
-        ref={markerRef}
-        position={[0, 2.65, 0]}
-        rotation={[0, 0, Math.PI / 4]}
-        material={markerMat}
-      >
-        <octahedronGeometry args={[0.22, 0]} />
-      </mesh>
+      <CharacterModel
+        playerId={playerId}
+        bodyGroupRef={bodyGroupRef}
+        leftLegRef={leftLegRef}
+        rightLegRef={rightLegRef}
+        leftArmRef={leftArmRef}
+        rightArmRef={rightArmRef}
+        markerRef={markerRef}
+      />
     </group>
   );
 }

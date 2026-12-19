@@ -696,6 +696,12 @@ body,
   margin-top: 4px;
 }
 
+.victory-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
 .victory-rematch-btn {
   width: 100%;
   border: none;
@@ -708,6 +714,27 @@ body,
   cursor: pointer;
   box-shadow: 0 10px 24px rgba(37, 99, 235, 0.35);
   transition: transform 120ms ease, filter 120ms ease;
+}
+
+.victory-lobby-btn {
+  width: 100%;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 12px;
+  padding: 12px 16px;
+  font-size: 14px;
+  font-weight: 800;
+  color: #e0f2fe;
+  background: rgba(15, 23, 42, 0.9);
+  cursor: pointer;
+  transition: transform 120ms ease, background-color 140ms ease;
+}
+
+.victory-lobby-btn:hover {
+  background: rgba(30, 41, 59, 0.95);
+}
+
+.victory-lobby-btn:active {
+  transform: scale(0.98);
 }
 
 .victory-rematch-btn:hover {

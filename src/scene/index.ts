@@ -1,4 +1,5 @@
 export * from './ArenaCanvas';
+export * from './CharacterModel';
 export * from './RaceTrack';
 export * from './TrackObstacles';
 export * from './CheckpointGate';

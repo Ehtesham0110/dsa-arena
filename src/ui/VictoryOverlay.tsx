@@ -6,7 +6,11 @@ function formatFinishTime(seconds: number | null): string {
   return `${seconds.toFixed(2)}s`;
 }
 
-export function VictoryOverlay() {
+export interface VictoryOverlayProps {
+  readonly onReturnToLobby?: () => void;
+}
+
+export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
   const snapshot = useMatchSnapshot();
 
   if (snapshot.status !== 'FINISHED' || !snapshot.winnerId) {
@@ -85,14 +89,30 @@ export function VictoryOverlay() {
           </div>
         </div>
 
-        <button
-          type="button"
-          className="victory-rematch-btn"
-          onClick={handleRematch}
-          data-testid="victory-rematch-btn"
-        >
-          Play Again
-        </button>
+        <div className={onReturnToLobby ? 'victory-actions' : undefined}>
+          <button
+            type="button"
+            className="victory-rematch-btn"
+            onClick={handleRematch}
+            data-testid="victory-rematch-btn"
+          >
+            Play Again
+          </button>
+
+          {onReturnToLobby ? (
+            <button
+              type="button"
+              className="victory-lobby-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onReturnToLobby();
+              }}
+              data-testid="victory-lobby-btn"
+            >
+              Return to Lobby
+            </button>
+          ) : null}
+        </div>
       </div>
     </div>
   );
