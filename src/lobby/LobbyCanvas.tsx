@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import type { CharacterAppearance } from '../profile';
 import { LobbyCharacterPlatform } from './LobbyCharacter';
 import {
   LOBBY_COLORS,
@@ -7,17 +8,18 @@ import {
   getHoloScreenMaterial,
 } from './lobbyMaterials';
 
-function LobbyCameraRig() {
+function LobbyCameraRig({ isGarageMode = false }: { readonly isGarageMode?: boolean }) {
   const { camera } = useThree();
 
   useFrame((state) => {
     const t = state.clock.elapsedTime;
-    camera.position.set(
-      Math.sin(t * 0.32) * 0.14,
-      2.24 + Math.sin(t * 0.5) * 0.04,
-      6.15,
-    );
-    camera.lookAt(0, 1.48, 0);
+    const targetX = isGarageMode ? 0.45 : Math.sin(t * 0.32) * 0.14;
+    const targetY = isGarageMode ? 2.18 : 2.24 + Math.sin(t * 0.5) * 0.04;
+    const targetZ = isGarageMode ? 5.75 : 6.15;
+    camera.position.x += (targetX - camera.position.x) * 0.08;
+    camera.position.y += (targetY - camera.position.y) * 0.08;
+    camera.position.z += (targetZ - camera.position.z) * 0.08;
+    camera.lookAt(isGarageMode ? 0.25 : 0, 1.48, 0);
   });
 
   return null;
@@ -238,7 +240,19 @@ function LobbyArchitecture() {
   );
 }
 
-export function LobbyCanvas() {
+export interface LobbyCanvasProps {
+  readonly appearance?: CharacterAppearance;
+  readonly autoRotate?: boolean;
+  readonly manualRotationOffset?: number;
+  readonly isGarageMode?: boolean;
+}
+
+export function LobbyCanvas({
+  appearance,
+  autoRotate = true,
+  manualRotationOffset = 0,
+  isGarageMode = false,
+}: LobbyCanvasProps = {}) {
   return (
     <Canvas
       dpr={[1, 1.5]}
@@ -253,9 +267,13 @@ export function LobbyCanvas() {
       <directionalLight position={[-5, 3.8, -1]} intensity={0.78} color="#22d3ee" />
       <directionalLight position={[5, 3.6, -1]} intensity={0.62} color="#f97316" />
 
-      <LobbyCameraRig />
+      <LobbyCameraRig isGarageMode={isGarageMode} />
       <LobbyArchitecture />
-      <LobbyCharacterPlatform />
+      <LobbyCharacterPlatform
+        appearance={appearance}
+        autoRotate={autoRotate}
+        manualRotationOffset={manualRotationOffset}
+      />
     </Canvas>
   );
 }

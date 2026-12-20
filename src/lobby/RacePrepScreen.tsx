@@ -3,6 +3,7 @@ import type { SelectedMatchConfig } from './matchConfig';
 
 export interface RacePrepScreenProps {
   readonly config: SelectedMatchConfig;
+  readonly playerName?: string;
   readonly onConfirmRace: () => void;
   readonly onBackToModeSelect: () => void;
   readonly onBackToLobby: () => void;
@@ -10,11 +11,12 @@ export interface RacePrepScreenProps {
 
 export function RacePrepScreen({
   config,
+  playerName,
   onConfirmRace,
   onBackToModeSelect,
   onBackToLobby,
 }: RacePrepScreenProps) {
-  const summary = getMatchSummary(config);
+  const summary = getMatchSummary(config, playerName);
   const isLocal2P = config.mode === 'LOCAL_2_PLAYER';
 
   return (

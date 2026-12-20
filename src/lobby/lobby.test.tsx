@@ -198,7 +198,7 @@ describe('Milestone 3.2: Lobby UI & Friends Panel Integration', () => {
     expect(html).toContain('data-testid="lobby-nav-options"');
 
     expect(html).toContain('RUNNER_01');
-    expect(html).toContain('LVL 12');
+    expect(html).toContain('LVL 1');
     expect(html).toContain('LEADER');
     expect(html).toContain('1 / 4');
 

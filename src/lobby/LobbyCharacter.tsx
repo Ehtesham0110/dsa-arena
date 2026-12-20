@@ -1,13 +1,25 @@
 import { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import type { CharacterAppearance } from '../profile';
 import { CharacterModel, SHARED_MATERIALS } from '../scene';
 import { LOBBY_MATERIALS } from './lobbyMaterials';
 
 const STABILIZER_ANGLES = [Math.PI / 4, (3 * Math.PI) / 4, (5 * Math.PI) / 4, (7 * Math.PI) / 4];
 
-export function LobbyCharacterPlatform() {
+export interface LobbyCharacterPlatformProps {
+  readonly appearance?: CharacterAppearance;
+  readonly autoRotate?: boolean;
+  readonly manualRotationOffset?: number;
+}
+
+export function LobbyCharacterPlatform({
+  appearance,
+  autoRotate = true,
+  manualRotationOffset = 0,
+}: LobbyCharacterPlatformProps = {}) {
   const turntableRef = useRef<THREE.Group>(null);
+  const spinAngleRef = useRef(0);
   const outerRingRef = useRef<THREE.Mesh>(null);
   const bodyGroupRef = useRef<THREE.Group>(null);
   const leftArmRef = useRef<THREE.Group>(null);
@@ -19,9 +31,16 @@ export function LobbyCharacterPlatform() {
     const t = state.clock.elapsedTime;
     const clampedDt = Math.min(delta, 0.05);
 
-    // Subtle platform showcase rotation
+    // Subtle platform showcase rotation + optional manual garage preview angle
     if (turntableRef.current) {
-      turntableRef.current.rotation.y += clampedDt * 0.18;
+      if (autoRotate) {
+        spinAngleRef.current += clampedDt * 0.18;
+      }
+      turntableRef.current.rotation.y = THREE.MathUtils.lerp(
+        turntableRef.current.rotation.y,
+        spinAngleRef.current + manualRotationOffset,
+        1 - Math.exp(-10 * clampedDt),
+      );
     }
 
     if (outerRingRef.current) {
@@ -126,6 +145,7 @@ export function LobbyCharacterPlatform() {
 
           <CharacterModel
             playerId="player1"
+            appearance={appearance}
             bodyGroupRef={bodyGroupRef}
             leftArmRef={leftArmRef}
             rightArmRef={rightArmRef}

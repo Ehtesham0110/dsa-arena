@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { usePlayerProfile } from '../profile';
 import { FriendsPanel } from './FriendsPanel';
 import { MAX_PARTY_SIZE, getPartyReadinessSummary } from './partyState';
 import { partyStore, usePartyState } from './partyStore';
@@ -12,20 +13,29 @@ const NAV_TABS: ReadonlyArray<{ readonly id: LobbyNavTab; readonly label: string
   { id: 'OPTIONS', label: 'OPTIONS' },
 ];
 
-const PLACEHOLDER_MESSAGES: Readonly<Record<Exclude<LobbyNavTab, 'HOME'>, string>> = {
-  GARAGE: 'Garage customization (avatar colors & trails) will unlock in a later milestone.',
+const PLACEHOLDER_MESSAGES: Readonly<Record<'LEADERBOARD' | 'OPTIONS', string>> = {
   LEADERBOARD: 'Global seasonal leaderboards will unlock with online services in a later phase.',
   OPTIONS: 'Audio, keybind remapping, and graphics presets are planned for a later milestone.',
 };
 
 export interface LobbyUIProps {
   readonly onPlay: () => void;
+  readonly onOpenGarage?: () => void;
 }
 
-export function LobbyUI({ onPlay }: LobbyUIProps) {
+export function LobbyUI({ onPlay, onOpenGarage }: LobbyUIProps) {
   const [activeTab, setActiveTab] = useState<LobbyNavTab>('HOME');
   const party = usePartyState();
+  const profile = usePlayerProfile();
   const readiness = getPartyReadinessSummary(party);
+
+  const handleNavClick = (tabId: LobbyNavTab) => {
+    if (tabId === 'GARAGE' && onOpenGarage) {
+      onOpenGarage();
+      return;
+    }
+    setActiveTab(tabId);
+  };
 
   const emptySlotNumbers = Array.from(
     { length: readiness.availableSlots },
@@ -48,7 +58,7 @@ export function LobbyUI({ onPlay }: LobbyUIProps) {
               key={tab.id}
               type="button"
               className={`lobby-nav-btn ${activeTab === tab.id ? 'is-active' : ''}`}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => handleNavClick(tab.id)}
               data-testid={`lobby-nav-${tab.id.toLowerCase()}`}
             >
               {tab.label}
@@ -63,7 +73,7 @@ export function LobbyUI({ onPlay }: LobbyUIProps) {
       </header>
 
       {/* Optional compact notice when clicking placeholder nav tabs */}
-      {activeTab !== 'HOME' ? (
+      {activeTab === 'LEADERBOARD' || activeTab === 'OPTIONS' ? (
         <div
           className="lobby-placeholder-banner"
           role="status"
@@ -86,27 +96,29 @@ export function LobbyUI({ onPlay }: LobbyUIProps) {
       {/* Left Player Info Card */}
       <aside className="lobby-player-card" aria-label="Player profile">
         <div className="lobby-player-header">
-          <span className="lobby-level-badge">LVL 12</span>
+          <span className="lobby-level-badge" data-testid="lobby-level">
+            LVL {profile.level}
+          </span>
           <div>
             <div className="lobby-player-name" data-testid="lobby-username">
-              RUNNER_01
+              {profile.username}
             </div>
-            <div className="lobby-player-rank">CYBER SPRINTER · LOCAL</div>
+            <div className="lobby-player-rank">LOCAL RACER</div>
           </div>
         </div>
 
-        <div className="lobby-stats-grid">
+        <div className="lobby-stats-grid" title="Persistent race stats are not tracked yet">
           <div className="lobby-stat-item">
             <span className="lobby-stat-label">RACES</span>
-            <strong className="lobby-stat-value">18</strong>
+            <strong className="lobby-stat-value">—</strong>
           </div>
           <div className="lobby-stat-item">
             <span className="lobby-stat-label">WINS</span>
-            <strong className="lobby-stat-value">11</strong>
+            <strong className="lobby-stat-value">—</strong>
           </div>
           <div className="lobby-stat-item">
             <span className="lobby-stat-label">DSA ACC</span>
-            <strong className="lobby-stat-value">84%</strong>
+            <strong className="lobby-stat-value">—</strong>
           </div>
         </div>
       </aside>
@@ -145,7 +157,9 @@ export function LobbyUI({ onPlay }: LobbyUIProps) {
 
                 <div className="lobby-slot-info">
                   <div className="lobby-slot-name-row">
-                    <span className="lobby-slot-name">{member.name}</span>
+                    <span className="lobby-slot-name">
+                      {member.isHost ? profile.username : member.name}
+                    </span>
                     {member.isHost ? (
                       <span className="lobby-leader-tag" data-testid="party-leader-badge">
                         LEADER

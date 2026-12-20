@@ -3,6 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { matchStore } from '../bridge/matchStore';
 import type { PlayerId } from '../engine';
+import { usePlayerProfile } from '../profile';
 import { CharacterModel } from './CharacterModel';
 import { SHARED_MATERIALS } from './materials';
 
@@ -24,6 +25,9 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
   const stridePhaseRef = useRef(0);
 
   const isPlayer1 = playerId === 'player1';
+  const profile = usePlayerProfile();
+  // Only Player 1 uses the local customized appearance; Player 2 stays on shared coral materials
+  const appearance = isPlayer1 ? profile.appearance : undefined;
 
   useFrame((state, delta) => {
     const render = matchStore.renderRef.current;
@@ -214,6 +218,7 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
       {/* Blocky Roblox-inspired character rig facing -Z */}
       <CharacterModel
         playerId={playerId}
+        appearance={appearance}
         bodyGroupRef={bodyGroupRef}
         leftLegRef={leftLegRef}
         rightLegRef={rightLegRef}

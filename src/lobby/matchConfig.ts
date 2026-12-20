@@ -169,7 +169,10 @@ export function formatDifficultyInitial(difficulty: Difficulty): string {
   return 'H';
 }
 
-export function getMatchSummary(config: SelectedMatchConfig): MatchConfigSummary {
+export function getMatchSummary(
+  config: SelectedMatchConfig,
+  player1Name: string = LOCAL_HOST_NAME,
+): MatchConfigSummary {
   const modeOption = getGameModeOption(config.mode);
   const diffOption = getDifficultyOption(config.difficulty);
   const checkpointLabels = CHECKPOINT_CATEGORY_ORDER.slice(0, config.checkpointCount).map(
@@ -184,7 +187,7 @@ export function getMatchSummary(config: SelectedMatchConfig): MatchConfigSummary
     gateDifficulties: diffOption.gateDifficulties,
     checkpointCount: config.checkpointCount,
     checkpointLabels,
-    player1Label: `${LOCAL_HOST_NAME} (Blue Lane)`,
+    player1Label: `${player1Name} (Blue Lane)`,
     opponentLabel: `${modeOption.opponentLabel ?? 'Opponent'} (Coral Lane)`,
   };
 }

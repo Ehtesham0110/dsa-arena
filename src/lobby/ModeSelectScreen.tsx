@@ -10,6 +10,7 @@ import type { GameModeId, SelectedMatchConfig } from './matchConfig';
 
 export interface ModeSelectScreenProps {
   readonly config: SelectedMatchConfig;
+  readonly playerName?: string;
   readonly onSelectMode: (modeId: GameModeId) => void;
   readonly onSelectDifficulty: (difficulty: Difficulty) => void;
   readonly onContinue: () => void;
@@ -18,12 +19,13 @@ export interface ModeSelectScreenProps {
 
 export function ModeSelectScreen({
   config,
+  playerName,
   onSelectMode,
   onSelectDifficulty,
   onContinue,
   onBackToLobby,
 }: ModeSelectScreenProps) {
-  const summary = getMatchSummary(config);
+  const summary = getMatchSummary(config, playerName);
   const canContinue = isSupportedGameMode(config.mode);
 
   return (

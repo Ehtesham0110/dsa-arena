@@ -3,6 +3,7 @@ export * from './LobbyCharacter';
 export * from './LobbyScreen';
 export * from './LobbyUI';
 export * from './FriendsPanel';
+export * from './GarageScreen';
 export * from './ModeSelectScreen';
 export * from './RacePrepScreen';
 export * from './matchConfig';
