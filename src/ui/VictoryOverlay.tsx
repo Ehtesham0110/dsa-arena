@@ -1,4 +1,11 @@
 import { matchStore } from '../bridge/matchStore';
+import {
+  buildCompletedMatchInput,
+  getLevelProgress,
+  processCompletedMatch,
+  summarizeMatchLearning,
+  useProgressionSnapshot,
+} from '../progression';
 import { useMatchSnapshot } from './useMatchSnapshot';
 
 function formatFinishTime(seconds: number | null): string {
@@ -12,6 +19,7 @@ export interface VictoryOverlayProps {
 
 export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
   const snapshot = useMatchSnapshot();
+  const progression = useProgressionSnapshot();
 
   if (snapshot.status !== 'FINISHED' || !snapshot.winnerId) {
     return null;
@@ -22,6 +30,57 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
   const p2 = snapshot.players.player2;
   const isP1Winner = snapshot.winnerId === 'player1';
 
+  // Use the persisted record when App has already recorded this match, or derive
+  // deterministically via the pure progression processor if rendered standalone.
+  const recordedMatch = progression.state.history.find(
+    (entry) => entry.matchId === snapshot.matchId,
+  );
+  const derivedPreview = recordedMatch
+    ? null
+    : processCompletedMatch(
+        progression.state,
+        buildCompletedMatchInput(snapshot, 'player1'),
+      );
+
+  const outcome =
+    recordedMatch?.result ??
+    derivedPreview?.record?.result ??
+    (isP1Winner ? 'WIN' : 'LOSS');
+  const xpBreakdown = recordedMatch?.xpBreakdown ?? derivedPreview?.xpBreakdown ?? null;
+  const levelProgress = recordedMatch
+    ? progression.levelProgress
+    : derivedPreview?.rewarded
+      ? getLevelProgress(derivedPreview.state.totalXp)
+      : progression.levelProgress;
+
+  const previousLevel = recordedMatch
+    ? getLevelProgress(
+        Math.max(0, progression.levelProgress.totalXp - recordedMatch.xpAwarded),
+      ).level
+    : (derivedPreview?.previousLevel ?? progression.levelProgress.level);
+  const leveledUp = levelProgress.level > previousLevel;
+
+  const p1GatesCleared =
+    recordedMatch?.gatesCleared ??
+    p1.checkpoints.filter((c) => c.status === 'UNLOCKED').length;
+  const p1QuestionsAttempted =
+    recordedMatch?.questionsAttempted ??
+    p1.checkpoints.reduce((sum, c) => sum + c.attempts, 0);
+  const p1CorrectAnswers = recordedMatch?.correctAnswers ?? p1GatesCleared;
+  const completedInput = recordedMatch
+    ? null
+    : buildCompletedMatchInput(snapshot, 'player1');
+  const learningSummary = summarizeMatchLearning(
+    recordedMatch?.questionOutcomes ??
+      derivedPreview?.record?.questionOutcomes ??
+      completedInput?.questionOutcomes,
+    p1QuestionsAttempted,
+    p1CorrectAnswers,
+  );
+  const revisionNotes = learningSummary.struggledTopics.slice(0, 2);
+  const isSessionOnly =
+    !progression.persistence.persisted || progression.persistence.storageUnavailable;
+
   const handleRematch = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
     matchStore.reset();
@@ -30,12 +89,171 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
   return (
     <div className="victory-backdrop" role="dialog" aria-modal="true" data-testid="victory-overlay">
       <div className={`victory-card victory-card--${isP1Winner ? 'p1' : 'p2'}`}>
-        <div className="victory-kicker">MATCH COMPLETE</div>
+        <div className="victory-top-badges">
+          <div className="victory-kicker">MATCH COMPLETE</div>
+          <span
+            className={`victory-outcome-pill ${
+              outcome === 'WIN' ? 'is-win' : 'is-loss'
+            }`}
+            data-testid="victory-outcome"
+          >
+            {outcome}
+          </span>
+        </div>
+
         <h1 className="victory-title">{winner.label} Wins!</h1>
         <p className="victory-subtitle">
           Finished in {formatFinishTime(winner.finishTimeSeconds)} · Difficulty:{' '}
           <strong>{snapshot.difficulty.toUpperCase()}</strong>
         </p>
+
+        {xpBreakdown ? (
+          <section className="victory-progression-box" aria-label="Match progression rewards">
+            <div className="victory-xp-header">
+              <div className="victory-xp-earned-wrap">
+                <span className="victory-xp-label">XP EARNED</span>
+                <strong className="victory-xp-earned" data-testid="victory-xp-earned">
+                  +{xpBreakdown.totalXp} XP
+                </strong>
+              </div>
+
+              <div className="victory-level-pill-wrap">
+                {leveledUp ? (
+                  <span className="victory-levelup-tag" data-testid="victory-levelup-badge">
+                    LEVEL UP!
+                  </span>
+                ) : null}
+                <span className="victory-level-badge" data-testid="victory-level">
+                  LVL {levelProgress.level}
+                </span>
+                <span className="victory-total-xp" data-testid="victory-total-xp">
+                  {levelProgress.totalXp} Total XP
+                </span>
+              </div>
+            </div>
+
+            <div className="victory-xp-progress">
+              <div className="victory-xp-progress-meta">
+                <span>
+                  {levelProgress.xpIntoLevel} / {levelProgress.xpRequiredForNextLevel} XP
+                </span>
+                <span>
+                  {levelProgress.xpToNextLevel} XP to LVL {levelProgress.level + 1}
+                </span>
+              </div>
+              <div
+                className="victory-xp-track"
+                role="progressbar"
+                aria-label="Updated level XP progress"
+                aria-valuenow={levelProgress.progressPercent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <div
+                  className="victory-xp-fill"
+                  style={{ width: `${levelProgress.progressPercent}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="victory-xp-breakdown" data-testid="victory-xp-breakdown">
+              <div className="victory-breakdown-item">
+                <span>Correct Answers ({p1CorrectAnswers})</span>
+                <strong>+{xpBreakdown.correctAnswerXp} XP</strong>
+              </div>
+              <div className="victory-breakdown-item">
+                <span>Race Completion</span>
+                <strong>+{xpBreakdown.completionXp} XP</strong>
+              </div>
+              <div className="victory-breakdown-item">
+                <span>Victory Bonus</span>
+                <strong>+{xpBreakdown.victoryBonusXp} XP</strong>
+              </div>
+            </div>
+
+            {isSessionOnly ? (
+              <div
+                className="progression-session-notice victory-persistence-notice"
+                role="status"
+                data-testid="victory-persistence-warning"
+              >
+                Session-only mode: browser storage is unavailable, so earned XP will not
+                persist after closing this tab.
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
+        <section
+          className="victory-learning-box"
+          aria-label="Post-race DSA learning summary"
+          data-testid="victory-learning-summary"
+        >
+          <div className="victory-learning-header">
+            <span className="victory-learning-title">DSA LEARNING SUMMARY</span>
+            <span
+              className="victory-learning-accuracy"
+              data-testid="victory-match-accuracy"
+            >
+              Accuracy:{' '}
+              <strong>
+                {learningSummary.matchAccuracyPercent === null
+                  ? '—'
+                  : `${learningSummary.matchAccuracyPercent}%`}
+              </strong>{' '}
+              ({learningSummary.correctAnswers}/{learningSummary.questionsAttempted})
+            </span>
+          </div>
+
+          {learningSummary.questionsAttempted === 0 ? (
+            <p className="victory-learning-empty" data-testid="victory-learning-empty">
+              No checkpoint questions were attempted in this race.
+            </p>
+          ) : (
+            <div className="victory-learning-body">
+              {learningSummary.masteredTopics.length > 0 ? (
+                <div className="victory-topic-group" data-testid="victory-mastered-topics">
+                  <span className="victory-topic-label">Strong Topics</span>
+                  <div className="victory-topic-chips">
+                    {learningSummary.masteredTopics.map((topic) => (
+                      <span key={topic} className="victory-topic-chip is-strong">
+                        {topic}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {learningSummary.struggledTopics.length > 0 ? (
+                <div className="victory-topic-group" data-testid="victory-struggled-topics">
+                  <span className="victory-topic-label">Needs Review</span>
+                  <div className="victory-topic-chips">
+                    {learningSummary.struggledTopics.map((item, idx) => (
+                      <span
+                        key={`${item.topic}-${idx}`}
+                        className="victory-topic-chip is-review"
+                      >
+                        {item.topic} ({item.solved ? `${item.attempts} tries` : 'Missed'})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {revisionNotes.length > 0 ? (
+                <div className="victory-revision-notes" data-testid="victory-revision-notes">
+                  {revisionNotes.map((item, idx) => (
+                    <p key={`${item.topic}-note-${idx}`} className="victory-revision-item">
+                      <strong>{item.topic}:</strong>{' '}
+                      {item.explanation ??
+                        `Solved in ${item.attempts} attempts — review core ${item.topic} concepts.`}
+                    </p>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          )}
+        </section>
 
         <div className="victory-stats-grid">
           <div className="victory-stat-box victory-stat-box--p1">
@@ -51,14 +269,13 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
             <div className="victory-stat-row">
               <span>Gates Cleared</span>
               <strong>
-                {p1.checkpoints.filter((c) => c.status === 'UNLOCKED').length}/
-                {snapshot.checkpointCount}
+                {p1GatesCleared}/{snapshot.checkpointCount}
               </strong>
             </div>
             <div className="victory-stat-row">
-              <span>Total Attempts</span>
+              <span>Questions</span>
               <strong>
-                {p1.checkpoints.reduce((sum, c) => sum + c.attempts, 0)}
+                {p1CorrectAnswers}/{p1QuestionsAttempted} correct
               </strong>
             </div>
           </div>

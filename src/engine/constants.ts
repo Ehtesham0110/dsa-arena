@@ -29,6 +29,25 @@ export const PUZZLE_CATEGORY_LABELS: Readonly<Record<PuzzleCategory, string>> = 
   COMPLEXITY: 'Time & Space Complexity',
 };
 
+export const DSA_TOPICS = [
+  'Arrays',
+  'Linked Lists',
+  'Stacks and Queues',
+  'Trees',
+  'Heaps',
+  'Graphs',
+  'Disjoint Set Union',
+  'Sorting',
+  'Searching',
+  'Recursion',
+  'Two Pointers',
+  'Dynamic Programming',
+  'Bit Manipulation',
+  'Loops & Conditionals',
+  'Time Complexity',
+  'Space Complexity',
+] as const;
+
 export const DIFFICULTY_PROGRESSION: Readonly<Record<Difficulty, readonly Difficulty[]>> = {
   easy: ['easy', 'easy', 'medium', 'medium', 'hard'],
   medium: ['easy', 'medium', 'medium', 'hard', 'hard'],

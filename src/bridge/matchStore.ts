@@ -22,6 +22,7 @@ import type {
   PlayerInput,
   PlayerStatus,
   PublicPuzzlePrompt,
+  PuzzleCategory,
   SubmitAnswerRejectReason,
   TrackConfig,
   Vec3,
@@ -55,13 +56,30 @@ export interface PlayerUiSnapshot {
   readonly finishTimeSeconds: number | null;
 }
 
+export interface MatchCheckpointPuzzleMeta {
+  readonly checkpointIndex: number;
+  readonly id: string;
+  readonly category: PuzzleCategory;
+  readonly topic: string;
+  readonly difficulty: Difficulty;
+  readonly question: string;
+  /** Revealed only after the match finishes so active gates never leak explanations. */
+  readonly explanation?: string;
+}
+
 export interface MatchUiSnapshot {
+  readonly matchId: string;
+  readonly startedAt: string;
+  readonly completedAt: string | null;
+  readonly initialPlayer2Mode: Player2Mode;
+  readonly initialDifficulty: Difficulty;
   readonly status: MatchStatus;
   readonly elapsedSeconds: number;
   readonly difficulty: Difficulty;
   readonly player2Mode: Player2Mode;
   readonly winnerId: PlayerId | null;
   readonly checkpointCount: number;
+  readonly checkpointPuzzles: readonly MatchCheckpointPuzzleMeta[];
   readonly track: TrackConfig;
   readonly players: Readonly<Record<PlayerId, PlayerUiSnapshot>>;
 }
@@ -118,6 +136,18 @@ export interface KeyboardEventTarget {
 export interface MatchStoreOptions extends CreateMatchOptions {
   /** Minimum interval in seconds between continuous HUD progress/timer notifications (~10 Hz default). */
   readonly uiUpdateIntervalSeconds?: number;
+  /** Optional custom match ID generator (useful for deterministic unit tests). */
+  readonly createMatchId?: () => string;
+  /** Optional ISO timestamp provider (useful for deterministic unit tests). */
+  readonly getTimestamp?: () => string;
+}
+
+interface ActiveMatchMetadata {
+  readonly matchId: string;
+  readonly startedAt: string;
+  readonly completedAt: string | null;
+  readonly initialPlayer2Mode: Player2Mode;
+  readonly initialDifficulty: Difficulty;
 }
 
 type Direction = keyof PlayerInput;
@@ -229,14 +259,36 @@ function buildPlayerUiSnapshot(state: MatchState, playerId: PlayerId): PlayerUiS
   };
 }
 
-function buildUiSnapshot(state: MatchState): MatchUiSnapshot {
+function buildCheckpointPuzzles(state: MatchState): readonly MatchCheckpointPuzzleMeta[] {
+  const isFinished = state.status === 'FINISHED';
+  return state.puzzles.map((puzzle, index) => ({
+    checkpointIndex: index,
+    id: puzzle.id,
+    category: puzzle.category,
+    topic: puzzle.topic,
+    difficulty: puzzle.difficulty,
+    question: puzzle.question,
+    ...(isFinished ? { explanation: puzzle.explanation } : {}),
+  }));
+}
+
+function buildUiSnapshot(
+  state: MatchState,
+  metadata: ActiveMatchMetadata,
+): MatchUiSnapshot {
   return {
+    matchId: metadata.matchId,
+    startedAt: metadata.startedAt,
+    completedAt: metadata.completedAt,
+    initialPlayer2Mode: metadata.initialPlayer2Mode,
+    initialDifficulty: metadata.initialDifficulty,
     status: state.status,
     elapsedSeconds: state.elapsedSeconds,
     difficulty: state.difficulty,
     player2Mode: state.player2Mode,
     winnerId: state.winnerId,
     checkpointCount: state.config.checkpointCount,
+    checkpointPuzzles: buildCheckpointPuzzles(state),
     track: cloneTrackConfig(state.config.track),
     players: {
       player1: buildPlayerUiSnapshot(state, 'player1'),
@@ -312,6 +364,8 @@ function hasPlayerDiscreteChange(prev: PlayerUiSnapshot, curr: PlayerUiSnapshot)
 
 function hasDiscreteUiChange(prev: MatchUiSnapshot, curr: MatchUiSnapshot): boolean {
   return (
+    prev.matchId !== curr.matchId ||
+    prev.completedAt !== curr.completedAt ||
     prev.status !== curr.status ||
     prev.difficulty !== curr.difficulty ||
     prev.player2Mode !== curr.player2Mode ||
@@ -378,17 +432,56 @@ export interface MatchStore {
   attachKeyboardListeners(target?: KeyboardEventTarget): () => void;
 }
 
+let fallbackMatchSequence = 0;
+
+function createDefaultMatchId(): string {
+  const randomUuid =
+    typeof globalThis.crypto !== 'undefined' &&
+    typeof globalThis.crypto.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : null;
+  if (randomUuid) {
+    return randomUuid;
+  }
+
+  fallbackMatchSequence += 1;
+  const timePart = Date.now().toString(36);
+  const randPart = Math.random().toString(36).slice(2, 10);
+  return `match-${fallbackMatchSequence}-${timePart}-${randPart}`;
+}
+
+function defaultGetTimestamp(): string {
+  return new Date().toISOString();
+}
+
 export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchStore {
-  const { uiUpdateIntervalSeconds: rawThrottle, ...matchOptions } = initialOptions;
+  const {
+    uiUpdateIntervalSeconds: rawThrottle,
+    createMatchId = createDefaultMatchId,
+    getTimestamp = defaultGetTimestamp,
+    ...matchOptions
+  } = initialOptions;
   const uiUpdateIntervalSeconds = Math.max(
     0,
     Number.isFinite(rawThrottle) ? rawThrottle! : DEFAULT_UI_UPDATE_INTERVAL_SECONDS,
   );
 
+  function createMatchMetadata(nextState: MatchState): ActiveMatchMetadata {
+    return {
+      matchId: createMatchId(),
+      startedAt: getTimestamp(),
+      completedAt: nextState.status === 'FINISHED' ? getTimestamp() : null,
+      initialPlayer2Mode: nextState.player2Mode,
+      initialDifficulty: nextState.difficulty,
+    };
+  }
+
   let activePuzzlePool = matchOptions.puzzlePool;
   let state: MatchState = createInitialMatchState(matchOptions);
+  let matchMetadata: ActiveMatchMetadata = createMatchMetadata(state);
   let cachedUiState: MatchState = state;
-  let cachedUiSnapshot: MatchUiSnapshot = buildUiSnapshot(state);
+  let cachedUiMetadata: ActiveMatchMetadata = matchMetadata;
+  let cachedUiSnapshot: MatchUiSnapshot = buildUiSnapshot(state, matchMetadata);
   let cachedRenderState: MatchState = state;
   let cachedRenderSnapshot: MatchRenderSnapshot = buildRenderSnapshot(state);
   let lastNotifiedSnapshot: MatchUiSnapshot = cachedUiSnapshot;
@@ -418,9 +511,10 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
   };
 
   function getUiSnapshot(): MatchUiSnapshot {
-    if (cachedUiState !== state) {
+    if (cachedUiState !== state || cachedUiMetadata !== matchMetadata) {
       cachedUiState = state;
-      cachedUiSnapshot = buildUiSnapshot(state);
+      cachedUiMetadata = matchMetadata;
+      cachedUiSnapshot = buildUiSnapshot(state, matchMetadata);
     }
     return cachedUiSnapshot;
   }
@@ -506,6 +600,7 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
   function initialize(options: CreateMatchOptions = {}): MatchUiSnapshot {
     activePuzzlePool = options.puzzlePool;
     state = createInitialMatchState(options);
+    matchMetadata = createMatchMetadata(state);
     clearInputs();
     uiNotifyAccumulatorSeconds = 0;
     notify();
@@ -520,6 +615,7 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       ...overrides,
       puzzlePool: activePuzzlePool,
     });
+    matchMetadata = createMatchMetadata(state);
     clearInputs();
     uiNotifyAccumulatorSeconds = 0;
     notify();
@@ -544,7 +640,18 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       return;
     }
 
+    const prevStatus = state.status;
     state = nextState;
+    if (
+      prevStatus !== 'FINISHED' &&
+      state.status === 'FINISHED' &&
+      matchMetadata.completedAt === null
+    ) {
+      matchMetadata = {
+        ...matchMetadata,
+        completedAt: getTimestamp(),
+      };
+    }
     const currentSnapshot = getUiSnapshot();
 
     if (hasDiscreteUiChange(lastNotifiedSnapshot, currentSnapshot)) {

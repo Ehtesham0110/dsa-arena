@@ -2,6 +2,7 @@ export * from './LobbyCanvas';
 export * from './LobbyCharacter';
 export * from './LobbyScreen';
 export * from './LobbyUI';
+export * from './MatchHistoryDrawer';
 export * from './FriendsPanel';
 export * from './GarageScreen';
 export * from './ModeSelectScreen';

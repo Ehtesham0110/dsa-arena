@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { matchStore } from './bridge/matchStore';
 import type { Difficulty } from './engine';
 import {
@@ -16,6 +16,7 @@ import type { GameModeId, SelectedMatchConfig } from './lobby';
 import './lobby/lobby.css';
 import { profileStore, usePlayerProfile } from './profile';
 import type { CharacterAppearance } from './profile';
+import { progressionStore } from './progression';
 import { ArenaCanvas } from './scene';
 import { FloatingPuzzlePanel, RaceHUD, VictoryOverlay } from './ui';
 
@@ -31,6 +32,19 @@ export function App() {
     useState<CharacterAppearance>(() => ({ ...profile.appearance }));
   const [garageAutoRotate, setGarageAutoRotate] = useState(true);
   const [garageRotationOffset, setGarageRotationOffset] = useState(0);
+
+  // Record genuinely completed matches exactly once into persistent local progression
+  useEffect(() => {
+    const initial = matchStore.getUiSnapshot();
+    if (initial.status === 'FINISHED') {
+      progressionStore.recordMatchSnapshot(initial);
+    }
+    return matchStore.subscribe((snapshot) => {
+      if (snapshot.status === 'FINISHED') {
+        progressionStore.recordMatchSnapshot(snapshot);
+      }
+    });
+  }, []);
 
   const handleOpenGarage = () => {
     setGarageDraftAppearance({ ...profile.appearance });

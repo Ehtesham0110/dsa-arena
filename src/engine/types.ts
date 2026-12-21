@@ -1,8 +1,12 @@
+import type { DSA_TOPICS } from './constants';
+
 export type PlayerId = 'player1' | 'player2';
 
 export type Player2Mode = 'AUTO_RIVAL' | 'LOCAL_HUMAN';
 
 export type Difficulty = 'easy' | 'medium' | 'hard';
+
+export type DsaTopic = (typeof DSA_TOPICS)[number];
 
 export type PuzzleCategory =
   | 'CODE_TRACING'
@@ -10,6 +14,18 @@ export type PuzzleCategory =
   | 'DEBUGGING'
   | 'ALGORITHM_TRACING'
   | 'COMPLEXITY';
+
+export interface PuzzleValidationError {
+  readonly puzzleId: string;
+  readonly index: number;
+  readonly field: string;
+  readonly message: string;
+}
+
+export interface PuzzleValidationResult {
+  readonly valid: boolean;
+  readonly errors: readonly PuzzleValidationError[];
+}
 
 export type MatchStatus = 'RACING' | 'FINISHED';
 

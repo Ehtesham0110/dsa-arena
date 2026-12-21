@@ -1,4 +1,10 @@
-import type { Difficulty, MatchStatus, Player2Mode, PlayerId } from '../engine/types';
+import type {
+  Difficulty,
+  MatchStatus,
+  Player2Mode,
+  PlayerId,
+  PuzzleCategory,
+} from '../engine/types';
 
 export type MatchOutcome = 'WIN' | 'LOSS';
 
@@ -34,6 +40,54 @@ export interface LevelProgress {
   readonly nextLevelThresholdXp: number;
 }
 
+export interface MatchQuestionOutcome {
+  readonly checkpointIndex: number;
+  readonly puzzleId: string;
+  readonly category: PuzzleCategory;
+  readonly topic: string;
+  readonly difficulty: Difficulty;
+  readonly question: string;
+  readonly explanation?: string;
+  readonly attempts: number;
+  readonly correct: boolean;
+  readonly timedOutCount: number;
+}
+
+export interface LearningDimensionStats {
+  readonly attempted: number;
+  readonly correct: number;
+  readonly accuracyPercent: number | null;
+}
+
+export interface LearningAnalyticsState {
+  /** Number of completed matches with genuine topic/category/difficulty breakdown. */
+  readonly trackedMatches: number;
+  /** Number of legacy/unclassified matches predating topic-level tracking. */
+  readonly legacyUnclassifiedMatches: number;
+  readonly byTopic: Readonly<Record<string, LearningDimensionStats>>;
+  readonly byCategory: Readonly<Partial<Record<PuzzleCategory, LearningDimensionStats>>>;
+  readonly byDifficulty: Readonly<Partial<Record<Difficulty, LearningDimensionStats>>>;
+}
+
+export interface StruggledTopicInsight {
+  readonly topic: string;
+  readonly category: PuzzleCategory;
+  readonly difficulty: Difficulty;
+  readonly attempts: number;
+  readonly solved: boolean;
+  readonly timedOutCount: number;
+  readonly explanation?: string;
+}
+
+export interface MatchLearningSummary {
+  readonly hasTopicBreakdown: boolean;
+  readonly questionsAttempted: number;
+  readonly correctAnswers: number;
+  readonly matchAccuracyPercent: number | null;
+  readonly masteredTopics: readonly string[];
+  readonly struggledTopics: readonly StruggledTopicInsight[];
+}
+
 export interface CompletedMatchInput {
   readonly matchId: string;
   readonly completedAt: string;
@@ -47,6 +101,7 @@ export interface CompletedMatchInput {
   readonly gatesCleared: number;
   readonly questionsAttempted: number;
   readonly correctAnswers: number;
+  readonly questionOutcomes?: readonly MatchQuestionOutcome[];
 }
 
 export interface XpBreakdown {
@@ -69,6 +124,7 @@ export interface MatchHistoryRecord {
   readonly correctAnswers: number;
   readonly xpAwarded: number;
   readonly xpBreakdown: XpBreakdown;
+  readonly questionOutcomes?: readonly MatchQuestionOutcome[];
 }
 
 export interface ProgressionStats {
@@ -88,6 +144,8 @@ export interface ProgressionState {
   readonly history: readonly MatchHistoryRecord[];
   /** Cumulative lifetime statistics across all rewarded matches. */
   readonly stats: ProgressionStats;
+  /** Topic-, category-, and difficulty-wise learning analytics from genuine match attempts. */
+  readonly learning: LearningAnalyticsState;
 }
 
 export type ProcessMatchRejectReason =

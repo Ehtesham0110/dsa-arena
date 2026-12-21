@@ -1,10 +1,17 @@
 import { MILESTONE_PUZZLES } from '../data/milestonePuzzles';
-import { CHECKPOINT_CATEGORY_ORDER, DIFFICULTY_PROGRESSION } from './constants';
+import {
+  CHECKPOINT_CATEGORY_ORDER,
+  DIFFICULTY_PROGRESSION,
+  DSA_TOPICS,
+} from './constants';
 import type {
   AdaptiveDifficultyInput,
   Difficulty,
   PublicPuzzlePrompt,
+  PuzzleCategory,
   PuzzleDefinition,
+  PuzzleValidationError,
+  PuzzleValidationResult,
 } from './types';
 
 const DEFAULT_SEED = 0x5f3759df;
@@ -102,24 +109,192 @@ export function selectMatchDifficulty(input?: AdaptiveDifficultyInput): Difficul
   return 'easy';
 }
 
-function validatePuzzlePool(pool: readonly PuzzleDefinition[]): void {
-  if (pool.length === 0) {
-    throw new Error('Puzzle pool must contain at least one puzzle.');
+const VALID_DIFFICULTIES = new Set<Difficulty>(['easy', 'medium', 'hard']);
+const VALID_CATEGORIES = new Set<PuzzleCategory>(CHECKPOINT_CATEGORY_ORDER);
+const CANONICAL_TOPICS = new Set<string>(DSA_TOPICS);
+
+export interface ValidatePuzzleOptions {
+  /** When true, `topic` must belong to the canonical `DSA_TOPICS` list. */
+  readonly requireCanonicalTopic?: boolean;
+}
+
+export function isCanonicalDsaTopic(topic: string): boolean {
+  return CANONICAL_TOPICS.has(topic);
+}
+
+export function validatePuzzleDefinition(
+  puzzle: PuzzleDefinition,
+  index = 0,
+  options: ValidatePuzzleOptions = {},
+): readonly PuzzleValidationError[] {
+  const errors: PuzzleValidationError[] = [];
+  const puzzleId = typeof puzzle.id === 'string' && puzzle.id.trim() ? puzzle.id.trim() : `<index:${index}>`;
+
+  if (typeof puzzle.id !== 'string' || !puzzle.id.trim()) {
+    errors.push({
+      puzzleId,
+      index,
+      field: 'id',
+      message: 'Puzzle id must be a non-empty string.',
+    });
   }
-  for (const puzzle of pool) {
-    if (puzzle.options.length < 2) {
-      throw new Error(`Puzzle "${puzzle.id}" must have at least 2 options.`);
+
+  if (!VALID_CATEGORIES.has(puzzle.category)) {
+    errors.push({
+      puzzleId,
+      index,
+      field: 'category',
+      message: `Invalid puzzle category "${String(puzzle.category)}".`,
+    });
+  }
+
+  if (!VALID_DIFFICULTIES.has(puzzle.difficulty)) {
+    errors.push({
+      puzzleId,
+      index,
+      field: 'difficulty',
+      message: `Invalid puzzle difficulty "${String(puzzle.difficulty)}".`,
+    });
+  }
+
+  if (typeof puzzle.topic !== 'string' || !puzzle.topic.trim()) {
+    errors.push({
+      puzzleId,
+      index,
+      field: 'topic',
+      message: 'Puzzle topic must be a non-empty string.',
+    });
+  } else if (options.requireCanonicalTopic && !CANONICAL_TOPICS.has(puzzle.topic)) {
+    errors.push({
+      puzzleId,
+      index,
+      field: 'topic',
+      message: `Topic "${puzzle.topic}" is not a canonical DSA topic.`,
+    });
+  }
+
+  if (typeof puzzle.question !== 'string' || !puzzle.question.trim()) {
+    errors.push({
+      puzzleId,
+      index,
+      field: 'question',
+      message: 'Puzzle question must be non-empty.',
+    });
+  }
+
+  if (!Array.isArray(puzzle.options) || puzzle.options.length < 2) {
+    errors.push({
+      puzzleId,
+      index,
+      field: 'options',
+      message: 'Puzzle must have at least 2 options.',
+    });
+  } else {
+    const seenOptions = new Set<string>();
+    puzzle.options.forEach((opt, optIdx) => {
+      if (typeof opt !== 'string' || !opt.trim()) {
+        errors.push({
+          puzzleId,
+          index,
+          field: `options[${optIdx}]`,
+          message: `Option at index ${optIdx} must be non-empty.`,
+        });
+        return;
+      }
+      const normalized = opt.trim().toLowerCase();
+      if (seenOptions.has(normalized)) {
+        errors.push({
+          puzzleId,
+          index,
+          field: `options[${optIdx}]`,
+          message: `Duplicate option "${opt}" detected.`,
+        });
+      } else {
+        seenOptions.add(normalized);
+      }
+    });
+  }
+
+  if (
+    !Number.isInteger(puzzle.correctOptionIndex) ||
+    puzzle.correctOptionIndex < 0 ||
+    !Array.isArray(puzzle.options) ||
+    puzzle.correctOptionIndex >= puzzle.options.length
+  ) {
+    errors.push({
+      puzzleId,
+      index,
+      field: 'correctOptionIndex',
+      message: 'Puzzle has an out-of-range correctOptionIndex.',
+    });
+  }
+
+  if (typeof puzzle.explanation !== 'string' || !puzzle.explanation.trim()) {
+    errors.push({
+      puzzleId,
+      index,
+      field: 'explanation',
+      message: 'Puzzle explanation must be non-empty.',
+    });
+  }
+
+  if (!Number.isFinite(puzzle.timeLimitSeconds) || puzzle.timeLimitSeconds <= 0) {
+    errors.push({
+      puzzleId,
+      index,
+      field: 'timeLimitSeconds',
+      message: 'Puzzle must have a positive timeLimitSeconds.',
+    });
+  }
+
+  return errors;
+}
+
+export function validatePuzzleBank(
+  pool: readonly PuzzleDefinition[],
+  options: ValidatePuzzleOptions = {},
+): PuzzleValidationResult {
+  const errors: PuzzleValidationError[] = [];
+
+  if (pool.length === 0) {
+    errors.push({
+      puzzleId: '<bank>',
+      index: -1,
+      field: 'pool',
+      message: 'Puzzle pool must contain at least one puzzle.',
+    });
+    return { valid: false, errors };
+  }
+
+  const seenIds = new Set<string>();
+  pool.forEach((puzzle, index) => {
+    errors.push(...validatePuzzleDefinition(puzzle, index, options));
+
+    if (typeof puzzle.id === 'string' && puzzle.id.trim()) {
+      const normalizedId = puzzle.id.trim();
+      if (seenIds.has(normalizedId)) {
+        errors.push({
+          puzzleId: normalizedId,
+          index,
+          field: 'id',
+          message: `Duplicate puzzle id "${normalizedId}".`,
+        });
+      } else {
+        seenIds.add(normalizedId);
+      }
     }
-    if (
-      !Number.isInteger(puzzle.correctOptionIndex) ||
-      puzzle.correctOptionIndex < 0 ||
-      puzzle.correctOptionIndex >= puzzle.options.length
-    ) {
-      throw new Error(`Puzzle "${puzzle.id}" has an out-of-range correctOptionIndex.`);
-    }
-    if (!Number.isFinite(puzzle.timeLimitSeconds) || puzzle.timeLimitSeconds <= 0) {
-      throw new Error(`Puzzle "${puzzle.id}" must have a positive timeLimitSeconds.`);
-    }
+  });
+
+  return {
+    valid: errors.length === 0,
+    errors,
+  };
+}
+
+function validatePuzzlePool(pool: readonly PuzzleDefinition[]): void {
+  const result = validatePuzzleBank(pool);
+  if (!result.valid) {
+    throw new Error(result.errors[0].message);
   }
 }
 

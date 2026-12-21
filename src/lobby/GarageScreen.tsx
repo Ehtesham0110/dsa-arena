@@ -10,6 +10,7 @@ import {
   validateUsername,
 } from '../profile';
 import type { CharacterAppearance, PlayerProfile } from '../profile';
+import { useProgressionSnapshot } from '../progression';
 
 export interface GarageScreenProps {
   readonly savedProfile: PlayerProfile;
@@ -40,6 +41,9 @@ export function GarageScreen({
   onResetAppearance,
   onBackToLobby,
 }: GarageScreenProps) {
+  const progression = useProgressionSnapshot();
+  const { levelProgress, persistence } = progression;
+  const { stats } = progression.state;
   const [usernameDraft, setUsernameDraft] = useState(savedProfile.username);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -102,11 +106,16 @@ export function GarageScreen({
 
         <div className="garage-level-row">
           <span className="lobby-level-badge" data-testid="garage-level">
-            LVL {savedProfile.level}
+            LVL {levelProgress.level}
           </span>
           <div>
             <div className="garage-rank-title">LOCAL RACER</div>
-            <div className="garage-rank-sub">Saved in this browser only</div>
+            <div className="garage-rank-sub">
+              {levelProgress.totalXp} XP ·{' '}
+              {!persistence.persisted || persistence.storageUnavailable
+                ? 'Session-only storage'
+                : 'Saved in this browser'}
+            </div>
           </div>
         </div>
 
@@ -137,10 +146,11 @@ export function GarageScreen({
         </div>
 
         <div className="garage-stats-note">
-          <div className="garage-stats-note-title">MATCH STATISTICS</div>
+          <div className="garage-stats-note-title">PROGRESSION SUMMARY</div>
           <p>
-            Persistent wins and accuracy are not tracked yet—only your display name and
-            racer appearance are saved locally.
+            {stats.totalMatches} {stats.totalMatches === 1 ? 'match' : 'matches'} ·{' '}
+            {stats.wins}W / {stats.losses}L · Accuracy:{' '}
+            {stats.accuracyPercent === null ? '—' : `${stats.accuracyPercent}%`}
           </p>
         </div>
 

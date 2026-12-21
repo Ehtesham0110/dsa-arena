@@ -1,3 +1,7 @@
+import {
+  createEmptyLearningAnalytics,
+  updateLearningAnalytics,
+} from './learningAnalytics';
 import type {
   CompletedMatchInput,
   LevelCurveConfig,
@@ -37,6 +41,7 @@ export function createInitialProgressionState(): ProgressionState {
     rewardedMatchIds: [],
     history: [],
     stats: createEmptyProgressionStats(),
+    learning: createEmptyLearningAnalytics(),
   };
 }
 
@@ -107,6 +112,35 @@ export function validateCompletedMatchInput(
       (!Number.isFinite(input.completionTimeSeconds) || input.completionTimeSeconds < 0))
   ) {
     return 'INVALID_COUNTS';
+  }
+
+  if (input.questionOutcomes !== undefined) {
+    let sumAttempts = 0;
+    let sumCorrect = 0;
+    for (const outcome of input.questionOutcomes) {
+      if (
+        !isNonNegativeInteger(outcome.checkpointIndex) ||
+        !isNonNegativeInteger(outcome.attempts) ||
+        !isNonNegativeInteger(outcome.timedOutCount) ||
+        typeof outcome.puzzleId !== 'string' ||
+        !outcome.puzzleId.trim() ||
+        typeof outcome.topic !== 'string' ||
+        !outcome.topic.trim() ||
+        (outcome.correct && outcome.attempts <= 0)
+      ) {
+        return 'INVALID_COUNTS';
+      }
+      sumAttempts += outcome.attempts;
+      if (outcome.correct) {
+        sumCorrect += 1;
+      }
+    }
+    if (
+      sumAttempts !== input.questionsAttempted ||
+      sumCorrect !== input.correctAnswers
+    ) {
+      return 'INVALID_COUNTS';
+    }
   }
 
   return null;
@@ -215,6 +249,11 @@ export function processCompletedMatch(
     correctAnswers: input.correctAnswers,
     xpAwarded: xpBreakdown.totalXp,
     xpBreakdown,
+    ...(input.questionOutcomes
+      ? {
+          questionOutcomes: input.questionOutcomes.map((item) => ({ ...item })),
+        }
+      : {}),
   };
 
   const nextTotalXp = state.totalXp + xpBreakdown.totalXp;
@@ -224,6 +263,7 @@ export function processCompletedMatch(
     rewardedMatchIds: [normalizedMatchId, ...state.rewardedMatchIds],
     history: appendHistoryRecord(state.history, record, maxHistoryRecords),
     stats: updateStatsWithRecord(state.stats, record),
+    learning: updateLearningAnalytics(state.learning, input.questionOutcomes),
   };
 
   return {

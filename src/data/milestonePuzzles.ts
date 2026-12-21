@@ -9,7 +9,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
     category: 'CODE_TRACING',
     topic: 'Loops & Conditionals',
     difficulty: 'easy',
-    question: 'What value of `sum` does this loop print at the end?',
+    question: 'What value does `sum` hold after this loop finishes?',
     codeSnippet: [
       'let sum = 0;',
       'for (let i = 1; i <= 4; i++) {',
@@ -25,7 +25,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'trace-easy-stack',
     category: 'CODE_TRACING',
-    topic: 'Stack Operations',
+    topic: 'Stacks and Queues',
     difficulty: 'easy',
     question: 'What is the final contents of stack `st` (bottom to top)?',
     codeSnippet: [
@@ -102,7 +102,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'ds-easy-stack-lifo',
     category: 'DATA_STRUCTURES',
-    topic: 'Stacks',
+    topic: 'Stacks and Queues',
     difficulty: 'easy',
     question:
       'Which data structure strictly follows the LIFO (Last-In, First-Out) principle?',
@@ -115,7 +115,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'ds-easy-queue-fifo',
     category: 'DATA_STRUCTURES',
-    topic: 'Queues',
+    topic: 'Stacks and Queues',
     difficulty: 'easy',
     question:
       'Which data structure follows the FIFO (First-In, First-Out) principle?',
@@ -154,7 +154,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'ds-med-bfs-queue',
     category: 'DATA_STRUCTURES',
-    topic: 'Graph Traversal',
+    topic: 'Stacks and Queues',
     difficulty: 'medium',
     question:
       'Which auxiliary data structure powers standard Breadth-First Search (BFS) level-order exploration?',
@@ -184,7 +184,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'debug-easy-loop-bounds',
     category: 'DEBUGGING',
-    topic: 'Off-by-One Bug',
+    topic: 'Arrays',
     difficulty: 'easy',
     question: 'Why does this function return `NaN` when summing `nums`?',
     codeSnippet: [
@@ -208,7 +208,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'debug-med-bsearch-infinite',
     category: 'DEBUGGING',
-    topic: 'Binary Search Bug',
+    topic: 'Searching',
     difficulty: 'medium',
     question: 'What bug can cause an infinite loop in this binary search?',
     codeSnippet: [
@@ -232,7 +232,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'debug-hard-bfs-visited',
     category: 'DEBUGGING',
-    topic: 'Graph BFS Bug',
+    topic: 'Graphs',
     difficulty: 'hard',
     question: 'What bug causes duplicate vertices to enter the queue in dense graphs?',
     codeSnippet: [
@@ -259,7 +259,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'algo-easy-bsearch-mids',
     category: 'ALGORITHM_TRACING',
-    topic: 'Binary Search Trace',
+    topic: 'Searching',
     difficulty: 'easy',
     question:
       'Searching for `20` in `[4, 8, 12, 16, 20, 24, 28]` with `mid = (lo + hi) >> 1`, which values are checked in order?',
@@ -277,7 +277,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'algo-med-bfs-order',
     category: 'ALGORITHM_TRACING',
-    topic: 'BFS Traversal Trace',
+    topic: 'Graphs',
     difficulty: 'medium',
     question:
       'Starting BFS at `A` with adjacency `A:[B,C], B:[D,E], C:[F]`, what is the exact visit order?',
@@ -295,7 +295,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'algo-med-dijkstra-edge',
     category: 'ALGORITHM_TRACING',
-    topic: 'Shortest Paths',
+    topic: 'Graphs',
     difficulty: 'medium',
     question:
       'Which graph algorithm greedily pops the closest unsettled vertex and relaxes outgoing edges when weights are non-negative?',
@@ -313,7 +313,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'algo-hard-dp-coins',
     category: 'ALGORITHM_TRACING',
-    topic: 'Dynamic Programming Trace',
+    topic: 'Dynamic Programming',
     difficulty: 'hard',
     question:
       'Using Coin Change DP with coins `[1, 3, 4]` for target `6`, what minimum coin count does `dp[6]` converge to?',
@@ -330,7 +330,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'comp-easy-array-access',
     category: 'COMPLEXITY',
-    topic: 'Arrays & Complexity',
+    topic: 'Time Complexity',
     difficulty: 'easy',
     question:
       'What is the time complexity of accessing an element by index in a standard array?',
@@ -343,7 +343,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'comp-easy-binary-search',
     category: 'COMPLEXITY',
-    topic: 'Searching Complexity',
+    topic: 'Time Complexity',
     difficulty: 'easy',
     question:
       'What is the worst-case time complexity of binary search on a sorted array of n elements?',
@@ -356,7 +356,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'comp-med-merge-sort',
     category: 'COMPLEXITY',
-    topic: 'Sorting Time & Space',
+    topic: 'Sorting',
     difficulty: 'medium',
     question:
       'What are the worst-case time and auxiliary space complexities of standard array Merge Sort?',
@@ -374,7 +374,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'comp-hard-kahns-topo',
     category: 'COMPLEXITY',
-    topic: 'Graph Complexity',
+    topic: 'Space Complexity',
     difficulty: 'hard',
     question:
       "In a DAG with V vertices and E edges using an adjacency list, what are the time and space complexities of Kahn's topological sort?",
@@ -392,7 +392,7 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
   {
     id: 'comp-hard-lis-nlogn',
     category: 'COMPLEXITY',
-    topic: 'DP Complexity',
+    topic: 'Dynamic Programming',
     difficulty: 'hard',
     question:
       'What is the optimal time complexity to compute the length of the Longest Increasing Subsequence (LIS) of an array of size n?',

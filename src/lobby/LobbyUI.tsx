@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { usePlayerProfile } from '../profile';
+import { useProgressionSnapshot } from '../progression';
 import { FriendsPanel } from './FriendsPanel';
+import { MatchHistoryDrawer } from './MatchHistoryDrawer';
 import { MAX_PARTY_SIZE, getPartyReadinessSummary } from './partyState';
 import { partyStore, usePartyState } from './partyStore';
 
@@ -25,8 +27,14 @@ export interface LobbyUIProps {
 
 export function LobbyUI({ onPlay, onOpenGarage }: LobbyUIProps) {
   const [activeTab, setActiveTab] = useState<LobbyNavTab>('HOME');
+  const [historyOpen, setHistoryOpen] = useState(false);
   const party = usePartyState();
   const profile = usePlayerProfile();
+  const progression = useProgressionSnapshot();
+  const { levelProgress, persistence } = progression;
+  const { stats } = progression.state;
+  const accuracyDisplay = stats.accuracyPercent === null ? '—' : `${stats.accuracyPercent}%`;
+  const isSessionOnly = !persistence.persisted || persistence.storageUnavailable;
   const readiness = getPartyReadinessSummary(party);
 
   const handleNavClick = (tabId: LobbyNavTab) => {
@@ -97,30 +105,94 @@ export function LobbyUI({ onPlay, onOpenGarage }: LobbyUIProps) {
       <aside className="lobby-player-card" aria-label="Player profile">
         <div className="lobby-player-header">
           <span className="lobby-level-badge" data-testid="lobby-level">
-            LVL {profile.level}
+            LVL {levelProgress.level}
           </span>
-          <div>
+          <div className="lobby-player-identity">
             <div className="lobby-player-name" data-testid="lobby-username">
               {profile.username}
             </div>
-            <div className="lobby-player-rank">LOCAL RACER</div>
+            <div className="lobby-player-rank" data-testid="lobby-total-xp-label">
+              {levelProgress.totalXp} TOTAL XP
+            </div>
           </div>
         </div>
 
-        <div className="lobby-stats-grid" title="Persistent race stats are not tracked yet">
+        <div className="lobby-xp-section" data-testid="lobby-xp-progress">
+          <div className="lobby-xp-row">
+            <span className="lobby-xp-text">
+              {levelProgress.xpIntoLevel} / {levelProgress.xpRequiredForNextLevel} XP
+            </span>
+            <span className="lobby-xp-next">
+              {levelProgress.xpToNextLevel} to LVL {levelProgress.level + 1}
+            </span>
+          </div>
+          <div
+            className="lobby-xp-track"
+            role="progressbar"
+            aria-label="Level XP progress"
+            aria-valuenow={levelProgress.progressPercent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div
+              className="lobby-xp-fill"
+              style={{ width: `${levelProgress.progressPercent}%` }}
+            />
+          </div>
+        </div>
+
+        <div className="lobby-stats-grid" data-testid="lobby-stats-grid">
           <div className="lobby-stat-item">
-            <span className="lobby-stat-label">RACES</span>
-            <strong className="lobby-stat-value">—</strong>
+            <span className="lobby-stat-label">MATCHES</span>
+            <strong className="lobby-stat-value" data-testid="lobby-stat-matches">
+              {stats.totalMatches}
+            </strong>
           </div>
           <div className="lobby-stat-item">
             <span className="lobby-stat-label">WINS</span>
-            <strong className="lobby-stat-value">—</strong>
+            <strong className="lobby-stat-value" data-testid="lobby-stat-wins">
+              {stats.wins}
+            </strong>
+          </div>
+          <div className="lobby-stat-item">
+            <span className="lobby-stat-label">LOSSES</span>
+            <strong className="lobby-stat-value" data-testid="lobby-stat-losses">
+              {stats.losses}
+            </strong>
           </div>
           <div className="lobby-stat-item">
             <span className="lobby-stat-label">DSA ACC</span>
-            <strong className="lobby-stat-value">—</strong>
+            <strong className="lobby-stat-value" data-testid="lobby-stat-accuracy">
+              {accuracyDisplay}
+            </strong>
+          </div>
+          <div className="lobby-stat-item lobby-stat-item--wide">
+            <span className="lobby-stat-label">TOTAL XP</span>
+            <strong className="lobby-stat-value" data-testid="lobby-stat-xp">
+              {levelProgress.totalXp}
+            </strong>
           </div>
         </div>
+
+        <button
+          type="button"
+          className="lobby-history-open-btn"
+          onClick={() => setHistoryOpen(true)}
+          data-testid="open-history-btn"
+        >
+          <span>Match History</span>
+          <span className="lobby-history-pill">{progression.state.history.length}</span>
+        </button>
+
+        {isSessionOnly ? (
+          <div
+            className="progression-session-notice"
+            role="status"
+            data-testid="progression-persistence-warning"
+          >
+            Session-only progress: browser storage is unavailable.
+          </div>
+        ) : null}
       </aside>
 
       {/* Right Party Area (max 4 slots: host + up to 3 invited demo members) */}
@@ -265,6 +337,12 @@ export function LobbyUI({ onPlay, onOpenGarage }: LobbyUIProps) {
           </div>
         ) : null}
       </aside>
+
+      {/* Slide-in Match History Drawer */}
+      <MatchHistoryDrawer
+        isOpen={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+      />
 
       {/* Slide-in Friends & Pending Invitations Drawer */}
       <FriendsPanel />
