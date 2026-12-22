@@ -17,6 +17,38 @@ export interface ModeSelectScreenProps {
   readonly onBackToLobby: () => void;
 }
 
+function ModeEmblem({ modeId }: { readonly modeId: GameModeId }) {
+  if (modeId === 'SOLO_RACE') {
+    return (
+      <svg viewBox="0 0 36 36" className="mode-emblem-svg" aria-hidden="true">
+        <path
+          d="M10 28V8l16 5-16 5"
+          fill="#facc15"
+          stroke="#ffffff"
+          strokeWidth="2.2"
+          strokeLinejoin="round"
+        />
+        <circle cx="10" cy="8" r="2.2" fill="#ffffff" />
+      </svg>
+    );
+  }
+  if (modeId === 'LOCAL_2_PLAYER') {
+    return (
+      <svg viewBox="0 0 36 36" className="mode-emblem-svg" aria-hidden="true">
+        <rect x="6" y="9" width="10" height="18" rx="3" fill="#60a5fa" stroke="#ffffff" strokeWidth="2" />
+        <rect x="20" y="9" width="10" height="18" rx="3" fill="#fb923c" stroke="#ffffff" strokeWidth="2" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 36 36" className="mode-emblem-svg" aria-hidden="true">
+      <circle cx="13" cy="14" r="4.5" fill="#93c5fd" stroke="#ffffff" strokeWidth="2" />
+      <circle cx="23" cy="14" r="4.5" fill="#93c5fd" stroke="#ffffff" strokeWidth="2" />
+      <path d="M7 27c0-3.5 3-6 6-6s6 2.5 6 6M17 27c0-3.5 3-6 6-6s6 2.5 6 6" fill="none" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function ModeSelectScreen({
   config,
   playerName,
@@ -34,7 +66,7 @@ export function ModeSelectScreen({
         <div className="lobby-brand">
           <span className="lobby-brand-mark" aria-hidden="true" />
           <span className="lobby-brand-text">DSA ARENA</span>
-          <span className="lobby-brand-sub">SETUP</span>
+          <span className="lobby-brand-sub">SELECT MODE</span>
         </div>
 
         <div className="setup-step-pill">
@@ -57,7 +89,7 @@ export function ModeSelectScreen({
           <div className="setup-section">
             <div className="setup-section-header">
               <h1 className="setup-heading">SELECT GAME MODE</h1>
-              <span className="setup-section-sub">Choose how you want to race</span>
+              <span className="setup-section-sub">Choose your racing format</span>
             </div>
 
             <div className="mode-grid" role="group" aria-label="Game modes">
@@ -97,7 +129,13 @@ export function ModeSelectScreen({
                       ) : null}
                     </div>
 
-                    <div className="mode-card-title">{option.title}</div>
+                    <div className="mode-card-hero">
+                      <div className={`mode-emblem-hex ${isSelected ? 'is-selected' : ''}`}>
+                        <ModeEmblem modeId={option.id} />
+                      </div>
+                      <div className="mode-card-title">{option.title}</div>
+                    </div>
+
                     <p className="mode-card-desc">{option.description}</p>
                     {isDisabled ? (
                       <span className="mode-card-note">
@@ -114,7 +152,7 @@ export function ModeSelectScreen({
             <div className="setup-section-header">
               <h2 className="setup-heading">SELECT DIFFICULTY</h2>
               <span className="setup-section-sub">
-                Shared 5-gate progression from the race engine
+                Shared 5-gate difficulty curve for both racers
               </span>
             </div>
 

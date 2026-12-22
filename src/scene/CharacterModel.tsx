@@ -28,19 +28,19 @@ interface CustomCharacterMaterials {
 
 function createCustomCharacterMaterials(): CustomCharacterMaterials {
   return {
-    body: new THREE.MeshStandardMaterial({ roughness: 0.48, metalness: 0.18 }),
-    pants: new THREE.MeshStandardMaterial({ roughness: 0.7, metalness: 0.1 }),
+    body: new THREE.MeshStandardMaterial({ roughness: 0.46, metalness: 0.16 }),
+    pants: new THREE.MeshStandardMaterial({ roughness: 0.72, metalness: 0.08 }),
     neonTrim: new THREE.MeshStandardMaterial({
-      emissiveIntensity: 0.75,
-      roughness: 0.3,
-      metalness: 0.2,
+      emissiveIntensity: 0.65,
+      roughness: 0.32,
+      metalness: 0.18,
     }),
     visor: new THREE.MeshStandardMaterial({
-      emissiveIntensity: 0.3,
-      roughness: 0.2,
-      metalness: 0.5,
+      emissiveIntensity: 0.38,
+      roughness: 0.18,
+      metalness: 0.55,
     }),
-    badge: new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.1 }),
+    badge: new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.12 }),
   };
 }
 
@@ -49,7 +49,8 @@ function applyAppearanceToMaterials(
   appearance: CharacterAppearance,
 ): void {
   mats.body.color.set(appearance.primaryColor);
-  mats.pants.color.set(appearance.primaryColor).multiplyScalar(0.62);
+  // Deepen primary color into balanced cargo-trouser shade so jacket & pants separate cleanly
+  mats.pants.color.set(appearance.primaryColor).multiplyScalar(0.45);
   mats.neonTrim.color.set(appearance.accentColor);
   mats.neonTrim.emissive.set(getAccentEmissive(appearance.accentColor));
   mats.visor.color.set(appearance.visorColor);
@@ -77,11 +78,11 @@ function CharacterAccessory({
   if (accessory === 'fin') {
     return (
       <group>
-        <mesh position={[0, 2.34, 0.04]} material={bodyMat}>
-          <boxGeometry args={[0.1, 0.18, 0.56]} />
+        <mesh position={[0, 2.34, 0.02]} rotation={[-0.18, 0, 0]} material={bodyMat}>
+          <boxGeometry args={[0.1, 0.22, 0.54]} />
         </mesh>
-        <mesh position={[0, 2.42, 0.06]} material={neonTrimMat}>
-          <boxGeometry args={[0.06, 0.05, 0.44]} />
+        <mesh position={[0, 2.43, 0.04]} rotation={[-0.18, 0, 0]} material={neonTrimMat}>
+          <boxGeometry args={[0.05, 0.06, 0.44]} />
         </mesh>
       </group>
     );
@@ -89,15 +90,21 @@ function CharacterAccessory({
 
   if (accessory === 'jetpack') {
     return (
-      <group position={[0, 1.24, 0.38]}>
+      <group position={[0, 1.24, 0.37]}>
         <mesh material={SHARED_MATERIALS.racerArmor}>
-          <boxGeometry args={[0.62, 0.56, 0.24]} />
+          <boxGeometry args={[0.58, 0.54, 0.22]} />
         </mesh>
-        <mesh position={[-0.18, -0.26, 0]} material={neonTrimMat}>
-          <boxGeometry args={[0.16, 0.14, 0.16]} />
+        <mesh position={[-0.18, 0.04, 0.04]} material={bodyMat}>
+          <cylinderGeometry args={[0.1, 0.11, 0.5, 8]} />
         </mesh>
-        <mesh position={[0.18, -0.26, 0]} material={neonTrimMat}>
-          <boxGeometry args={[0.16, 0.14, 0.16]} />
+        <mesh position={[0.18, 0.04, 0.04]} material={bodyMat}>
+          <cylinderGeometry args={[0.1, 0.11, 0.5, 8]} />
+        </mesh>
+        <mesh position={[-0.18, -0.25, 0.04]} material={neonTrimMat}>
+          <cylinderGeometry args={[0.07, 0.1, 0.14, 8]} />
+        </mesh>
+        <mesh position={[0.18, -0.25, 0.04]} material={neonTrimMat}>
+          <cylinderGeometry args={[0.07, 0.1, 0.14, 8]} />
         </mesh>
       </group>
     );
@@ -105,15 +112,15 @@ function CharacterAccessory({
 
   if (accessory === 'antenna') {
     return (
-      <group position={[0.36, 2.18, 0.12]}>
+      <group position={[0.35, 2.12, 0.1]}>
         <mesh material={SHARED_MATERIALS.racerArmor}>
           <boxGeometry args={[0.1, 0.14, 0.14]} />
         </mesh>
         <mesh position={[0.02, 0.28, 0]} material={SHARED_MATERIALS.racerArmor}>
-          <boxGeometry args={[0.04, 0.46, 0.04]} />
+          <cylinderGeometry args={[0.02, 0.028, 0.48, 6]} />
         </mesh>
-        <mesh position={[0.02, 0.53, 0]} material={neonTrimMat}>
-          <boxGeometry args={[0.09, 0.09, 0.09]} />
+        <mesh position={[0.02, 0.54, 0]} material={neonTrimMat}>
+          <octahedronGeometry args={[0.075, 0]} />
         </mesh>
       </group>
     );
@@ -121,21 +128,21 @@ function CharacterAccessory({
 
   if (accessory === 'winglet') {
     return (
-      <group position={[0, 1.32, 0.32]}>
+      <group position={[0, 1.3, 0.32]}>
         <mesh material={SHARED_MATERIALS.racerArmor}>
-          <boxGeometry args={[0.42, 0.34, 0.12]} />
+          <boxGeometry args={[0.42, 0.36, 0.12]} />
         </mesh>
-        <mesh position={[-0.46, 0.08, 0.08]} rotation={[0, 0.25, 0.35]} material={bodyMat}>
-          <boxGeometry args={[0.56, 0.18, 0.05]} />
+        <mesh position={[-0.48, 0.08, 0.08]} rotation={[0, 0.28, 0.38]} material={bodyMat}>
+          <boxGeometry args={[0.58, 0.18, 0.05]} />
         </mesh>
-        <mesh position={[0.46, 0.08, 0.08]} rotation={[0, -0.25, -0.35]} material={bodyMat}>
-          <boxGeometry args={[0.56, 0.18, 0.05]} />
+        <mesh position={[0.48, 0.08, 0.08]} rotation={[0, -0.28, -0.38]} material={bodyMat}>
+          <boxGeometry args={[0.58, 0.18, 0.05]} />
         </mesh>
-        <mesh position={[-0.58, 0.12, 0.08]} rotation={[0, 0.25, 0.35]} material={neonTrimMat}>
-          <boxGeometry args={[0.26, 0.04, 0.06]} />
+        <mesh position={[-0.6, 0.13, 0.08]} rotation={[0, 0.28, 0.38]} material={neonTrimMat}>
+          <boxGeometry args={[0.28, 0.045, 0.06]} />
         </mesh>
-        <mesh position={[0.58, 0.12, 0.08]} rotation={[0, -0.25, -0.35]} material={neonTrimMat}>
-          <boxGeometry args={[0.26, 0.04, 0.06]} />
+        <mesh position={[0.6, 0.13, 0.08]} rotation={[0, -0.28, -0.38]} material={neonTrimMat}>
+          <boxGeometry args={[0.28, 0.045, 0.06]} />
         </mesh>
       </group>
     );
@@ -144,10 +151,121 @@ function CharacterAccessory({
   return null;
 }
 
+function RacerLeg({
+  side,
+  pantsMat,
+  neonTrimMat,
+}: {
+  readonly side: 'left' | 'right';
+  readonly pantsMat: THREE.MeshStandardMaterial;
+  readonly neonTrimMat: THREE.MeshStandardMaterial;
+}) {
+  const isLeft = side === 'left';
+  const sign = isLeft ? -1 : 1;
+
+  return (
+    <group>
+      {/* Upper cargo thigh */}
+      <mesh position={[0, -0.18, 0]} material={pantsMat}>
+        <boxGeometry args={[0.36, 0.34, 0.4]} />
+      </mesh>
+      {/* Side cargo pocket + strap */}
+      <mesh position={[sign * 0.19, -0.21, 0.02]} material={SHARED_MATERIALS.jacketDark}>
+        <boxGeometry args={[0.05, 0.18, 0.22]} />
+      </mesh>
+      <mesh position={[sign * 0.185, -0.16, -0.02]} material={neonTrimMat}>
+        <boxGeometry args={[0.025, 0.28, 0.07]} />
+      </mesh>
+      {/* Knee trim */}
+      <mesh position={[0, -0.33, -0.19]} material={neonTrimMat}>
+        <boxGeometry args={[0.32, 0.045, 0.03]} />
+      </mesh>
+      {/* Tapered lower pant & ankle cuff */}
+      <mesh position={[0, -0.44, 0]} material={pantsMat}>
+        <boxGeometry args={[0.33, 0.22, 0.36]} />
+      </mesh>
+      <mesh position={[0, -0.53, 0]} material={SHARED_MATERIALS.jacketDark}>
+        <boxGeometry args={[0.35, 0.07, 0.38]} />
+      </mesh>
+
+      {/* Layered High-Top Sneaker */}
+      <group position={[0, -0.64, -0.04]}>
+        {/* Upper sneaker body */}
+        <mesh position={[0, 0.04, 0.02]} material={SHARED_MATERIALS.racerBoots}>
+          <boxGeometry args={[0.36, 0.13, 0.46]} />
+        </mesh>
+        {/* Ankle strap */}
+        <mesh position={[0, 0.08, -0.12]} material={neonTrimMat}>
+          <boxGeometry args={[0.37, 0.045, 0.14]} />
+        </mesh>
+        {/* White midsole */}
+        <mesh position={[0, -0.035, 0]} material={SHARED_MATERIALS.shirtHem}>
+          <boxGeometry args={[0.38, 0.05, 0.5]} />
+        </mesh>
+        {/* Accent outsole */}
+        <mesh position={[0, -0.07, 0]} material={neonTrimMat}>
+          <boxGeometry args={[0.39, 0.035, 0.51]} />
+        </mesh>
+      </group>
+    </group>
+  );
+}
+
+function RacerArm({
+  side,
+  bodyMat,
+  neonTrimMat,
+}: {
+  readonly side: 'left' | 'right';
+  readonly bodyMat: THREE.MeshStandardMaterial;
+  readonly neonTrimMat: THREE.MeshStandardMaterial;
+}) {
+  const sign = side === 'left' ? -1 : 1;
+
+  return (
+    <group>
+      {/* Layered shoulder pad */}
+      <mesh position={[0, -0.01, 0]} rotation={[0, 0, sign * -0.12]} material={bodyMat}>
+        <boxGeometry args={[0.38, 0.24, 0.43]} />
+      </mesh>
+      <mesh position={[sign * 0.04, 0.1, 0]} rotation={[0, 0, sign * -0.12]} material={neonTrimMat}>
+        <boxGeometry args={[0.26, 0.04, 0.24]} />
+      </mesh>
+
+      {/* Jacket sleeve + vertical racing stripe */}
+      <mesh position={[0, -0.27, 0]} material={bodyMat}>
+        <boxGeometry args={[0.31, 0.38, 0.36]} />
+      </mesh>
+      <mesh position={[sign * 0.16, -0.26, 0]} material={neonTrimMat}>
+        <boxGeometry args={[0.025, 0.34, 0.1]} />
+      </mesh>
+      {/* Sleeve cuff + bare forearm */}
+      <mesh position={[0, -0.46, 0]} material={SHARED_MATERIALS.jacketDark}>
+        <boxGeometry args={[0.32, 0.07, 0.37]} />
+      </mesh>
+      <mesh position={[0, -0.55, 0]} material={SHARED_MATERIALS.skin}>
+        <boxGeometry args={[0.24, 0.13, 0.27]} />
+      </mesh>
+
+      {/* Fingerless racing glove + wrist guard */}
+      <mesh position={[0, -0.63, 0]} material={SHARED_MATERIALS.gloveDark}>
+        <boxGeometry args={[0.28, 0.13, 0.31]} />
+      </mesh>
+      <mesh position={[sign * 0.145, -0.62, 0]} material={neonTrimMat}>
+        <boxGeometry args={[0.025, 0.08, 0.18]} />
+      </mesh>
+      {/* Knuckles/fingers */}
+      <mesh position={[0, -0.72, -0.02]} material={SHARED_MATERIALS.skin}>
+        <boxGeometry args={[0.23, 0.09, 0.24]} />
+      </mesh>
+    </group>
+  );
+}
+
 /**
- * Reusable blocky low-poly futuristic racer rig shared by the racing arena and 3D lobby.
- * When `appearance` is supplied, isolated player-specific materials are used so
- * global `SHARED_MATERIALS` are never mutated and Player 2 stays unaffected.
+ * Stylized low-poly Roblox-inspired racer avatar shared across Main Lobby,
+ * Garage, and Racing Lanes. When `appearance` is supplied, isolated per-player
+ * materials ensure Player 1 customization never leaks onto Player 2.
  */
 export function CharacterModel({
   playerId = 'player1',
@@ -168,7 +286,6 @@ export function CharacterModel({
     [useCustom],
   );
 
-  // Sync colors onto isolated material instances without re-allocating on each tweak
   useMemo(() => {
     if (customMaterials && appearance) {
       applyAppearanceToMaterials(customMaterials, appearance);
@@ -213,113 +330,138 @@ export function CharacterModel({
   return (
     <>
       <group ref={bodyGroupRef}>
-        {/* Left Leg + Racer Boot */}
-        <group ref={leftLegRef} position={[-0.22, 0.72, 0]}>
-          <mesh position={[0, -0.26, 0]} material={pantsMat}>
-            <boxGeometry args={[0.35, 0.52, 0.39]} />
-          </mesh>
-          <mesh position={[0, -0.61, -0.02]} material={SHARED_MATERIALS.racerBoots}>
-            <boxGeometry args={[0.37, 0.2, 0.44]} />
-          </mesh>
-          <mesh position={[0, -0.53, -0.23]} material={neonTrimMat}>
-            <boxGeometry args={[0.26, 0.04, 0.03]} />
-          </mesh>
+        {/* Left & Right Articulated Legs + Cargo Pants + Layered Sneakers */}
+        <group ref={leftLegRef} position={[-0.22, 0.74, 0]}>
+          <RacerLeg side="left" pantsMat={pantsMat} neonTrimMat={neonTrimMat} />
+        </group>
+        <group ref={rightLegRef} position={[0.22, 0.74, 0]}>
+          <RacerLeg side="right" pantsMat={pantsMat} neonTrimMat={neonTrimMat} />
         </group>
 
-        {/* Right Leg + Racer Boot */}
-        <group ref={rightLegRef} position={[0.22, 0.72, 0]}>
-          <mesh position={[0, -0.26, 0]} material={pantsMat}>
-            <boxGeometry args={[0.35, 0.52, 0.39]} />
-          </mesh>
-          <mesh position={[0, -0.61, -0.02]} material={SHARED_MATERIALS.racerBoots}>
-            <boxGeometry args={[0.37, 0.2, 0.44]} />
-          </mesh>
-          <mesh position={[0, -0.53, -0.23]} material={neonTrimMat}>
-            <boxGeometry args={[0.26, 0.04, 0.03]} />
-          </mesh>
+        {/* Torso: Inner Tee + White Hem + Open-Front Zipped Racing Jacket */}
+        <mesh position={[0, 1.17, 0]} material={SHARED_MATERIALS.shirtInner}>
+          <boxGeometry args={[0.82, 0.78, 0.44]} />
+        </mesh>
+        <mesh position={[0, 0.78, -0.02]} material={SHARED_MATERIALS.shirtHem}>
+          <boxGeometry args={[0.85, 0.09, 0.46]} />
+        </mesh>
+
+        {/* Jacket Back & Side Panels */}
+        <mesh position={[0, 1.2, 0.07]} material={bodyMat}>
+          <boxGeometry args={[0.92, 0.78, 0.36]} />
+        </mesh>
+        {/* Left & Right Open-Front Jacket Flaps revealing Inner Tee */}
+        <mesh position={[-0.3, 1.2, -0.14]} material={bodyMat}>
+          <boxGeometry args={[0.32, 0.76, 0.2]} />
+        </mesh>
+        <mesh position={[0.3, 1.2, -0.14]} material={bodyMat}>
+          <boxGeometry args={[0.32, 0.76, 0.2]} />
+        </mesh>
+        {/* Front Zipper Trim Lines */}
+        <mesh position={[-0.145, 1.2, -0.24]} material={neonTrimMat}>
+          <boxGeometry args={[0.035, 0.74, 0.03]} />
+        </mesh>
+        <mesh position={[0.145, 1.2, -0.24]} material={neonTrimMat}>
+          <boxGeometry args={[0.035, 0.74, 0.03]} />
+        </mesh>
+
+        {/* Raised Jacket Collar */}
+        <mesh position={[0, 1.62, 0.14]} material={bodyMat}>
+          <boxGeometry args={[0.68, 0.16, 0.22]} />
+        </mesh>
+        <mesh position={[-0.3, 1.62, -0.02]} material={bodyMat}>
+          <boxGeometry args={[0.12, 0.16, 0.34]} />
+        </mesh>
+        <mesh position={[0.3, 1.62, -0.02]} material={bodyMat}>
+          <boxGeometry args={[0.12, 0.16, 0.34]} />
+        </mesh>
+        <mesh position={[0, 1.7, 0.14]} material={neonTrimMat}>
+          <boxGeometry args={[0.64, 0.035, 0.18]} />
+        </mesh>
+
+        {/* Waist Belt + Buckle + Side Accent */}
+        <mesh position={[0, 0.8, 0]} material={SHARED_MATERIALS.racerArmor}>
+          <boxGeometry args={[0.93, 0.11, 0.5]} />
+        </mesh>
+        <mesh position={[0, 0.8, -0.255]} material={neonTrimMat}>
+          <boxGeometry args={[0.2, 0.08, 0.03]} />
+        </mesh>
+
+        {/* Chest Tag & Back Reactor Crest */}
+        <mesh position={[0.28, 1.38, -0.245]} material={neonTrimMat}>
+          <boxGeometry args={[0.14, 0.06, 0.03]} />
+        </mesh>
+        <mesh position={[0, 1.23, 0.26]} material={SHARED_MATERIALS.racerArmor}>
+          <boxGeometry args={[0.5, 0.42, 0.05]} />
+        </mesh>
+        <mesh position={[0, 1.23, 0.29]} material={badgeMat}>
+          <boxGeometry args={[0.28, 0.16, 0.03]} />
+        </mesh>
+
+        {/* Left & Right Layered Arms + Fingerless Gloves */}
+        <group ref={leftArmRef} position={[-0.63, 1.49, 0]}>
+          <RacerArm side="left" bodyMat={bodyMat} neonTrimMat={neonTrimMat} />
+        </group>
+        <group ref={rightArmRef} position={[0.63, 1.49, 0]}>
+          <RacerArm side="right" bodyMat={bodyMat} neonTrimMat={neonTrimMat} />
         </group>
 
-        {/* Torso + Tech Belt + Chest Harness */}
-        <mesh position={[0, 1.18, 0]} material={bodyMat}>
-          <boxGeometry args={[0.9, 0.84, 0.48]} />
-        </mesh>
-        {/* Waist Belt */}
-        <mesh position={[0, 0.78, 0]} material={SHARED_MATERIALS.racerArmor}>
-          <boxGeometry args={[0.92, 0.12, 0.51]} />
-        </mesh>
-        <mesh position={[0, 0.78, -0.26]} material={neonTrimMat}>
-          <boxGeometry args={[0.22, 0.07, 0.03]} />
-        </mesh>
-        {/* Chest & Back Reactor Plate */}
-        <mesh position={[0, 1.24, -0.25]} material={SHARED_MATERIALS.racerArmor}>
-          <boxGeometry args={[0.56, 0.42, 0.05]} />
-        </mesh>
-        <mesh position={[0, 1.24, -0.28]} material={neonTrimMat}>
-          <boxGeometry args={[0.28, 0.12, 0.03]} />
-        </mesh>
-        <mesh position={[0, 1.22, 0.25]} material={SHARED_MATERIALS.racerArmor}>
-          <boxGeometry args={[0.52, 0.46, 0.05]} />
-        </mesh>
-        <mesh position={[0, 1.22, 0.28]} material={badgeMat}>
-          <boxGeometry args={[0.3, 0.18, 0.03]} />
+        {/* Neck */}
+        <mesh position={[0, 1.62, 0]} material={SHARED_MATERIALS.skin}>
+          <cylinderGeometry args={[0.14, 0.16, 0.14, 8]} />
         </mesh>
 
-        {/* Left Arm + Shoulder Pauldron + Forearm Bracer */}
-        <group ref={leftArmRef} position={[-0.63, 1.5, 0]}>
-          <mesh position={[0, -0.02, 0]} material={SHARED_MATERIALS.racerArmor}>
-            <boxGeometry args={[0.35, 0.22, 0.42]} />
+        {/* Head, Ears, Stylized Spiky Hair + Accent Streak, and Futuristic Visor */}
+        <group position={[0, 1.92, 0]}>
+          {/* Main head block + subtle jaw */}
+          <mesh position={[0, 0, 0]} material={SHARED_MATERIALS.skin}>
+            <boxGeometry args={[0.58, 0.54, 0.54]} />
           </mesh>
-          <mesh position={[0, -0.34, 0]} material={bodyMat}>
-            <boxGeometry args={[0.29, 0.68, 0.34]} />
+          <mesh position={[0, -0.22, -0.02]} material={SHARED_MATERIALS.skin}>
+            <boxGeometry args={[0.48, 0.12, 0.48]} />
           </mesh>
-          <mesh position={[0, -0.52, 0]} material={SHARED_MATERIALS.racerArmor}>
-            <boxGeometry args={[0.31, 0.22, 0.36]} />
+          {/* Ears */}
+          <mesh position={[-0.31, -0.02, 0.02]} material={SHARED_MATERIALS.skin}>
+            <boxGeometry args={[0.07, 0.16, 0.12]} />
           </mesh>
-          <mesh position={[-0.15, -0.52, 0]} material={neonTrimMat}>
-            <boxGeometry args={[0.03, 0.14, 0.2]} />
+          <mesh position={[0.31, -0.02, 0.02]} material={SHARED_MATERIALS.skin}>
+            <boxGeometry args={[0.07, 0.16, 0.12]} />
           </mesh>
-          <mesh position={[0, -0.74, 0]} material={SHARED_MATERIALS.skin}>
-            <boxGeometry args={[0.25, 0.15, 0.28]} />
+
+          {/* Futuristic Wrap-Around Visor + Frame */}
+          <mesh position={[0, 0.04, -0.27]} material={SHARED_MATERIALS.racerArmor}>
+            <boxGeometry args={[0.56, 0.22, 0.06]} />
+          </mesh>
+          <mesh position={[0, 0.04, -0.295]} material={visorMat}>
+            <boxGeometry args={[0.49, 0.16, 0.04]} />
+          </mesh>
+          {/* Confident mouth/grin detail */}
+          <mesh position={[0, -0.15, -0.275]} material={SHARED_MATERIALS.shirtHem}>
+            <boxGeometry args={[0.18, 0.04, 0.02]} />
+          </mesh>
+
+          {/* Stylized Layered Low-Poly Hair Crown + Signature Accent Streak */}
+          <mesh position={[0, 0.28, 0.02]} material={SHARED_MATERIALS.hairBase}>
+            <boxGeometry args={[0.62, 0.16, 0.58]} />
+          </mesh>
+          <mesh position={[0, 0.06, 0.27]} material={SHARED_MATERIALS.hairBase}>
+            <boxGeometry args={[0.6, 0.42, 0.1]} />
+          </mesh>
+          {/* Dynamic angled hair spikes */}
+          <mesh position={[-0.18, 0.37, -0.06]} rotation={[0.2, 0, 0.35]} material={SHARED_MATERIALS.hairBase}>
+            <coneGeometry args={[0.14, 0.28, 4]} />
+          </mesh>
+          <mesh position={[0.16, 0.38, -0.04]} rotation={[0.15, 0, -0.3]} material={SHARED_MATERIALS.hairBase}>
+            <coneGeometry args={[0.15, 0.3, 4]} />
+          </mesh>
+          <mesh position={[0, 0.4, 0.1]} rotation={[-0.2, 0, 0]} material={SHARED_MATERIALS.hairBase}>
+            <coneGeometry args={[0.16, 0.28, 4]} />
+          </mesh>
+          {/* Signature front accent streak (tracks player Accent Color!) */}
+          <mesh position={[0.04, 0.32, -0.2]} rotation={[-0.55, 0.15, -0.12]} material={neonTrimMat}>
+            <coneGeometry args={[0.09, 0.28, 4]} />
           </mesh>
         </group>
-
-        {/* Right Arm + Shoulder Pauldron + Forearm Bracer */}
-        <group ref={rightArmRef} position={[0.63, 1.5, 0]}>
-          <mesh position={[0, -0.02, 0]} material={SHARED_MATERIALS.racerArmor}>
-            <boxGeometry args={[0.35, 0.22, 0.42]} />
-          </mesh>
-          <mesh position={[0, -0.34, 0]} material={bodyMat}>
-            <boxGeometry args={[0.29, 0.68, 0.34]} />
-          </mesh>
-          <mesh position={[0, -0.52, 0]} material={SHARED_MATERIALS.racerArmor}>
-            <boxGeometry args={[0.31, 0.22, 0.36]} />
-          </mesh>
-          <mesh position={[0.15, -0.52, 0]} material={neonTrimMat}>
-            <boxGeometry args={[0.03, 0.14, 0.2]} />
-          </mesh>
-          <mesh position={[0, -0.74, 0]} material={SHARED_MATERIALS.skin}>
-            <boxGeometry args={[0.25, 0.15, 0.28]} />
-          </mesh>
-        </group>
-
-        {/* Head */}
-        <mesh position={[0, 1.9, 0]} material={SHARED_MATERIALS.skin}>
-          <boxGeometry args={[0.6, 0.56, 0.56]} />
-        </mesh>
-
-        {/* Sleek Visor (-Z) + Racer Cap/Helmet Crown & Brim */}
-        <mesh position={[0, 1.92, -0.285]} material={visorMat}>
-          <boxGeometry args={[0.48, 0.17, 0.05]} />
-        </mesh>
-        <mesh position={[0, 2.21, 0.01]} material={bodyMat}>
-          <boxGeometry args={[0.65, 0.14, 0.62]} />
-        </mesh>
-        <mesh position={[0, 2.15, -0.32]} material={SHARED_MATERIALS.racerArmor}>
-          <boxGeometry args={[0.62, 0.07, 0.14]} />
-        </mesh>
-        <mesh position={[0, 2.23, -0.29]} material={neonTrimMat}>
-          <boxGeometry args={[0.34, 0.04, 0.03]} />
-        </mesh>
 
         {/* Optional lightweight primitive accessory */}
         <CharacterAccessory
@@ -332,11 +474,11 @@ export function CharacterModel({
       {showMarker ? (
         <mesh
           ref={markerRef}
-          position={[0, 2.65, 0]}
+          position={[0, 2.72, 0]}
           rotation={[0, 0, Math.PI / 4]}
           material={markerMat}
         >
-          <octahedronGeometry args={[0.22, 0]} />
+          <octahedronGeometry args={[0.21, 0]} />
         </mesh>
       ) : null}
     </>

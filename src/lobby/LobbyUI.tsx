@@ -3,6 +3,8 @@ import { usePlayerProfile } from '../profile';
 import { useProgressionSnapshot } from '../progression';
 import { FriendsPanel } from './FriendsPanel';
 import { MatchHistoryDrawer } from './MatchHistoryDrawer';
+import { createDefaultMatchConfig, getMatchSummary } from './matchConfig';
+import type { SelectedMatchConfig } from './matchConfig';
 import { MAX_PARTY_SIZE, getPartyReadinessSummary } from './partyState';
 import { partyStore, usePartyState } from './partyStore';
 
@@ -12,7 +14,7 @@ const NAV_TABS: ReadonlyArray<{ readonly id: LobbyNavTab; readonly label: string
   { id: 'HOME', label: 'HOME' },
   { id: 'GARAGE', label: 'GARAGE' },
   { id: 'LEADERBOARD', label: 'LEADERBOARD' },
-  { id: 'OPTIONS', label: 'OPTIONS' },
+  { id: 'OPTIONS', label: 'SETTINGS' },
 ];
 
 const PLACEHOLDER_MESSAGES: Readonly<Record<'LEADERBOARD' | 'OPTIONS', string>> = {
@@ -23,9 +25,10 @@ const PLACEHOLDER_MESSAGES: Readonly<Record<'LEADERBOARD' | 'OPTIONS', string>> 
 export interface LobbyUIProps {
   readonly onPlay: () => void;
   readonly onOpenGarage?: () => void;
+  readonly matchConfig?: SelectedMatchConfig;
 }
 
-export function LobbyUI({ onPlay, onOpenGarage }: LobbyUIProps) {
+export function LobbyUI({ onPlay, onOpenGarage, matchConfig }: LobbyUIProps) {
   const [activeTab, setActiveTab] = useState<LobbyNavTab>('HOME');
   const [historyOpen, setHistoryOpen] = useState(false);
   const party = usePartyState();
@@ -36,6 +39,10 @@ export function LobbyUI({ onPlay, onOpenGarage }: LobbyUIProps) {
   const accuracyDisplay = stats.accuracyPercent === null ? '—' : `${stats.accuracyPercent}%`;
   const isSessionOnly = !persistence.persisted || persistence.storageUnavailable;
   const readiness = getPartyReadinessSummary(party);
+  const activeMatchSummary = getMatchSummary(
+    matchConfig ?? createDefaultMatchConfig(),
+    profile.username,
+  );
 
   const handleNavClick = (tabId: LobbyNavTab) => {
     if (tabId === 'GARAGE' && onOpenGarage) {
@@ -52,14 +59,8 @@ export function LobbyUI({ onPlay, onOpenGarage }: LobbyUIProps) {
 
   return (
     <div className="lobby-hud" data-testid="lobby-ui">
-      {/* Top Navigation Bar */}
+      {/* Top Game Bar: Centered Stylized Logo + Clean Navigation */}
       <header className="lobby-topbar">
-        <div className="lobby-brand" data-testid="lobby-brand">
-          <span className="lobby-brand-mark" aria-hidden="true" />
-          <span className="lobby-brand-text">DSA ARENA</span>
-          <span className="lobby-brand-sub">HQ</span>
-        </div>
-
         <nav className="lobby-nav" aria-label="Lobby navigation">
           {NAV_TABS.map((tab) => (
             <button
@@ -74,13 +75,35 @@ export function LobbyUI({ onPlay, onOpenGarage }: LobbyUIProps) {
           ))}
         </nav>
 
-        <div className="lobby-season-pill">
-          <span className="lobby-dot" aria-hidden="true" />
-          <span>CIRCUIT 5-GATE</span>
+        <div className="lobby-brand" data-testid="lobby-brand">
+          <span className="lobby-brand-text">DSA ARENA</span>
+          <span className="lobby-brand-sub">5-GATE</span>
+        </div>
+
+        <div className="lobby-topbar-actions">
+          <button
+            type="button"
+            className="lobby-top-utility-btn"
+            onClick={() => setHistoryOpen(true)}
+            data-testid="topbar-history-btn"
+          >
+            History ({progression.state.history.length})
+          </button>
+          <button
+            type="button"
+            className="lobby-top-utility-btn"
+            onClick={() => partyStore.openFriendsPanel()}
+            data-testid="topbar-friends-btn"
+          >
+            Friends
+            {party.pendingInvitations.length > 0 ? (
+              <span className="lobby-invite-pill">{party.pendingInvitations.length}</span>
+            ) : null}
+          </button>
         </div>
       </header>
 
-      {/* Optional compact notice when clicking placeholder nav tabs */}
+      {/* Secondary Modal/Banner when selecting Leaderboard or Settings */}
       {activeTab === 'LEADERBOARD' || activeTab === 'OPTIONS' ? (
         <div
           className="lobby-placeholder-banner"
@@ -96,12 +119,12 @@ export function LobbyUI({ onPlay, onOpenGarage }: LobbyUIProps) {
             className="lobby-placeholder-close"
             onClick={() => setActiveTab('HOME')}
           >
-            Back to Home
+            Close
           </button>
         </div>
       ) : null}
 
-      {/* Left Player Info Card */}
+      {/* Left Column: Compact Player Identity, Level & Genuine Profile Stats */}
       <aside className="lobby-player-card" aria-label="Player profile">
         <div className="lobby-player-header">
           <span className="lobby-level-badge" data-testid="lobby-level">
@@ -174,15 +197,27 @@ export function LobbyUI({ onPlay, onOpenGarage }: LobbyUIProps) {
           </div>
         </div>
 
-        <button
-          type="button"
-          className="lobby-history-open-btn"
-          onClick={() => setHistoryOpen(true)}
-          data-testid="open-history-btn"
-        >
-          <span>Match History</span>
-          <span className="lobby-history-pill">{progression.state.history.length}</span>
-        </button>
+        <div className="lobby-profile-actions">
+          {onOpenGarage ? (
+            <button
+              type="button"
+              className="lobby-secondary-btn"
+              onClick={onOpenGarage}
+              data-testid="lobby-profile-garage-btn"
+            >
+              Garage
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="lobby-history-open-btn"
+            onClick={() => setHistoryOpen(true)}
+            data-testid="open-history-btn"
+          >
+            <span>Match History</span>
+            <span className="lobby-history-pill">{progression.state.history.length}</span>
+          </button>
+        </div>
 
         {isSessionOnly ? (
           <div
@@ -195,148 +230,188 @@ export function LobbyUI({ onPlay, onOpenGarage }: LobbyUIProps) {
         ) : null}
       </aside>
 
-      {/* Right Party Area (max 4 slots: host + up to 3 invited demo members) */}
-      <aside className="lobby-party-panel" aria-label="Party squad">
-        <div className="lobby-party-header">
-          <span>SQUAD</span>
-          <span className="lobby-party-meta-badges">
-            <span className="lobby-party-ready-pill" data-testid="party-readiness">
-              {readiness.readyCount}/{readiness.memberCount} READY
+      {/* Right / Lower-Right Launch Column: Party Squad + Mode Bar + Dominant PLAY CTA */}
+      <div className="lobby-right-dock">
+        <aside className="lobby-party-panel" aria-label="Party squad">
+          <div className="lobby-party-header">
+            <span>SQUAD</span>
+            <span className="lobby-party-meta-badges">
+              <span className="lobby-party-ready-pill" data-testid="party-readiness">
+                {readiness.readyCount}/{readiness.memberCount} READY
+              </span>
+              <span className="lobby-party-count" data-testid="party-capacity">
+                {readiness.memberCount} / {MAX_PARTY_SIZE}
+              </span>
             </span>
-            <span className="lobby-party-count" data-testid="party-capacity">
-              {readiness.memberCount} / {MAX_PARTY_SIZE}
-            </span>
-          </span>
-        </div>
+          </div>
 
-        <div className="lobby-party-slots">
-          {party.members.map((member, index) => {
-            const slotNum = index + 1;
-            return (
-              <div
-                key={member.id}
-                className={`lobby-party-slot is-filled ${
-                  member.isHost ? 'is-host' : ''
-                }`}
-                data-testid={`party-slot-${slotNum}`}
-              >
-                <span
-                  className="lobby-slot-avatar"
-                  style={{ backgroundColor: member.accentColor }}
+          <div className="lobby-party-slots">
+            {party.members.map((member, index) => {
+              const slotNum = index + 1;
+              return (
+                <div
+                  key={member.id}
+                  className={`lobby-party-slot is-filled ${
+                    member.isHost ? 'is-host' : ''
+                  }`}
+                  data-testid={`party-slot-${slotNum}`}
                 >
-                  {member.initials}
-                </span>
+                  <span
+                    className="lobby-slot-avatar"
+                    style={{ backgroundColor: member.accentColor }}
+                  >
+                    {member.initials}
+                  </span>
 
-                <div className="lobby-slot-info">
-                  <div className="lobby-slot-name-row">
-                    <span className="lobby-slot-name">
-                      {member.isHost ? profile.username : member.name}
-                    </span>
-                    {member.isHost ? (
-                      <span className="lobby-leader-tag" data-testid="party-leader-badge">
-                        LEADER
+                  <div className="lobby-slot-info">
+                    <div className="lobby-slot-name-row">
+                      <span className="lobby-slot-name">
+                        {member.isHost ? profile.username : member.name}
                       </span>
+                      {member.isHost ? (
+                        <span className="lobby-leader-tag" data-testid="party-leader-badge">
+                          LEADER
+                        </span>
+                      ) : (
+                        <span className="lobby-sim-tag">SIM</span>
+                      )}
+                    </div>
+                    <span
+                      className={`lobby-slot-status ${
+                        member.isReady ? 'is-ready' : 'is-standby'
+                      }`}
+                      data-testid={`member-ready-${member.id}`}
+                    >
+                      {member.isReady ? 'READY' : 'NOT READY'}
+                    </span>
+                  </div>
+
+                  <div className="lobby-slot-actions">
+                    {member.isHost ? (
+                      <button
+                        type="button"
+                        className={`lobby-slot-action-btn ${
+                          member.isReady ? 'is-active' : ''
+                        }`}
+                        onClick={() => partyStore.toggleHostReady()}
+                        data-testid="host-ready-toggle"
+                      >
+                        {member.isReady ? 'Ready' : 'Standby'}
+                      </button>
                     ) : (
-                      <span className="lobby-sim-tag">SIM</span>
+                      <>
+                        <button
+                          type="button"
+                          className="lobby-slot-leave-btn"
+                          onClick={() => partyStore.leaveMember(member.id)}
+                          title={`Simulate ${member.name} leaving`}
+                          data-testid={`leave-member-${member.id}`}
+                        >
+                          Leave
+                        </button>
+                        <button
+                          type="button"
+                          className="lobby-slot-remove-btn"
+                          onClick={() => partyStore.removeMember(member.id)}
+                          aria-label={`Remove ${member.name}`}
+                          title={`Remove ${member.name}`}
+                          data-testid={`remove-member-${member.id}`}
+                        >
+                          ×
+                        </button>
+                      </>
                     )}
                   </div>
-                  <span
-                    className={`lobby-slot-status ${
-                      member.isReady ? 'is-ready' : 'is-standby'
-                    }`}
-                    data-testid={`member-ready-${member.id}`}
-                  >
-                    {member.isReady ? 'READY' : 'NOT READY'}
-                  </span>
                 </div>
+              );
+            })}
 
-                <div className="lobby-slot-actions">
-                  {member.isHost ? (
-                    <button
-                      type="button"
-                      className={`lobby-slot-action-btn ${
-                        member.isReady ? 'is-active' : ''
-                      }`}
-                      onClick={() => partyStore.toggleHostReady()}
-                      data-testid="host-ready-toggle"
-                    >
-                      {member.isReady ? 'Ready' : 'Standby'}
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="lobby-slot-leave-btn"
-                        onClick={() => partyStore.leaveMember(member.id)}
-                        title={`Simulate ${member.name} leaving`}
-                        data-testid={`leave-member-${member.id}`}
-                      >
-                        Leave
-                      </button>
-                      <button
-                        type="button"
-                        className="lobby-slot-remove-btn"
-                        onClick={() => partyStore.removeMember(member.id)}
-                        aria-label={`Remove ${member.name}`}
-                        title={`Remove ${member.name}`}
-                        data-testid={`remove-member-${member.id}`}
-                      >
-                        ×
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-
-          {emptySlotNumbers.map((slot) => (
-            <button
-              key={slot}
-              type="button"
-              className="lobby-party-slot is-empty"
-              onClick={() => partyStore.openFriendsPanel()}
-              aria-label={`Invite player to slot ${slot}`}
-              data-testid={`party-slot-${slot}`}
-            >
-              <span className="lobby-slot-plus">+</span>
-              <span className="lobby-slot-invite">ADD FRIEND</span>
-            </button>
-          ))}
-        </div>
-
-        <button
-          type="button"
-          className="lobby-friends-open-btn"
-          onClick={() => partyStore.openFriendsPanel()}
-          data-testid="open-friends-btn"
-        >
-          <span>Friends & Invites</span>
-          {party.pendingInvitations.length > 0 ? (
-            <span className="lobby-invite-pill" data-testid="pending-invite-count">
-              {party.pendingInvitations.length}
-            </span>
-          ) : null}
-        </button>
-
-        {party.statusNotice ? (
-          <div
-            className="lobby-party-notice"
-            role="status"
-            data-testid="lobby-party-notice"
-          >
-            <span>{party.statusNotice}</span>
-            <button
-              type="button"
-              className="lobby-party-dismiss"
-              onClick={() => partyStore.dismissNotice()}
-              aria-label="Dismiss squad notice"
-            >
-              ×
-            </button>
+            {emptySlotNumbers.map((slot) => (
+              <button
+                key={slot}
+                type="button"
+                className="lobby-party-slot is-empty"
+                onClick={() => partyStore.openFriendsPanel()}
+                aria-label={`Invite player to slot ${slot}`}
+                data-testid={`party-slot-${slot}`}
+              >
+                <span className="lobby-slot-plus">+</span>
+                <span className="lobby-slot-invite">ADD FRIEND</span>
+              </button>
+            ))}
           </div>
-        ) : null}
-      </aside>
+
+          <button
+            type="button"
+            className="lobby-friends-open-btn"
+            onClick={() => partyStore.openFriendsPanel()}
+            data-testid="open-friends-btn"
+          >
+            <span>Friends &amp; Invites</span>
+            {party.pendingInvitations.length > 0 ? (
+              <span className="lobby-invite-pill" data-testid="pending-invite-count">
+                {party.pendingInvitations.length}
+              </span>
+            ) : null}
+          </button>
+
+          {party.statusNotice ? (
+            <div
+              className="lobby-party-notice"
+              role="status"
+              data-testid="lobby-party-notice"
+            >
+              <span>{party.statusNotice}</span>
+              <button
+                type="button"
+                className="lobby-party-dismiss"
+                onClick={() => partyStore.dismissNotice()}
+                aria-label="Dismiss squad notice"
+              >
+                ×
+              </button>
+            </div>
+          ) : null}
+        </aside>
+
+        {/* Bottom-Right Mode Selector Strip + Dominant Gold PLAY Button (Reference 1) */}
+        <div className="lobby-launch-group">
+          {readiness.memberCount > 1 ? (
+            <div className="lobby-online-soon-note" data-testid="lobby-online-soon-note">
+              Local demo squad ({readiness.memberCount}/4) · Online 4P racing coming later
+            </div>
+          ) : null}
+
+          <button
+            type="button"
+            className="lobby-mode-bar"
+            onClick={onPlay}
+            data-testid="lobby-mode-bar"
+          >
+            <span className="lobby-mode-bar-arrow" aria-hidden="true">
+              ▶
+            </span>
+            <span className="lobby-mode-bar-text">
+              {activeMatchSummary.modeTitle} · {activeMatchSummary.difficultyLabel.toUpperCase()}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="lobby-play-btn"
+            onClick={onPlay}
+            data-testid="lobby-play-btn"
+          >
+            <span className="lobby-play-label">PLAY</span>
+          </button>
+
+          <div className="lobby-controls-tip">
+            <span>
+              <kbd>WASD</kbd> Move · <kbd>Space</kbd> Jump · <kbd>1–4</kbd> Solve
+            </span>
+          </div>
+        </div>
+      </div>
 
       {/* Slide-in Match History Drawer */}
       <MatchHistoryDrawer
@@ -346,31 +421,6 @@ export function LobbyUI({ onPlay, onOpenGarage }: LobbyUIProps) {
 
       {/* Slide-in Friends & Pending Invitations Drawer */}
       <FriendsPanel />
-
-      {/* Bottom Action Area */}
-      <footer className="lobby-bottom-bar">
-        {readiness.memberCount > 1 ? (
-          <div className="lobby-online-soon-note" data-testid="lobby-online-soon-note">
-            Local demo squad ({readiness.memberCount}/4) · Online 4P racing coming later
-          </div>
-        ) : null}
-
-        <div className="lobby-controls-tip">
-          <span>
-            <kbd>WASD</kbd> Move · <kbd>Space</kbd> Jump · <kbd>1–4</kbd> Solve Gates
-          </span>
-        </div>
-
-        <button
-          type="button"
-          className="lobby-play-btn"
-          onClick={onPlay}
-          data-testid="lobby-play-btn"
-        >
-          <span className="lobby-play-glow" aria-hidden="true" />
-          <span className="lobby-play-label">PLAY</span>
-        </button>
-      </footer>
     </div>
   );
 }

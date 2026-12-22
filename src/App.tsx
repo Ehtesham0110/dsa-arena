@@ -106,6 +106,7 @@ export function App() {
           <LobbyUI
             onPlay={() => setScreen('MODE_SELECT')}
             onOpenGarage={handleOpenGarage}
+            matchConfig={matchConfig}
           />
         ) : null}
 

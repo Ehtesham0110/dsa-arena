@@ -1,241 +1,220 @@
-import { useMemo } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import * as THREE from 'three';
 import type { CharacterAppearance } from '../profile';
 import { LobbyCharacterPlatform } from './LobbyCharacter';
-import {
-  LOBBY_COLORS,
-  LOBBY_MATERIALS,
-  getHoloScreenMaterial,
-} from './lobbyMaterials';
+import { LOBBY_COLORS, LOBBY_MATERIALS } from './lobbyMaterials';
+
+const LOOK_AT_TARGET = new THREE.Vector3();
 
 function LobbyCameraRig({ isGarageMode = false }: { readonly isGarageMode?: boolean }) {
   const { camera } = useThree();
 
   useFrame((state) => {
     const t = state.clock.elapsedTime;
-    const targetX = isGarageMode ? 0.45 : Math.sin(t * 0.32) * 0.14;
-    const targetY = isGarageMode ? 2.18 : 2.24 + Math.sin(t * 0.5) * 0.04;
-    const targetZ = isGarageMode ? 5.75 : 6.15;
+    // In Garage mode, shift lookAt left so the character stands cleanly on the right-center
+    // beside the scenic low-poly camp props, leaving the left side open for swatches.
+    const targetX = isGarageMode ? -0.68 : Math.sin(t * 0.28) * 0.1;
+    const targetY = isGarageMode ? 1.82 : 1.96 + Math.sin(t * 0.45) * 0.03;
+    const targetZ = isGarageMode ? 5.15 : 5.45;
     camera.position.x += (targetX - camera.position.x) * 0.08;
     camera.position.y += (targetY - camera.position.y) * 0.08;
     camera.position.z += (targetZ - camera.position.z) * 0.08;
-    camera.lookAt(isGarageMode ? 0.25 : 0, 1.48, 0);
+
+    LOOK_AT_TARGET.set(isGarageMode ? -0.78 : 0, isGarageMode ? 1.25 : 1.38, 0);
+    camera.lookAt(LOOK_AT_TARGET);
   });
 
   return null;
 }
 
-const DISTANT_PYLON_ZS = [-15, -20, -25] as const;
-
-function LobbyArchitecture() {
-  const telemetryMat = useMemo(() => getHoloScreenMaterial('TELEMETRY'), []);
-  const arenaFeedMat = useMemo(() => getHoloScreenMaterial('ARENA_FEED'), []);
-
+/**
+ * Reference 1 (Kirka-inspired): Clean royal-blue game menu stage with a simple
+ * stylized low-poly race arch silhouette in the distance — zero dashboard clutter.
+ */
+function LobbyStageBackdrop() {
   return (
     <group>
-      {/* Main dark metallic HQ floor */}
-      <mesh position={[0, -0.05, -2]} material={LOBBY_MATERIALS.floor}>
-        <boxGeometry args={[40, 0.1, 34]} />
+      {/* Smooth stage floor */}
+      <mesh position={[0, -0.05, -2]} material={LOBBY_MATERIALS.lobbyFloor}>
+        <boxGeometry args={[48, 0.1, 42]} />
       </mesh>
 
-      {/* Recessed metallic floor apron & decorative deck panels */}
-      <mesh position={[0, 0.004, -0.4]} material={LOBBY_MATERIALS.floorPlate}>
-        <boxGeometry args={[9.4, 0.012, 8.6]} />
-      </mesh>
-      <mesh position={[-5.4, 0.008, -0.4]} material={LOBBY_MATERIALS.floorSeam}>
-        <boxGeometry args={[0.12, 0.015, 11]} />
-      </mesh>
-      <mesh position={[5.4, 0.008, -0.4]} material={LOBBY_MATERIALS.floorSeam}>
-        <boxGeometry args={[0.12, 0.015, 11]} />
-      </mesh>
-      <mesh position={[0, 0.008, 3.8]} material={LOBBY_MATERIALS.floorSeam}>
-        <boxGeometry args={[11, 0.015, 0.12]} />
+      {/* Soft studio backdrop disc behind the character */}
+      <mesh position={[0, 2.6, -12]} material={LOBBY_MATERIALS.lobbyBackdropRing}>
+        <circleGeometry args={[7.8, 32]} />
       </mesh>
 
-      {/* Glowing floor conduits leading into the central platform */}
-      <mesh position={[-4.2, 0.012, 0.8]} material={LOBBY_MATERIALS.cyanGlow}>
-        <boxGeometry args={[2.8, 0.02, 0.08]} />
-      </mesh>
-      <mesh position={[4.2, 0.012, 0.8]} material={LOBBY_MATERIALS.cyanGlow}>
-        <boxGeometry args={[2.8, 0.02, 0.08]} />
-      </mesh>
-      <mesh position={[0, 0.012, -5.6]} material={LOBBY_MATERIALS.cyanGlow}>
-        <boxGeometry args={[0.1, 0.02, 5.2]} />
-      </mesh>
-      <mesh position={[-2.2, 0.012, -4.1]} material={LOBBY_MATERIALS.orangeGlow}>
-        <boxGeometry args={[0.07, 0.02, 3.4]} />
-      </mesh>
-      <mesh position={[2.2, 0.012, -4.1]} material={LOBBY_MATERIALS.orangeGlow}>
-        <boxGeometry args={[0.07, 0.02, 3.4]} />
-      </mesh>
-
-      {/* Side Bulkhead Walls for architectural depth */}
-      <group position={[-8.8, 0, -4.2]} rotation={[0, 0.22, 0]}>
-        <mesh position={[0, 3.4, 0]} material={LOBBY_MATERIALS.metalDark}>
-          <boxGeometry args={[0.8, 6.8, 12]} />
+      {/* Subtle distant racing track & tall finish arch framing behind the character */}
+      <group position={[0, 0, -16]}>
+        <mesh position={[0, 0.02, 0]} material={LOBBY_MATERIALS.distantTrack}>
+          <boxGeometry args={[14, 0.08, 12]} />
         </mesh>
-        <mesh position={[0.45, 2.2, 0]} material={LOBBY_MATERIALS.metalTrim}>
-          <boxGeometry args={[0.18, 0.35, 11.4]} />
+        <mesh position={[-1.9, 0.07, 0]} material={LOBBY_MATERIALS.podiumSky}>
+          <boxGeometry args={[0.14, 0.04, 10]} />
         </mesh>
-        <mesh position={[0.52, 2.2, 0]} material={LOBBY_MATERIALS.cyanSubtle}>
-          <boxGeometry args={[0.06, 0.08, 11]} />
+        <mesh position={[1.9, 0.07, 0]} material={LOBBY_MATERIALS.podiumCoral}>
+          <boxGeometry args={[0.14, 0.04, 10]} />
+        </mesh>
+
+        {/* Tall low-poly finish arch so crossbar frames well above helmet */}
+        <mesh position={[-4.2, 2.4, -2.5]} material={LOBBY_MATERIALS.podiumMid}>
+          <boxGeometry args={[0.45, 4.8, 0.45]} />
+        </mesh>
+        <mesh position={[4.2, 2.4, -2.5]} material={LOBBY_MATERIALS.podiumMid}>
+          <boxGeometry args={[0.45, 4.8, 0.45]} />
+        </mesh>
+        <mesh position={[0, 4.9, -2.5]} material={LOBBY_MATERIALS.podiumGold}>
+          <boxGeometry args={[9.2, 0.42, 0.48]} />
         </mesh>
       </group>
-      <group position={[8.8, 0, -4.2]} rotation={[0, -0.22, 0]}>
-        <mesh position={[0, 3.4, 0]} material={LOBBY_MATERIALS.metalDark}>
-          <boxGeometry args={[0.8, 6.8, 12]} />
+    </group>
+  );
+}
+
+interface LowPolyPineProps {
+  readonly position: readonly [number, number, number];
+  readonly scale?: number;
+}
+
+function LowPolyPine({ position, scale = 1 }: LowPolyPineProps) {
+  return (
+    <group position={[position[0], position[1], position[2]]} scale={scale}>
+      <mesh position={[0, 0.4, 0]} material={LOBBY_MATERIALS.pineTrunk}>
+        <cylinderGeometry args={[0.14, 0.19, 0.85, 6]} />
+      </mesh>
+      <mesh position={[0, 1.2, 0]} material={LOBBY_MATERIALS.pineGreen}>
+        <coneGeometry args={[0.92, 1.3, 6]} />
+      </mesh>
+      <mesh position={[0, 1.95, 0]} material={LOBBY_MATERIALS.pineGreen}>
+        <coneGeometry args={[0.7, 1.15, 6]} />
+      </mesh>
+      <mesh position={[0, 2.55, 0]} material={LOBBY_MATERIALS.pineSnow}>
+        <coneGeometry args={[0.44, 0.78, 6]} />
+      </mesh>
+    </group>
+  );
+}
+
+/**
+ * Reference 2: Scenic low-poly alpine dusk environment for the Garage screen.
+ * Lightweight flat-shaded geometry (< 35 draw calls, zero post-processing).
+ */
+function GarageScenicEnvironment() {
+  return (
+    <group>
+      {/* Rolling snow ground */}
+      <mesh
+        position={[0, -0.06, -4]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        material={LOBBY_MATERIALS.snowGround}
+      >
+        <circleGeometry args={[32, 24]} />
+      </mesh>
+      <mesh
+        position={[-2.4, -0.02, -3.5]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        material={LOBBY_MATERIALS.snowShadow}
+      >
+        <circleGeometry args={[7.5, 14]} />
+      </mesh>
+
+      {/* Soft dusk horizon band */}
+      <mesh position={[-1, 5.2, -26]} material={LOBBY_MATERIALS.duskHorizon}>
+        <planeGeometry args={[68, 12]} />
+      </mesh>
+
+      {/* Distant faceted low-poly mountain range */}
+      <group position={[0, -0.1, -18]}>
+        <mesh position={[-7.5, 4.4, -2]} rotation={[0, 0.4, 0]} material={LOBBY_MATERIALS.mountainRock}>
+          <coneGeometry args={[7.2, 9.2, 5]} />
         </mesh>
-        <mesh position={[-0.45, 2.2, 0]} material={LOBBY_MATERIALS.metalTrim}>
-          <boxGeometry args={[0.18, 0.35, 11.4]} />
+        <mesh position={[-7.5, 7.1, -2]} rotation={[0, 0.4, 0]} material={LOBBY_MATERIALS.mountainCap}>
+          <coneGeometry args={[2.9, 3.8, 5]} />
         </mesh>
-        <mesh position={[-0.52, 2.2, 0]} material={LOBBY_MATERIALS.orangeGlow}>
-          <boxGeometry args={[0.06, 0.08, 11]} />
+
+        <mesh position={[-2.2, 2.8, -3.2]} rotation={[0, 0.9, 0]} material={LOBBY_MATERIALS.mountainDark}>
+          <coneGeometry args={[4.8, 6.0, 5]} />
+        </mesh>
+
+        <mesh position={[5.8, 3.9, -2.5]} rotation={[0, 0.2, 0]} material={LOBBY_MATERIALS.mountainRock}>
+          <coneGeometry args={[6.4, 8.2, 5]} />
+        </mesh>
+        <mesh position={[5.8, 6.3, -2.5]} rotation={[0, 0.2, 0]} material={LOBBY_MATERIALS.mountainCap}>
+          <coneGeometry args={[2.5, 3.2, 5]} />
         </mesh>
       </group>
 
-      {/* Panoramic Arena Window Frame behind the platform */}
-      <group position={[0, 0, -9.2]}>
-        <mesh position={[0, 0.8, 0]} material={LOBBY_MATERIALS.metalDark}>
-          <boxGeometry args={[26, 1.6, 0.9]} />
+      {/* Low-poly rocks */}
+      <mesh position={[-4.6, 0.22, -4.4]} rotation={[0.2, 0.5, 0.1]} material={LOBBY_MATERIALS.mountainDark}>
+        <dodecahedronGeometry args={[0.72, 0]} />
+      </mesh>
+      <mesh position={[-3.7, 0.12, -3.9]} rotation={[0.3, 1.1, 0]} material={LOBBY_MATERIALS.mountainRock}>
+        <dodecahedronGeometry args={[0.45, 0]} />
+      </mesh>
+      <mesh position={[3.6, 0.18, -3.2]} rotation={[0.1, 0.8, 0.2]} material={LOBBY_MATERIALS.mountainDark}>
+        <dodecahedronGeometry args={[0.58, 0]} />
+      </mesh>
+
+      {/* Stylized alpine pine trees framing the scene */}
+      <LowPolyPine position={[2.8, 0, -5.8]} scale={1.15} />
+      <LowPolyPine position={[4.5, 0, -4.6]} scale={0.9} />
+      <LowPolyPine position={[-5.4, 0, -6.5]} scale={1.05} />
+      <LowPolyPine position={[-6.8, 0, -4.8]} scale={0.82} />
+      <LowPolyPine position={[0.4, 0, -9.5]} scale={1.35} />
+
+      {/* Racer Pit-Camp beside the character (right-center, inspired by Reference 2's tent + skis + pack) */}
+      <group position={[2.25, 0, -1.1]} rotation={[0, -0.45, 0]}>
+        {/* Low-poly 3-sided A-frame tent with clean triangular doorway */}
+        <mesh position={[0, 0.95, 0]} rotation={[0, Math.PI, 0]} material={LOBBY_MATERIALS.tentCanvas}>
+          <coneGeometry args={[1.65, 2.05, 4]} />
         </mesh>
-        <mesh position={[0, 1.56, 0.3]} material={LOBBY_MATERIALS.metalTrim}>
-          <boxGeometry args={[25, 0.22, 0.45]} />
+        <mesh position={[0, 0.56, 0.68]} rotation={[-0.44, 0, 0]} material={LOBBY_MATERIALS.tentInterior}>
+          <coneGeometry args={[0.56, 1.15, 3]} />
         </mesh>
-        <mesh position={[0, 7.1, 0]} material={LOBBY_MATERIALS.metalDark}>
-          <boxGeometry args={[26, 1.2, 1.0]} />
+        <mesh position={[0, 0.06, 0]} material={LOBBY_MATERIALS.tentTrim}>
+          <boxGeometry args={[2.2, 0.12, 2.2]} />
         </mesh>
-        {[-9, -4.5, 4.5, 9].map((x) => (
-          <mesh key={x} position={[x, 4.0, 0]} material={LOBBY_MATERIALS.metalMid}>
-            <boxGeometry args={[0.55, 6.2, 0.72]} />
+
+        {/* Leaning stylized race skis */}
+        <group position={[-1.08, 1.05, 0.72]} rotation={[0.12, 0.22, -0.14]}>
+          <mesh position={[-0.11, 0, 0]} material={LOBBY_MATERIALS.skiBoard}>
+            <boxGeometry args={[0.16, 2.25, 0.06]} />
           </mesh>
-        ))}
-        <mesh position={[0, 4.1, 0.1]} material={LOBBY_MATERIALS.windowGlass}>
-          <planeGeometry args={[24, 5.2]} />
+          <mesh position={[0.11, 0, 0]} material={LOBBY_MATERIALS.skiBoard}>
+            <boxGeometry args={[0.16, 2.25, 0.06]} />
+          </mesh>
+          <mesh position={[-0.11, -0.25, 0.04]} material={LOBBY_MATERIALS.skiGold}>
+            <boxGeometry args={[0.17, 0.34, 0.04]} />
+          </mesh>
+          <mesh position={[0.11, -0.25, 0.04]} material={LOBBY_MATERIALS.skiGold}>
+            <boxGeometry args={[0.17, 0.34, 0.04]} />
+          </mesh>
+        </group>
+
+        {/* Blue racer backpack & supply crate */}
+        <mesh position={[0.92, 0.34, 0.92]} rotation={[0, -0.3, 0]} material={LOBBY_MATERIALS.gearPack}>
+          <boxGeometry args={[0.54, 0.68, 0.38]} />
         </mesh>
-        <mesh position={[0, 1.66, 0.5]} material={LOBBY_MATERIALS.cyanGlow}>
-          <boxGeometry args={[24, 0.07, 0.06]} />
+        <mesh position={[0.92, 0.72, 0.92]} rotation={[0, -0.3, 0]} material={LOBBY_MATERIALS.skiGold}>
+          <boxGeometry args={[0.24, 0.09, 0.18]} />
+        </mesh>
+        <mesh position={[-0.95, 0.26, -0.75]} material={LOBBY_MATERIALS.crateWood}>
+          <boxGeometry args={[0.64, 0.52, 0.52]} />
+        </mesh>
+
+        {/* Warm small lantern ember beside tent */}
+        <mesh position={[-0.65, 0.14, 1.38]} material={LOBBY_MATERIALS.campfireGlow}>
+          <dodecahedronGeometry args={[0.16, 0]} />
         </mesh>
       </group>
 
-      {/* Distant stylized arena backdrop outside panoramic window */}
-      <group position={[0, 0.3, -15]}>
-        <mesh position={[0, 2.4, -12]} material={LOBBY_MATERIALS.horizonGlow}>
-          <planeGeometry args={[54, 16]} />
-        </mesh>
-        {/* Distant arena deck */}
-        <mesh position={[0, -0.45, -5]} material={LOBBY_MATERIALS.horizonDistantDeck}>
-          <boxGeometry args={[24, 0.2, 18]} />
-        </mesh>
-        {/* Twin glowing racing lanes into the horizon */}
-        <mesh position={[-1.4, -0.32, -4]} material={LOBBY_MATERIALS.cyanGlow}>
-          <boxGeometry args={[0.14, 0.06, 16]} />
-        </mesh>
-        <mesh position={[1.4, -0.32, -4]} material={LOBBY_MATERIALS.orangeGlow}>
-          <boxGeometry args={[0.14, 0.06, 16]} />
-        </mesh>
-        {/* Distant stadium pylons */}
-        {DISTANT_PYLON_ZS.map((zOffset, idx) => (
-          <group key={idx} position={[0, 0, zOffset + 12]}>
-            <mesh position={[-5.2, 2.1, 0]} material={LOBBY_MATERIALS.metalMid}>
-              <boxGeometry args={[0.45, 4.6, 0.45]} />
-            </mesh>
-            <mesh position={[-4.96, 3.3, 0]} material={LOBBY_MATERIALS.cyanSubtle}>
-              <boxGeometry args={[0.06, 1.8, 0.12]} />
-            </mesh>
-            <mesh position={[5.2, 2.1, 0]} material={LOBBY_MATERIALS.metalMid}>
-              <boxGeometry args={[0.45, 4.6, 0.45]} />
-            </mesh>
-            <mesh position={[4.96, 3.3, 0]} material={LOBBY_MATERIALS.orangeGlow}>
-              <boxGeometry args={[0.06, 1.8, 0.12]} />
-            </mesh>
-          </group>
-        ))}
-        {/* Distant finish arch silhouette */}
-        <mesh position={[-3.2, 1.6, -4]} material={LOBBY_MATERIALS.metalTrim}>
-          <boxGeometry args={[0.38, 3.8, 0.38]} />
-        </mesh>
-        <mesh position={[3.2, 1.6, -4]} material={LOBBY_MATERIALS.metalTrim}>
-          <boxGeometry args={[0.38, 3.8, 0.38]} />
-        </mesh>
-        <mesh position={[0, 3.4, -4]} material={LOBBY_MATERIALS.orangeGlow}>
-          <boxGeometry args={[7.2, 0.36, 0.38]} />
-        </mesh>
-      </group>
-
-      {/* Left & Right futuristic angled HQ structural pillars */}
-      <group position={[-5.4, 0, -3.5]} rotation={[0, 0.28, 0]}>
-        <mesh position={[0, 3.4, 0]} material={LOBBY_MATERIALS.metalDark}>
-          <boxGeometry args={[0.92, 6.8, 0.92]} />
-        </mesh>
-        <mesh position={[0, 0.35, 0]} material={LOBBY_MATERIALS.metalTrim}>
-          <boxGeometry args={[1.18, 0.7, 1.18]} />
-        </mesh>
-        <mesh position={[0.48, 3.2, 0]} material={LOBBY_MATERIALS.cyanGlow}>
-          <boxGeometry args={[0.06, 5.2, 0.14]} />
-        </mesh>
-      </group>
-      <group position={[5.4, 0, -3.5]} rotation={[0, -0.28, 0]}>
-        <mesh position={[0, 3.4, 0]} material={LOBBY_MATERIALS.metalDark}>
-          <boxGeometry args={[0.92, 6.8, 0.92]} />
-        </mesh>
-        <mesh position={[0, 0.35, 0]} material={LOBBY_MATERIALS.metalTrim}>
-          <boxGeometry args={[1.18, 0.7, 1.18]} />
-        </mesh>
-        <mesh position={[-0.48, 3.2, 0]} material={LOBBY_MATERIALS.orangeGlow}>
-          <boxGeometry args={[0.06, 5.2, 0.14]} />
-        </mesh>
-      </group>
-
-      {/* Overhead gantry truss with dual accent lighting bars */}
-      <group position={[0, 5.9, -3.5]}>
-        <mesh material={LOBBY_MATERIALS.metalMid}>
-          <boxGeometry args={[12.8, 0.48, 0.78]} />
-        </mesh>
-        <mesh position={[-2.6, -0.26, 0.36]} material={LOBBY_MATERIALS.cyanGlow}>
-          <boxGeometry args={[4.2, 0.06, 0.06]} />
-        </mesh>
-        <mesh position={[2.6, -0.26, 0.36]} material={LOBBY_MATERIALS.orangeGlow}>
-          <boxGeometry args={[4.2, 0.06, 0.06]} />
-        </mesh>
-      </group>
-
-      {/* Integrated Holographic Telemetry Terminal (Left) */}
-      <group position={[-2.65, 0, -3.4]} rotation={[0, 0.36, 0]}>
-        <mesh position={[0, 0.55, 0]} material={LOBBY_MATERIALS.metalDark}>
-          <boxGeometry args={[0.62, 1.1, 0.44]} />
-        </mesh>
-        <mesh position={[0, 1.14, 0]} material={LOBBY_MATERIALS.metalTrim}>
-          <boxGeometry args={[1.86, 0.12, 0.34]} />
-        </mesh>
-        <mesh position={[0, 1.22, 0]} material={LOBBY_MATERIALS.cyanGlow}>
-          <boxGeometry args={[1.65, 0.03, 0.08]} />
-        </mesh>
-        <mesh position={[0, 1.56, 0]} material={LOBBY_MATERIALS.holoBeamCyan}>
-          <boxGeometry args={[1.7, 0.65, 0.02]} />
-        </mesh>
-        <mesh position={[0, 2.04, 0]} material={telemetryMat}>
-          <planeGeometry args={[2.1, 1.05]} />
-        </mesh>
-      </group>
-
-      {/* Integrated Holographic Arena Sector Terminal (Right) */}
-      <group position={[2.65, 0, -3.4]} rotation={[0, -0.36, 0]}>
-        <mesh position={[0, 0.55, 0]} material={LOBBY_MATERIALS.metalDark}>
-          <boxGeometry args={[0.62, 1.1, 0.44]} />
-        </mesh>
-        <mesh position={[0, 1.14, 0]} material={LOBBY_MATERIALS.metalTrim}>
-          <boxGeometry args={[1.86, 0.12, 0.34]} />
-        </mesh>
-        <mesh position={[0, 1.22, 0]} material={LOBBY_MATERIALS.orangeGlow}>
-          <boxGeometry args={[1.65, 0.03, 0.08]} />
-        </mesh>
-        <mesh position={[0, 1.56, 0]} material={LOBBY_MATERIALS.holoBeamOrange}>
-          <boxGeometry args={[1.7, 0.65, 0.02]} />
-        </mesh>
-        <mesh position={[0, 2.04, 0]} material={arenaFeedMat}>
-          <planeGeometry args={[2.1, 1.05]} />
-        </mesh>
-      </group>
+      {/* Small alpine shrub / flower accents */}
+      <mesh position={[-3.3, 0.14, -3.5]} material={LOBBY_MATERIALS.alpineFlower}>
+        <dodecahedronGeometry args={[0.16, 0]} />
+      </mesh>
+      <mesh position={[-1.4, 0.12, -2.8]} material={LOBBY_MATERIALS.alpineFlower}>
+        <dodecahedronGeometry args={[0.13, 0]} />
+      </mesh>
     </group>
   );
 }
@@ -256,23 +235,43 @@ export function LobbyCanvas({
   return (
     <Canvas
       dpr={[1, 1.5]}
-      camera={{ position: [0, 2.24, 6.15], fov: 46, near: 0.1, far: 90 }}
+      camera={{ position: [0, 1.96, 5.45], fov: 46, near: 0.1, far: 95 }}
       gl={{ antialias: true, powerPreference: 'high-performance' }}
     >
-      <color attach="background" args={[LOBBY_COLORS.bg]} />
-      <fog attach="fog" args={[LOBBY_COLORS.fog, 15, 48]} />
+      <color
+        attach="background"
+        args={[isGarageMode ? LOBBY_COLORS.garageBg : LOBBY_COLORS.bg]}
+      />
+      <fog
+        attach="fog"
+        args={[
+          isGarageMode ? LOBBY_COLORS.garageFog : LOBBY_COLORS.fog,
+          isGarageMode ? 16 : 16,
+          isGarageMode ? 52 : 44,
+        ]}
+      />
 
-      <hemisphereLight args={['#38bdf8', '#091124', 0.95]} />
-      <directionalLight position={[3.5, 6.5, 6]} intensity={1.25} color="#e0f2fe" />
-      <directionalLight position={[-5, 3.8, -1]} intensity={0.78} color="#22d3ee" />
-      <directionalLight position={[5, 3.6, -1]} intensity={0.62} color="#f97316" />
+      {isGarageMode ? (
+        <>
+          <hemisphereLight args={['#e0e7ff', '#64748b', 1.1]} />
+          <directionalLight position={[5, 8, 6]} intensity={1.35} color="#fff7ed" />
+          <directionalLight position={[-6, 4, -2]} intensity={0.45} color="#c7d2fe" />
+        </>
+      ) : (
+        <>
+          <hemisphereLight args={['#bae6fd', '#0f2866', 1.1]} />
+          <directionalLight position={[4, 7, 6]} intensity={1.4} color="#ffffff" />
+          <directionalLight position={[-5, 4, 2]} intensity={0.55} color="#60a5fa" />
+        </>
+      )}
 
       <LobbyCameraRig isGarageMode={isGarageMode} />
-      <LobbyArchitecture />
+      {isGarageMode ? <GarageScenicEnvironment /> : <LobbyStageBackdrop />}
       <LobbyCharacterPlatform
         appearance={appearance}
         autoRotate={autoRotate}
         manualRotationOffset={manualRotationOffset}
+        isGarageMode={isGarageMode}
       />
     </Canvas>
   );

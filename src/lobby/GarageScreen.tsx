@@ -12,6 +12,16 @@ import {
 import type { CharacterAppearance, PlayerProfile } from '../profile';
 import { useProgressionSnapshot } from '../progression';
 
+type GarageSection = 'ALL' | 'ARMOR' | 'ACCENT' | 'VISOR' | 'ACCESSORY';
+
+const GARAGE_SECTIONS: ReadonlyArray<{ readonly id: GarageSection; readonly label: string }> = [
+  { id: 'ALL', label: 'ALL' },
+  { id: 'ARMOR', label: 'ARMOR' },
+  { id: 'ACCENT', label: 'ACCENT' },
+  { id: 'VISOR', label: 'VISOR' },
+  { id: 'ACCESSORY', label: 'GEAR' },
+];
+
 export interface GarageScreenProps {
   readonly savedProfile: PlayerProfile;
   readonly draftAppearance: CharacterAppearance;
@@ -45,6 +55,7 @@ export function GarageScreen({
   const { levelProgress, persistence } = progression;
   const { stats } = progression.state;
   const [usernameDraft, setUsernameDraft] = useState(savedProfile.username);
+  const [activeSection, setActiveSection] = useState<GarageSection>('ALL');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -78,135 +89,133 @@ export function GarageScreen({
 
   return (
     <div className="garage-overlay" data-testid="garage-screen">
-      <header className="lobby-topbar setup-topbar">
-        <div className="lobby-brand">
-          <span className="lobby-brand-mark" aria-hidden="true" />
-          <span className="lobby-brand-text">DSA ARENA</span>
-          <span className="lobby-brand-sub">GARAGE</span>
+      {/* Reference 2 Top HUD Strip: Left Identity & Back/Reset | Right XP Bar & Level Square */}
+      <header className="garage-topbar">
+        <div className="garage-top-left">
+          <div className="garage-identity-strip">
+            <span
+              className="garage-avatar-chip"
+              style={{ backgroundColor: draftAppearance.primaryColor }}
+              aria-hidden="true"
+            >
+              {savedProfile.username.slice(0, 2).toUpperCase()}
+            </span>
+            <span className="garage-top-name">{savedProfile.username}</span>
+            <span className="garage-top-stats">
+              {stats.totalMatches} {stats.totalMatches === 1 ? 'match' : 'matches'} ·{' '}
+              {stats.wins}W / {stats.losses}L · Accuracy:{' '}
+              {stats.accuracyPercent === null ? '—' : `${stats.accuracyPercent}%`}
+            </span>
+          </div>
+
+          <div className="garage-top-buttons">
+            <button
+              type="button"
+              className="garage-nav-pill"
+              onClick={onBackToLobby}
+              data-testid="garage-back-lobby-btn"
+            >
+              « BACK
+            </button>
+            <button
+              type="button"
+              className="garage-nav-pill"
+              disabled={isDefaultAppearance}
+              onClick={handleReset}
+              data-testid="garage-reset-btn"
+            >
+              RESET
+            </button>
+            {hasUnsavedChanges ? (
+              <span className="garage-unsaved-badge" data-testid="garage-unsaved-badge">
+                UNSAVED
+              </span>
+            ) : (
+              <span className="garage-saved-pill">SAVED</span>
+            )}
+          </div>
         </div>
 
-        <div className="setup-step-pill">
-          <span className="lobby-dot" aria-hidden="true" />
-          <span>LOCAL PROFILE &amp; CUSTOMIZATION</span>
+        <div className="garage-top-right">
+          <div className="garage-xp-hud">
+            <div className="garage-xp-meta">
+              <span>{levelProgress.totalXp} XP</span>
+              <span>
+                {levelProgress.xpIntoLevel}/{levelProgress.xpRequiredForNextLevel}
+              </span>
+            </div>
+            <div className="garage-xp-track">
+              <div
+                className="garage-xp-fill"
+                style={{ width: `${levelProgress.progressPercent}%` }}
+              />
+            </div>
+            {!persistence.persisted || persistence.storageUnavailable ? (
+              <div className="garage-storage-note">Session-only storage</div>
+            ) : null}
+          </div>
+          <div className="garage-level-square" data-testid="garage-level">
+            LVL {levelProgress.level}
+          </div>
         </div>
-
-        <button
-          type="button"
-          className="setup-nav-back-btn"
-          onClick={onBackToLobby}
-          data-testid="garage-back-lobby-btn"
-        >
-          ← Back to Lobby
-        </button>
       </header>
 
-      {/* Left Identity Card */}
-      <aside className="garage-identity-card" aria-label="Player identity">
-        <div className="setup-summary-kicker">PILOT IDENTITY</div>
-
-        <div className="garage-level-row">
-          <span className="lobby-level-badge" data-testid="garage-level">
-            LVL {levelProgress.level}
-          </span>
-          <div>
-            <div className="garage-rank-title">LOCAL RACER</div>
-            <div className="garage-rank-sub">
-              {levelProgress.totalXp} XP ·{' '}
-              {!persistence.persisted || persistence.storageUnavailable
-                ? 'Session-only storage'
-                : 'Saved in this browser'}
-            </div>
-          </div>
-        </div>
-
-        <label className="garage-field-label" htmlFor="garage-username-input">
-          DISPLAY NAME
-        </label>
-        <input
-          id="garage-username-input"
-          type="text"
-          className={`garage-username-input ${error ? 'is-error' : ''}`}
-          maxLength={MAX_USERNAME_LENGTH + 4}
-          value={usernameDraft}
-          onChange={(e) => {
-            setUsernameDraft(e.target.value);
-            if (error) setError(null);
-            if (notice) setNotice(null);
-          }}
-          placeholder="RUNNER_01"
-          data-testid="garage-username-input"
-        />
-        <div className="garage-input-meta">
-          <span className={error ? 'garage-error-text' : 'garage-hint-text'} data-testid="garage-username-feedback">
-            {error ?? '2–16 chars: letters, numbers, spaces, - or _'}
-          </span>
-          <span className="garage-char-count">
-            {usernameDraft.trim().length}/{MAX_USERNAME_LENGTH}
-          </span>
-        </div>
-
-        <div className="garage-stats-note">
-          <div className="garage-stats-note-title">PROGRESSION SUMMARY</div>
-          <p>
-            {stats.totalMatches} {stats.totalMatches === 1 ? 'match' : 'matches'} ·{' '}
-            {stats.wins}W / {stats.losses}L · Accuracy:{' '}
-            {stats.accuracyPercent === null ? '—' : `${stats.accuracyPercent}%`}
-          </p>
-        </div>
-
-        <div className="garage-preview-controls" aria-label="Preview rotation controls">
-          <span className="garage-field-label">TURNTABLE</span>
-          <div className="garage-rotate-row">
+      {/* Reference 2 Left Floating Customization Strip — Scenic Character Stays Open on Right */}
+      <aside className="garage-floating-panel" aria-label="Character customization">
+        <div className="garage-category-bar" role="tablist" aria-label="Customization categories">
+          {GARAGE_SECTIONS.map((sec) => (
             <button
+              key={sec.id}
               type="button"
-              className="garage-rotate-btn"
-              onClick={onRotateLeft}
-              aria-label="Rotate character left"
-              data-testid="garage-rotate-left"
+              role="tab"
+              aria-selected={activeSection === sec.id}
+              className={`garage-cat-tab ${activeSection === sec.id ? 'is-active' : ''}`}
+              onClick={() => setActiveSection(sec.id)}
             >
-              ⟲
+              {sec.label}
             </button>
-            <button
-              type="button"
-              className={`garage-rotate-btn garage-rotate-btn--wide ${
-                autoRotate ? 'is-active' : ''
-              }`}
-              onClick={onToggleAutoRotate}
-              aria-pressed={autoRotate}
-              data-testid="garage-autorotate-toggle"
-            >
-              {autoRotate ? 'Auto-Spin ON' : 'Auto-Spin OFF'}
-            </button>
-            <button
-              type="button"
-              className="garage-rotate-btn"
-              onClick={onRotateRight}
-              aria-label="Rotate character right"
-              data-testid="garage-rotate-right"
-            >
-              ⟳
-            </button>
-          </div>
-        </div>
-      </aside>
-
-      {/* Right Customization Drawer */}
-      <aside className="garage-custom-panel" aria-label="Character customization">
-        <div className="garage-panel-header">
-          <h1 className="garage-panel-title">APPEARANCE</h1>
-          {hasUnsavedChanges ? (
-            <span className="garage-unsaved-badge" data-testid="garage-unsaved-badge">
-              UNSAVED
-            </span>
-          ) : (
-            <span className="garage-saved-pill">SYNCED</span>
-          )}
+          ))}
         </div>
 
         <div className="garage-panel-body">
-          {/* Primary Armor */}
+          {/* Racer Name */}
           <section className="garage-group">
-            <div className="garage-field-label">PRIMARY ARMOR</div>
+            <div className="garage-field-row">
+              <label className="garage-field-label" htmlFor="garage-username-input">
+                RACER NAME
+              </label>
+              <span className="garage-char-count">
+                {usernameDraft.trim().length}/{MAX_USERNAME_LENGTH}
+              </span>
+            </div>
+            <input
+              id="garage-username-input"
+              type="text"
+              className={`garage-username-input ${error ? 'is-error' : ''}`}
+              maxLength={MAX_USERNAME_LENGTH + 4}
+              value={usernameDraft}
+              onChange={(e) => {
+                setUsernameDraft(e.target.value);
+                if (error) setError(null);
+                if (notice) setNotice(null);
+              }}
+              placeholder="RUNNER_01"
+              data-testid="garage-username-input"
+            />
+            {error ? (
+              <div className="garage-error-text" data-testid="garage-username-feedback">
+                {error}
+              </div>
+            ) : null}
+          </section>
+
+          {/* Primary Color */}
+          <section
+            className={`garage-group ${
+              activeSection !== 'ALL' && activeSection !== 'ARMOR' ? 'is-dimmed' : ''
+            }`}
+          >
+            <div className="garage-field-label">MAIN COLOR</div>
             <div className="garage-swatch-grid">
               {PRIMARY_COLOR_OPTIONS.map((opt) => {
                 const selected = draftAppearance.primaryColor === opt.hex;
@@ -233,9 +242,13 @@ export function GarageScreen({
             </div>
           </section>
 
-          {/* Secondary / Accent Glow */}
-          <section className="garage-group">
-            <div className="garage-field-label">SECONDARY &amp; ACCENT GLOW</div>
+          {/* Accent Color */}
+          <section
+            className={`garage-group ${
+              activeSection !== 'ALL' && activeSection !== 'ACCENT' ? 'is-dimmed' : ''
+            }`}
+          >
+            <div className="garage-field-label">ACCENT COLOR</div>
             <div className="garage-swatch-grid">
               {ACCENT_COLOR_OPTIONS.map((opt) => {
                 const selected = draftAppearance.accentColor === opt.hex;
@@ -262,8 +275,12 @@ export function GarageScreen({
             </div>
           </section>
 
-          {/* Visor Colour */}
-          <section className="garage-group">
+          {/* Visor Color */}
+          <section
+            className={`garage-group ${
+              activeSection !== 'ALL' && activeSection !== 'VISOR' ? 'is-dimmed' : ''
+            }`}
+          >
             <div className="garage-field-label">VISOR TINT</div>
             <div className="garage-swatch-grid">
               {VISOR_COLOR_OPTIONS.map((opt) => {
@@ -274,10 +291,7 @@ export function GarageScreen({
                     type="button"
                     className={`garage-swatch ${selected ? 'is-selected' : ''}`}
                     style={{
-                      backgroundColor: opt.hex,
-                      boxShadow: selected
-                        ? `0 0 0 2px #22d3ee, inset 0 0 10px ${opt.emissiveHex}`
-                        : `inset 0 0 8px ${opt.emissiveHex}`,
+                      backgroundColor: opt.emissiveHex ?? opt.hex,
                     }}
                     aria-label={opt.label}
                     aria-pressed={selected}
@@ -297,7 +311,11 @@ export function GarageScreen({
           </section>
 
           {/* Accessories */}
-          <section className="garage-group">
+          <section
+            className={`garage-group ${
+              activeSection !== 'ALL' && activeSection !== 'ACCESSORY' ? 'is-dimmed' : ''
+            }`}
+          >
             <div className="garage-field-label">ACCESSORY</div>
             <div className="garage-accessory-grid">
               {ACCESSORY_OPTIONS.map((opt) => {
@@ -332,24 +350,47 @@ export function GarageScreen({
           </div>
         ) : null}
 
-        <div className="garage-actions">
+        <div className="garage-footer-controls">
+          <div className="garage-rotate-row" aria-label="Preview rotation controls">
+            <button
+              type="button"
+              className="garage-rotate-btn"
+              onClick={onRotateLeft}
+              aria-label="Rotate character left"
+              data-testid="garage-rotate-left"
+            >
+              ⟲
+            </button>
+            <button
+              type="button"
+              className={`garage-rotate-btn garage-rotate-btn--wide ${
+                autoRotate ? 'is-active' : ''
+              }`}
+              onClick={onToggleAutoRotate}
+              aria-pressed={autoRotate}
+              data-testid="garage-autorotate-toggle"
+            >
+              {autoRotate ? 'Auto-Spin ON' : 'Auto-Spin OFF'}
+            </button>
+            <button
+              type="button"
+              className="garage-rotate-btn"
+              onClick={onRotateRight}
+              aria-label="Rotate character right"
+              data-testid="garage-rotate-right"
+            >
+              ⟳
+            </button>
+          </div>
+
           <button
             type="button"
-            className="setup-secondary-btn garage-reset-btn"
-            disabled={isDefaultAppearance}
-            onClick={handleReset}
-            data-testid="garage-reset-btn"
-          >
-            Reset Appearance
-          </button>
-          <button
-            type="button"
-            className="setup-primary-btn garage-save-btn"
+            className="garage-save-btn"
             disabled={!usernameCheck.valid}
             onClick={handleSave}
             data-testid="garage-save-btn"
           >
-            Save Changes
+            SAVE CHANGES
           </button>
         </div>
       </aside>
