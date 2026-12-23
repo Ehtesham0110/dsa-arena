@@ -41,14 +41,14 @@ export function ArenaCanvas() {
   return (
     <Canvas
       dpr={[1, 1.5]}
-      camera={{ position: [-1.7, 5.4, 9.4], fov: 55, near: 0.1, far: 300 }}
+      camera={{ position: [-1.7, 5.4, 9.4], fov: 55, near: 0.1, far: 360 }}
       gl={{ antialias: true, powerPreference: 'high-performance' }}
     >
       <color attach="background" args={[SCENE_COLORS.sky]} />
-      <fog attach="fog" args={[SCENE_COLORS.fog, 95, 260]} />
+      <fog attach="fog" args={[SCENE_COLORS.fog, 115, 310]} />
 
-      <hemisphereLight args={['#e0f2fe', '#166534', 0.85]} />
-      <directionalLight position={[18, 28, 16]} intensity={1.15} />
+      <hemisphereLight args={['#e0f2fe', '#3f7d20', 0.95]} />
+      <directionalLight position={[28, 42, 24]} intensity={1.32} color="#fffbeb" />
 
       <SimulationStepper />
       <RaceTrack track={track} />

@@ -1,10 +1,15 @@
 import * as THREE from 'three';
 
 export const SCENE_COLORS = {
-  sky: '#7dd3fc',
+  sky: '#67c8ff',
   fog: '#bae6fd',
-  grass: '#4ade80',
-  grassDark: '#22c55e',
+  grass: '#58c958',
+  grassDark: '#3ba548',
+  grassHill: '#6cd662',
+  cliffDirt: '#c2927b',
+  cliffRock: '#7a8a9e',
+  mountainFar: '#6b7fa6',
+  mountainPeak: '#f1f5f9',
   trackBase: '#334155',
   laneSurface: '#1e293b',
   lane1Accent: '#3b82f6',
@@ -15,20 +20,31 @@ export const SCENE_COLORS = {
   dividerStripe: '#f8fafc',
   startLine: '#f8fafc',
   gatePillar: '#e2e8f0',
-  gateTrim: '#334155',
+  gateTrim: '#1e293b',
   gateLocked: '#ef4444',
   gateUnlocked: '#22c55e',
   finishArch: '#eab308',
   skin: '#fde68a',
   visor: '#0f172a',
-  trunk: '#92400e',
-  foliageA: '#16a34a',
-  foliageB: '#15803d',
-  cloud: '#f8fafc',
+  trunk: '#8b4e2b',
+  foliageA: '#15803d',
+  foliageB: '#22a34a',
+  foliageBright: '#4ade80',
+  foliageBroad: '#2e9e44',
+  woodPost: '#7c4a32',
+  woodRail: '#a4694a',
+  crateWood: '#d9935b',
+  crateTrim: '#8b512c',
+  cloud: '#ffffff',
 } as const;
 
-function std(color: string, roughness = 0.78, metalness = 0.05): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color, roughness, metalness });
+function std(
+  color: string,
+  roughness = 0.78,
+  metalness = 0.05,
+  flatShading = false,
+): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({ color, roughness, metalness, flatShading });
 }
 
 /**
@@ -37,6 +53,39 @@ function std(color: string, roughness = 0.78, metalness = 0.05): THREE.MeshStand
  */
 export const SHARED_MATERIALS = {
   grass: std(SCENE_COLORS.grass, 0.92, 0),
+  grassDark: std(SCENE_COLORS.grassDark, 0.92, 0, true),
+  grassHill: std(SCENE_COLORS.grassHill, 0.9, 0, true),
+  cliffDirt: std(SCENE_COLORS.cliffDirt, 0.92, 0, true),
+  cliffRock: std(SCENE_COLORS.cliffRock, 0.88, 0.05, true),
+  mountainFar: std(SCENE_COLORS.mountainFar, 0.92, 0.02, true),
+  mountainPeak: std(SCENE_COLORS.mountainPeak, 0.82, 0, true),
+  roadShoulder: std('#cbd5e1', 0.82, 0.04),
+  roadCurbAlt: std('#475569', 0.82, 0.06),
+  woodPost: std(SCENE_COLORS.woodPost, 0.88, 0.02),
+  woodRail: std(SCENE_COLORS.woodRail, 0.84, 0.02),
+  crateWood: std(SCENE_COLORS.crateWood, 0.8, 0.04),
+  crateTrim: std(SCENE_COLORS.crateTrim, 0.84, 0.04),
+  trafficRed: new THREE.MeshStandardMaterial({
+    color: '#ef4444',
+    emissive: '#b91c1c',
+    emissiveIntensity: 0.6,
+    roughness: 0.35,
+    metalness: 0.1,
+  }),
+  trafficAmber: new THREE.MeshStandardMaterial({
+    color: '#facc15',
+    emissive: '#ca8a04',
+    emissiveIntensity: 0.55,
+    roughness: 0.35,
+    metalness: 0.1,
+  }),
+  trafficGreen: new THREE.MeshStandardMaterial({
+    color: '#22c55e',
+    emissive: '#15803d',
+    emissiveIntensity: 0.65,
+    roughness: 0.35,
+    metalness: 0.1,
+  }),
   trackBase: std(SCENE_COLORS.trackBase, 0.85, 0.05),
   laneSurface: std(SCENE_COLORS.laneSurface, 0.8, 0.08),
   lane1Accent: std(SCENE_COLORS.lane1Accent, 0.65, 0.1),
@@ -99,10 +148,17 @@ export const SHARED_MATERIALS = {
     roughness: 0.3,
     metalness: 0.2,
   }),
-  trunk: std(SCENE_COLORS.trunk, 0.9, 0),
-  foliageA: std(SCENE_COLORS.foliageA, 0.85, 0),
-  foliageB: std(SCENE_COLORS.foliageB, 0.85, 0),
-  cloud: new THREE.MeshBasicMaterial({ color: SCENE_COLORS.cloud }),
+  trunk: std(SCENE_COLORS.trunk, 0.9, 0, true),
+  foliageA: std(SCENE_COLORS.foliageA, 0.84, 0, true),
+  foliageB: std(SCENE_COLORS.foliageB, 0.84, 0, true),
+  foliageBright: std(SCENE_COLORS.foliageBright, 0.84, 0, true),
+  foliageBroad: std(SCENE_COLORS.foliageBroad, 0.84, 0, true),
+  cloud: new THREE.MeshStandardMaterial({
+    color: SCENE_COLORS.cloud,
+    roughness: 0.95,
+    metalness: 0,
+    flatShading: true,
+  }),
   hurdleBar: new THREE.MeshStandardMaterial({
     color: '#f59e0b',
     emissive: '#78350f',

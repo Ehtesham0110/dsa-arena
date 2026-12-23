@@ -20,23 +20,38 @@ function StaticHurdle({
 
   return (
     <group position={[x, 0, obstacle.z]}>
+      {/* Weighted hurdle base feet */}
+      <mesh position={[-postOffsetX, 0.06, 0]} material={SHARED_MATERIALS.finishDark}>
+        <boxGeometry args={[0.34, 0.12, obstacle.depth * 1.15]} />
+      </mesh>
+      <mesh position={[postOffsetX, 0.06, 0]} material={SHARED_MATERIALS.finishDark}>
+        <boxGeometry args={[0.34, 0.12, obstacle.depth * 1.15]} />
+      </mesh>
+      {/* Uprights */}
       <mesh
         position={[-postOffsetX, obstacle.height / 2, 0]}
         material={SHARED_MATERIALS.hurdlePost}
       >
-        <boxGeometry args={[0.24, obstacle.height, obstacle.depth * 0.75]} />
+        <boxGeometry args={[0.24, obstacle.height, obstacle.depth * 0.72]} />
       </mesh>
       <mesh
         position={[postOffsetX, obstacle.height / 2, 0]}
         material={SHARED_MATERIALS.hurdlePost}
       >
-        <boxGeometry args={[0.24, obstacle.height, obstacle.depth * 0.75]} />
+        <boxGeometry args={[0.24, obstacle.height, obstacle.depth * 0.72]} />
       </mesh>
+      {/* Crossbar with hazard stripes & crisp top sight edge */}
       <mesh position={[0, barY, 0]} material={SHARED_MATERIALS.hurdleBar}>
         <boxGeometry args={[obstacle.width, barHeight, obstacle.depth]} />
       </mesh>
-      <mesh position={[0, barY, 0]} material={SHARED_MATERIALS.finishDark}>
-        <boxGeometry args={[obstacle.width * 0.4, barHeight + 0.02, obstacle.depth + 0.03]} />
+      <mesh position={[-obstacle.width * 0.25, barY, 0]} material={SHARED_MATERIALS.finishDark}>
+        <boxGeometry args={[obstacle.width * 0.16, barHeight + 0.02, obstacle.depth + 0.03]} />
+      </mesh>
+      <mesh position={[obstacle.width * 0.25, barY, 0]} material={SHARED_MATERIALS.finishDark}>
+        <boxGeometry args={[obstacle.width * 0.16, barHeight + 0.02, obstacle.depth + 0.03]} />
+      </mesh>
+      <mesh position={[0, obstacle.height - 0.03, 0]} material={SHARED_MATERIALS.dividerStripe}>
+        <boxGeometry args={[obstacle.width + 0.02, 0.06, obstacle.depth + 0.02]} />
       </mesh>
     </group>
   );
@@ -68,18 +83,37 @@ function MovingBarrier({
         <boxGeometry args={[laneHalfWidth * 1.9, 0.03, 0.36]} />
       </mesh>
 
+      {/* Armored sweeping barrier drone matching obstacle dimensions */}
       <group ref={barrierRef} position={[obstacle.laneOffsetX, 0, 0]}>
         <mesh
-          position={[0, obstacle.height / 2, 0]}
+          position={[0, obstacle.height * 0.48, 0]}
           material={SHARED_MATERIALS.movingBarrier}
         >
-          <boxGeometry args={[obstacle.width, obstacle.height, obstacle.depth]} />
+          <boxGeometry args={[obstacle.width, obstacle.height * 0.88, obstacle.depth]} />
         </mesh>
         <mesh
-          position={[0, obstacle.height * 0.55, 0]}
+          position={[0, obstacle.height * 0.92, 0]}
+          material={SHARED_MATERIALS.finishDark}
+        >
+          <boxGeometry args={[obstacle.width * 0.94, obstacle.height * 0.16, obstacle.depth * 0.92]} />
+        </mesh>
+        <mesh
+          position={[0, obstacle.height * 0.52, 0]}
           material={SHARED_MATERIALS.dividerStripe}
         >
-          <boxGeometry args={[obstacle.width + 0.04, 0.24, obstacle.depth + 0.04]} />
+          <boxGeometry args={[obstacle.width + 0.05, 0.22, obstacle.depth + 0.05]} />
+        </mesh>
+        <mesh
+          position={[-(obstacle.width / 2), obstacle.height * 0.5, 0]}
+          material={SHARED_MATERIALS.gateTrim}
+        >
+          <boxGeometry args={[0.14, obstacle.height * 0.75, obstacle.depth + 0.1]} />
+        </mesh>
+        <mesh
+          position={[obstacle.width / 2, obstacle.height * 0.5, 0]}
+          material={SHARED_MATERIALS.gateTrim}
+        >
+          <boxGeometry args={[0.14, obstacle.height * 0.75, obstacle.depth + 0.1]} />
         </mesh>
       </group>
     </group>

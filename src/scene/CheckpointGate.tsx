@@ -142,61 +142,97 @@ export function CheckpointGate({
 
       {/* Gate frame & barrier offset slightly ahead (-Z) so stopped avatars stand cleanly in front */}
       <group position={[0, 0, -0.65]}>
-        {/* Left & Right gate pillars */}
-        <mesh
-          position={[-pillarOffsetX, 1.65, 0]}
-          material={SHARED_MATERIALS.gatePillar}
-        >
-          <boxGeometry args={[0.42, 3.3, 0.42]} />
+        {/* Stepped dark foundation plinths */}
+        <mesh position={[-pillarOffsetX, 0.22, 0]} material={SHARED_MATERIALS.gateTrim}>
+          <boxGeometry args={[0.62, 0.44, 0.62]} />
         </mesh>
-        <mesh
-          position={[pillarOffsetX, 1.65, 0]}
-          material={SHARED_MATERIALS.gatePillar}
-        >
-          <boxGeometry args={[0.42, 3.3, 0.42]} />
+        <mesh position={[pillarOffsetX, 0.22, 0]} material={SHARED_MATERIALS.gateTrim}>
+          <boxGeometry args={[0.62, 0.44, 0.62]} />
         </mesh>
 
-        {/* Overhead gate lintel */}
+        {/* Left & Right gate pillars + lane-colored vertical strips */}
         <mesh
-          position={[0, 3.35, 0]}
+          position={[-pillarOffsetX, 1.75, 0]}
+          material={SHARED_MATERIALS.gatePillar}
+        >
+          <boxGeometry args={[0.42, 3.2, 0.42]} />
+        </mesh>
+        <mesh
+          position={[pillarOffsetX, 1.75, 0]}
+          material={SHARED_MATERIALS.gatePillar}
+        >
+          <boxGeometry args={[0.42, 3.2, 0.42]} />
+        </mesh>
+        <mesh position={[-pillarOffsetX, 1.75, 0.23]} material={laneTrimMaterial}>
+          <boxGeometry args={[0.14, 2.55, 0.04]} />
+        </mesh>
+        <mesh position={[pillarOffsetX, 1.75, 0.23]} material={laneTrimMaterial}>
+          <boxGeometry args={[0.14, 2.55, 0.04]} />
+        </mesh>
+
+        {/* Stage progression shoulder fins (scales cleanly from Gate 1 to Gate 5) */}
+        <mesh
+          position={[-pillarOffsetX - 0.16, 2.85, 0]}
+          material={stageNumber === 5 ? SHARED_MATERIALS.finishArch : laneTrimMaterial}
+        >
+          <boxGeometry args={[0.14, 0.45 + stageNumber * 0.16, 0.34]} />
+        </mesh>
+        <mesh
+          position={[pillarOffsetX + 0.16, 2.85, 0]}
+          material={stageNumber === 5 ? SHARED_MATERIALS.finishArch : laneTrimMaterial}
+        >
+          <boxGeometry args={[0.14, 0.45 + stageNumber * 0.16, 0.34]} />
+        </mesh>
+
+        {/* Dual-tier overhead gate lintel */}
+        <mesh
+          position={[0, 3.38, 0]}
           material={SHARED_MATERIALS.gateTrim}
         >
-          <boxGeometry args={[pillarOffsetX * 2 + 0.55, 0.34, 0.52]} />
+          <boxGeometry args={[pillarOffsetX * 2 + 0.68, 0.38, 0.54]} />
+        </mesh>
+        <mesh
+          position={[0, 3.6, 0]}
+          material={stageNumber === 5 ? SHARED_MATERIALS.finishArch : laneTrimMaterial}
+        >
+          <boxGeometry args={[pillarOffsetX * 2 + 0.4, 0.08, 0.44]} />
         </mesh>
 
         {/* Stage number plaque facing approaching player (+Z) */}
-        <mesh position={[0, 3.92, 0]} material={SHARED_MATERIALS.gateTrim}>
-          <boxGeometry args={[2.15, 0.82, 0.22]} />
+        <mesh position={[0, 4.04, 0]} material={SHARED_MATERIALS.gateTrim}>
+          <boxGeometry args={[2.22, 0.84, 0.24]} />
         </mesh>
-        <mesh position={[0, 3.92, 0.12]} material={signMaterial}>
-          <planeGeometry args={[2.0, 0.72]} />
+        <mesh position={[0, 4.04, 0.13]} material={signMaterial}>
+          <planeGeometry args={[2.06, 0.72]} />
         </mesh>
 
-        {/* Stage pip blocks (1 to 5) atop lintel for quick silhouette reading */}
+        {/* Stage pip blocks (1 to 5) atop lintel for quick silhouette progression */}
         {pipOffsets.map((pipX, idx) => (
           <mesh
             key={idx}
-            position={[pipX, 4.46, 0]}
-            material={laneTrimMaterial}
+            position={[pipX, 4.6, 0]}
+            material={stageNumber === 5 ? SHARED_MATERIALS.finishArch : laneTrimMaterial}
           >
-            <boxGeometry args={[0.22, 0.22, 0.22]} />
+            <boxGeometry args={[0.24, 0.24 + (stageNumber >= 4 ? 0.06 : 0), 0.24]} />
           </mesh>
         ))}
 
         {/* Status beacons on top of pillars */}
         <mesh
           ref={leftBeaconRef}
-          position={[-pillarOffsetX, 3.7, 0]}
+          position={[-pillarOffsetX, 3.8, 0]}
+          rotation={[0, Math.PI / 4, 0]}
           material={SHARED_MATERIALS.gateLocked}
         >
-          <boxGeometry args={[0.36, 0.36, 0.36]} />
+          <octahedronGeometry args={[0.28, 0]} />
         </mesh>
         <mesh
           ref={rightBeaconRef}
-          position={[pillarOffsetX, 3.7, 0]}
+          position={[pillarOffsetX, 3.8, 0]}
+          rotation={[0, Math.PI / 4, 0]}
           material={SHARED_MATERIALS.gateLocked}
         >
-          <boxGeometry args={[0.36, 0.36, 0.36]} />
+          <octahedronGeometry args={[0.28, 0]} />
         </mesh>
 
         {/* Sliding physical barrier beam */}
@@ -204,8 +240,11 @@ export function CheckpointGate({
           <mesh ref={barrierMeshRef} material={SHARED_MATERIALS.gateLocked}>
             <boxGeometry args={[beamWidth, 1.35, 0.24]} />
           </mesh>
-          <mesh position={[0, 0, 0]} material={SHARED_MATERIALS.gateTrim}>
-            <boxGeometry args={[beamWidth * 0.85, 0.22, 0.28]} />
+          <mesh position={[0, 0.18, 0]} material={SHARED_MATERIALS.gateTrim}>
+            <boxGeometry args={[beamWidth * 0.88, 0.18, 0.28]} />
+          </mesh>
+          <mesh position={[0, -0.22, 0]} material={SHARED_MATERIALS.gateTrim}>
+            <boxGeometry args={[beamWidth * 0.88, 0.18, 0.28]} />
           </mesh>
         </group>
       </group>
