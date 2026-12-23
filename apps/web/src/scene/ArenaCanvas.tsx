@@ -1,0 +1,61 @@
+import { useEffect, useState } from 'react';
+import { Canvas, useFrame } from '@react-three/fiber';
+import { matchStore } from '../bridge/matchStore';
+import type { TrackConfig } from '@dsa-arena/shared';
+import { FollowCamera } from './FollowCamera';
+import { LowPolyScenery } from './LowPolyScenery';
+import { RaceTrack } from './RaceTrack';
+import { PlayerAvatar } from './PlayerAvatar';
+import { SCENE_COLORS } from './materials';
+
+function SimulationStepper() {
+  useFrame((_, delta) => {
+    matchStore.step(delta);
+  });
+  return null;
+}
+
+function trackKey(track: TrackConfig): string {
+  return `${track.startZ}:${track.finishZ}:${track.checkpoints.map((c) => c.z).join(',')}`;
+}
+
+export function ArenaCanvas() {
+  const [track, setTrack] = useState<TrackConfig>(
+    () => matchStore.getRenderSnapshot().track,
+  );
+
+  useEffect(() => {
+    const detachKeyboard = matchStore.attachKeyboardListeners();
+    const unsubscribe = matchStore.subscribe((snapshot) => {
+      setTrack((prev) =>
+        trackKey(prev) === trackKey(snapshot.track) ? prev : snapshot.track,
+      );
+    });
+
+    return () => {
+      detachKeyboard();
+      unsubscribe();
+    };
+  }, []);
+
+  return (
+    <Canvas
+      dpr={[1, 1.5]}
+      camera={{ position: [-1.7, 5.4, 9.4], fov: 55, near: 0.1, far: 360 }}
+      gl={{ antialias: true, powerPreference: 'high-performance' }}
+    >
+      <color attach="background" args={[SCENE_COLORS.sky]} />
+      <fog attach="fog" args={[SCENE_COLORS.fog, 115, 310]} />
+
+      <hemisphereLight args={['#e0f2fe', '#3f7d20', 0.95]} />
+      <directionalLight position={[28, 42, 24]} intensity={1.32} color="#fffbeb" />
+
+      <SimulationStepper />
+      <RaceTrack track={track} />
+      <LowPolyScenery track={track} />
+      <PlayerAvatar playerId="player1" />
+      <PlayerAvatar playerId="player2" />
+      <FollowCamera />
+    </Canvas>
+  );
+}
