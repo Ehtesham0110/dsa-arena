@@ -9,10 +9,12 @@
   ],
   "scripts": {
     "dev": "npm run dev --workspace=@dsa-arena/web",
-    "build": "npm run typecheck && npm run build --workspace=@dsa-arena/web",
+    "dev:web": "npm run dev --workspace=@dsa-arena/web",
+    "dev:server": "npm run dev --workspace=@dsa-arena/server",
+    "build": "npm run typecheck && npm run build --workspace=@dsa-arena/shared && npm run build --workspace=@dsa-arena/server && npm run build --workspace=@dsa-arena/web",
     "preview": "npm run preview --workspace=@dsa-arena/web",
-    "typecheck": "npm run typecheck --workspace=@dsa-arena/shared && npm run typecheck --workspace=@dsa-arena/web",
-    "test": "npm run test --workspace=@dsa-arena/shared && npm run test --workspace=@dsa-arena/web"
+    "typecheck": "npm run typecheck --workspace=@dsa-arena/shared && npm run typecheck --workspace=@dsa-arena/server && npm run typecheck --workspace=@dsa-arena/web",
+    "test": "npm run test --workspace=@dsa-arena/shared && npm run test --workspace=@dsa-arena/server && npm run test --workspace=@dsa-arena/web"
   },
   "devDependencies": {
     "@types/react": "^19.3.4",

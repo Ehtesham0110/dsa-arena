@@ -11,6 +11,7 @@ import type { GameModeId, SelectedMatchConfig } from './matchConfig';
 export interface ModeSelectScreenProps {
   readonly config: SelectedMatchConfig;
   readonly playerName?: string;
+  readonly onlineAvailable?: boolean;
   readonly onSelectMode: (modeId: GameModeId) => void;
   readonly onSelectDifficulty: (difficulty: Difficulty) => void;
   readonly onContinue: () => void;
@@ -52,13 +53,16 @@ function ModeEmblem({ modeId }: { readonly modeId: GameModeId }) {
 export function ModeSelectScreen({
   config,
   playerName,
+  onlineAvailable = false,
   onSelectMode,
   onSelectDifficulty,
   onContinue,
   onBackToLobby,
 }: ModeSelectScreenProps) {
   const summary = getMatchSummary(config, playerName);
-  const canContinue = isSupportedGameMode(config.mode);
+  const canContinue = isSupportedGameMode(config.mode, {
+    allowFriendsRace: onlineAvailable,
+  });
 
   return (
     <div className="setup-overlay" data-testid="mode-select-screen">
@@ -94,8 +98,13 @@ export function ModeSelectScreen({
 
             <div className="mode-grid" role="group" aria-label="Game modes">
               {GAME_MODE_OPTIONS.map((option) => {
-                const isSelected = option.supported && config.mode === option.id;
-                const isDisabled = !option.supported;
+                const isOptionSupported = isSupportedGameMode(option.id, {
+                  allowFriendsRace: onlineAvailable,
+                });
+                const isSelected = isOptionSupported && config.mode === option.id;
+                const isDisabled = !isOptionSupported;
+                const badgeText =
+                  option.id === 'FRIENDS_RACE' && onlineAvailable ? 'ONLINE 1V1' : option.badge;
                 const testId = `mode-card-${option.id.toLowerCase().replace(/_/g, '-')}`;
 
                 return (
@@ -103,12 +112,12 @@ export function ModeSelectScreen({
                     key={option.id}
                     type="button"
                     disabled={isDisabled}
-                    aria-pressed={option.supported ? isSelected : undefined}
+                    aria-pressed={isOptionSupported ? isSelected : undefined}
                     className={`mode-card ${isSelected ? 'is-selected' : ''} ${
                       isDisabled ? 'is-disabled' : ''
                     }`}
                     onClick={() => {
-                      if (option.supported) {
+                      if (isOptionSupported) {
                         onSelectMode(option.id);
                       }
                     }}
@@ -120,7 +129,7 @@ export function ModeSelectScreen({
                           isDisabled ? 'is-soon' : isSelected ? 'is-selected' : ''
                         }`}
                       >
-                        {option.badge}
+                        {badgeText}
                       </span>
                       {isSelected ? (
                         <span className="mode-selected-check" aria-hidden="true">

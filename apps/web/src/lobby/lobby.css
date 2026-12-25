@@ -2418,3 +2418,121 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.friends-online-badge {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #064e3b;
+  background: #34d399;
+  border-radius: 5px;
+  padding: 2px 6px;
+}
+
+.friends-online-forms {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.friends-inline-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.friends-inline-form .friends-search-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.friends-status-banner {
+  margin: 0 14px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #bbf7d0;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.friends-status-banner.is-error {
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(248, 113, 113, 0.4);
+}
+
+.friends-status-dismiss {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.friends-room-pill-bar {
+  margin: 0 14px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(37, 99, 235, 0.22);
+  border: 1px solid rgba(96, 165, 250, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #f8fafc;
+}
+
+.prep-online-room-box {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(96, 165, 250, 0.3);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.prep-online-empty,
+.prep-online-active {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.prep-online-room-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.prep-room-code-pill {
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #fde047;
+}
+
+.prep-room-status {
+  font-size: 11px;
+  font-weight: 800;
+  color: #93c5fd;
+}
+
+.prep-online-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.prep-online-controls .friends-search-input {
+  width: 150px;
+}

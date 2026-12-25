@@ -14,6 +14,7 @@ import {
 } from './lobby';
 import type { GameModeId, SelectedMatchConfig } from './lobby';
 import './lobby/lobby.css';
+import { onlineStore, useOnlineState } from './online/onlineStore';
 import { profileStore, usePlayerProfile } from './profile';
 import type { CharacterAppearance } from './profile';
 import { progressionStore } from './progression';
@@ -24,6 +25,7 @@ type AppScreen = 'LOBBY' | 'GARAGE' | 'MODE_SELECT' | 'RACE_PREP' | 'RACE';
 
 export function App() {
   const profile = usePlayerProfile();
+  const online = useOnlineState();
   const [screen, setScreen] = useState<AppScreen>('LOBBY');
   const [matchConfig, setMatchConfig] = useState<SelectedMatchConfig>(() =>
     createDefaultMatchConfig(),
@@ -33,8 +35,14 @@ export function App() {
   const [garageAutoRotate, setGarageAutoRotate] = useState(true);
   const [garageRotationOffset, setGarageRotationOffset] = useState(0);
 
-  // Record genuinely completed matches exactly once into persistent local progression
+  // Record genuinely completed matches exactly once and connect online session in browser
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      void onlineStore.bootstrapSession({
+        username: profile.username,
+        appearance: profile.appearance,
+      });
+    }
     const initial = matchStore.getUiSnapshot();
     if (initial.status === 'FINISHED') {
       progressionStore.recordMatchSnapshot(initial, initial.localPlayerId);
@@ -57,6 +65,10 @@ export function App() {
     const result = profileStore.saveChanges(username, appearance);
     if (result.ok) {
       setGarageDraftAppearance({ ...result.profile.appearance });
+      void onlineStore.syncProfile({
+        username: result.profile.username,
+        appearance: result.profile.appearance,
+      });
     }
     return { ok: result.ok, persisted: result.persisted, error: result.error };
   };
@@ -64,10 +76,15 @@ export function App() {
   const handleGarageResetAppearance = () => {
     const next = profileStore.resetAppearance();
     setGarageDraftAppearance({ ...next.appearance });
+    void onlineStore.syncProfile({ appearance: next.appearance });
   };
 
   const handleSelectMode = (modeId: GameModeId) => {
-    setMatchConfig((prev) => selectGameMode(prev, modeId));
+    setMatchConfig((prev) =>
+      selectGameMode(prev, modeId, {
+        allowFriendsRace: online.status === 'CONNECTED',
+      }),
+    );
   };
 
   const handleSelectDifficulty = (difficulty: Difficulty) => {
@@ -143,6 +160,7 @@ export function App() {
           <ModeSelectScreen
             config={matchConfig}
             playerName={profile.username}
+            onlineAvailable={online.status === 'CONNECTED'}
             onSelectMode={handleSelectMode}
             onSelectDifficulty={handleSelectDifficulty}
             onContinue={() => setScreen('RACE_PREP')}

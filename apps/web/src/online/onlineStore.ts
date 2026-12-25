@@ -1,0 +1,536 @@
+import { useSyncExternalStore } from 'react';
+import { io } from 'socket.io-client';
+import type { Socket } from 'socket.io-client';
+import type { Difficulty } from '@dsa-arena/shared';
+import type { CharacterAppearance, StorageLike } from '../profile';
+import type {
+  OnlineFriendRequest,
+  OnlineFriendStatus,
+  OnlineFriendSummary,
+  OnlineRoomInvitation,
+  OnlineRoomSnapshot,
+  OnlineState,
+  OnlineUserProfile,
+} from './onlineTypes';
+
+export const ONLINE_SESSION_STORAGE_KEY = 'dsa-arena.online-session.v1';
+
+interface StoredSession {
+  readonly token: string;
+  readonly userId: string;
+}
+
+type OnlineListener = (state: OnlineState) => void;
+
+type SocketAck<T = Record<string, unknown>> =
+  | ({ readonly ok: true } & T)
+  | { readonly ok: false; readonly error: { readonly code: string; readonly message: string } };
+
+export interface OnlineStore {
+  getState(): OnlineState;
+  subscribe(listener: OnlineListener): () => void;
+  bootstrapSession(initialProfile?: {
+    readonly username?: string;
+    readonly appearance?: CharacterAppearance;
+  }): Promise<void>;
+  refreshFriends(): Promise<void>;
+  syncProfile(updates: {
+    readonly username?: string;
+    readonly appearance?: CharacterAppearance;
+  }): Promise<void>;
+  sendFriendRequest(target: string): Promise<{ readonly ok: boolean; readonly message: string }>;
+  respondFriendRequest(
+    requesterId: string,
+    action: 'ACCEPT' | 'DECLINE',
+  ): Promise<{ readonly ok: boolean; readonly message: string }>;
+  createRoom(difficulty?: Difficulty): Promise<OnlineRoomSnapshot | null>;
+  joinRoomByCode(roomCode: string): Promise<OnlineRoomSnapshot | null>;
+  inviteFriendToRoom(recipientId: string): Promise<boolean>;
+  respondRoomInvite(
+    inviteId: string,
+    action: 'ACCEPT' | 'DECLINE',
+  ): Promise<OnlineRoomSnapshot | null>;
+  setReady(ready: boolean): Promise<void>;
+  setRoomDifficulty(difficulty: Difficulty): Promise<void>;
+  leaveRoom(): Promise<void>;
+  clearFeedback(): void;
+  disconnect(): void;
+}
+
+function getSafeStorage(explicit?: StorageLike | null): StorageLike | null {
+  if (explicit !== undefined) return explicit;
+  try {
+    return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadStoredSession(storage: StorageLike | null): StoredSession | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(ONLINE_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredSession>;
+    if (typeof parsed.token === 'string' && typeof parsed.userId === 'string') {
+      return { token: parsed.token, userId: parsed.userId };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredSession(storage: StorageLike | null, session: StoredSession): void {
+  if (!storage) return;
+  try {
+    storage.setItem(ONLINE_SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage failures safely
+  }
+}
+
+function resolveDefaultServerUrl(): string {
+  const envUrl = (import.meta as { env?: Record<string, string | undefined> }).env
+    ?.VITE_SERVER_URL;
+  return (envUrl?.trim() || 'http://localhost:3001').replace(/\/+$/, '');
+}
+
+const INITIAL_ONLINE_STATE: OnlineState = {
+  status: 'DISCONNECTED',
+  user: null,
+  friends: [],
+  incomingRequests: [],
+  outgoingRequests: [],
+  roomInvitations: [],
+  activeRoom: null,
+  notice: null,
+  error: null,
+};
+
+export function createOnlineStore(options?: {
+  readonly serverUrl?: string;
+  readonly storage?: StorageLike | null;
+}): OnlineStore {
+  const serverUrl = (options?.serverUrl ?? resolveDefaultServerUrl()).replace(/\/+$/, '');
+  const storage = getSafeStorage(options?.storage);
+
+  let state: OnlineState = INITIAL_ONLINE_STATE;
+  let token: string | null = loadStoredSession(storage)?.token ?? null;
+  let socket: Socket | null = null;
+  let bootstrapPromise: Promise<void> | null = null;
+  const listeners = new Set<OnlineListener>();
+
+  const setState = (updater: (prev: OnlineState) => OnlineState) => {
+    const next = updater(state);
+    if (next === state) return;
+    state = next;
+    for (const listener of [...listeners]) {
+      listener(state);
+    }
+  };
+
+  async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const headers: Record<string, string> = {
+      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...((init.headers as Record<string, string> | undefined) ?? {}),
+    };
+    const res = await fetch(`${serverUrl}${path}`, { ...init, headers });
+    const json = (await res.json().catch(() => ({}))) as {
+      error?: { code?: string; message?: string };
+    } & T;
+    if (!res.ok) {
+      throw new Error(json.error?.message || `Request failed (${res.status})`);
+    }
+    return json;
+  }
+
+  function emitSocketAck<T>(event: string, payload?: unknown): Promise<SocketAck<T>> {
+    return new Promise((resolve) => {
+      if (!socket || !socket.connected) {
+        resolve({
+          ok: false,
+          error: { code: 'NOT_CONNECTED', message: 'Online service is not connected.' },
+        });
+        return;
+      }
+      const cb = (res: SocketAck<T>) => resolve(res);
+      if (payload === undefined) {
+        socket.emit(event, cb);
+      } else {
+        socket.emit(event, payload, cb);
+      }
+    });
+  }
+
+  async function refreshFriends(): Promise<void> {
+    if (!token) return;
+    try {
+      const overview = await apiFetch<{
+        friends: OnlineFriendSummary[];
+        incomingRequests: OnlineFriendRequest[];
+        outgoingRequests: OnlineFriendRequest[];
+        roomInvitations: OnlineRoomInvitation[];
+      }>('/api/friends');
+      setState((prev) => ({
+        ...prev,
+        friends: overview.friends,
+        incomingRequests: overview.incomingRequests,
+        outgoingRequests: overview.outgoingRequests,
+        roomInvitations: overview.roomInvitations,
+      }));
+    } catch {
+      // Non-fatal; next presence or refresh restores
+    }
+  }
+
+  function connectSocket(authToken: string): Promise<void> {
+    if (socket) {
+      socket.disconnect();
+      socket = null;
+    }
+
+    return new Promise((resolve) => {
+      const client = io(serverUrl, {
+        auth: { token: authToken },
+        transports: ['websocket', 'polling'],
+        reconnection: true,
+        reconnectionAttempts: 3,
+        timeout: 4000,
+      });
+      socket = client;
+
+      let settled = false;
+      const finish = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+
+      client.on('connect', () => {
+        setState((prev) => ({ ...prev, status: 'CONNECTED', error: null }));
+        void refreshFriends();
+        client.emit('room:get_state', (ack: SocketAck<{ room: OnlineRoomSnapshot | null }>) => {
+          if (ack && ack.ok) {
+            setState((prev) => ({ ...prev, activeRoom: ack.room }));
+          }
+        });
+        finish();
+      });
+
+      client.on('connect_error', () => {
+        setState((prev) => ({ ...prev, status: 'UNAVAILABLE' }));
+        finish();
+      });
+
+      client.on('disconnect', () => {
+        setState((prev) => ({
+          ...prev,
+          status: prev.user ? 'DISCONNECTED' : 'UNAVAILABLE',
+        }));
+      });
+
+      client.on('presence:update', (data: { userId: string; status: OnlineFriendStatus }) => {
+        setState((prev) => ({
+          ...prev,
+          friends: prev.friends.map((f) =>
+            f.userId === data.userId ? { ...f, status: data.status } : f,
+          ),
+        }));
+      });
+
+      client.on('friends:updated', () => {
+        void refreshFriends();
+      });
+
+      client.on('room:state', (data: { room: OnlineRoomSnapshot }) => {
+        setState((prev) => ({ ...prev, activeRoom: data.room }));
+      });
+
+      client.on('room:closed', (data: { reason?: string }) => {
+        setState((prev) => ({
+          ...prev,
+          activeRoom: null,
+          notice:
+            data.reason === 'HOST_LEFT' ? 'Room closed because the host left.' : 'Room closed.',
+        }));
+      });
+
+      client.on('room:invite_received', (data: { invitation: OnlineRoomInvitation }) => {
+        setState((prev) => ({
+          ...prev,
+          roomInvitations: [
+            data.invitation,
+            ...prev.roomInvitations.filter((i) => i.inviteId !== data.invitation.inviteId),
+          ],
+          notice: `${data.invitation.sender.username} invited you to race (${data.invitation.roomCode}).`,
+        }));
+      });
+
+      client.on('room:invite_cancelled', () => {
+        void refreshFriends();
+      });
+
+      client.on('room:invite_declined', () => {
+        setState((prev) => ({ ...prev, notice: 'Room invitation was declined.' }));
+        void refreshFriends();
+      });
+    });
+  }
+
+  async function bootstrapSession(initialProfile?: {
+    readonly username?: string;
+    readonly appearance?: CharacterAppearance;
+  }): Promise<void> {
+    if (bootstrapPromise) {
+      return bootstrapPromise;
+    }
+
+    bootstrapPromise = (async () => {
+      setState((prev) => ({ ...prev, status: 'CONNECTING', error: null }));
+      try {
+        let user: OnlineUserProfile | null = null;
+        if (token) {
+          try {
+            const me = await apiFetch<{ user: OnlineUserProfile }>('/api/auth/me');
+            user = me.user;
+          } catch {
+            token = null;
+          }
+        }
+
+        if (!user) {
+          let created: { token: string; user: OnlineUserProfile };
+          try {
+            created = await apiFetch<{ token: string; user: OnlineUserProfile }>(
+              '/api/auth/guest',
+              {
+                method: 'POST',
+                body: JSON.stringify(initialProfile ?? {}),
+              },
+            );
+          } catch {
+            // If desired local default username (e.g. RUNNER_01) is already taken online, allocate unique handle
+            created = await apiFetch<{ token: string; user: OnlineUserProfile }>(
+              '/api/auth/guest',
+              {
+                method: 'POST',
+                body: JSON.stringify(
+                  initialProfile?.appearance ? { appearance: initialProfile.appearance } : {},
+                ),
+              },
+            );
+          }
+          token = created.token;
+          user = created.user;
+          saveStoredSession(storage, { token: created.token, userId: created.user.userId });
+        }
+
+        setState((prev) => ({ ...prev, user }));
+        await connectSocket(token!);
+        await refreshFriends();
+      } catch {
+        setState((prev) => ({ ...prev, status: 'UNAVAILABLE' }));
+      } finally {
+        bootstrapPromise = null;
+      }
+    })();
+
+    return bootstrapPromise;
+  }
+
+  async function syncProfile(updates: {
+    readonly username?: string;
+    readonly appearance?: CharacterAppearance;
+  }): Promise<void> {
+    if (!token || state.status !== 'CONNECTED') return;
+    try {
+      const res = await apiFetch<{ user: OnlineUserProfile }>('/api/profile', {
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      });
+      setState((prev) => ({ ...prev, user: res.user, error: null }));
+    } catch (err) {
+      setState((prev) => ({
+        ...prev,
+        error: err instanceof Error ? err.message : 'Failed to sync online profile.',
+      }));
+    }
+  }
+
+  async function sendFriendRequest(
+    target: string,
+  ): Promise<{ readonly ok: boolean; readonly message: string }> {
+    try {
+      const res = await apiFetch<{ recipient: OnlineUserProfile }>('/api/friends/request', {
+        method: 'POST',
+        body: JSON.stringify({ target }),
+      });
+      const msg = `Friend request sent to ${res.recipient.username}.`;
+      setState((prev) => ({ ...prev, notice: msg, error: null }));
+      await refreshFriends();
+      return { ok: true, message: msg };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not send friend request.';
+      setState((prev) => ({ ...prev, error: message }));
+      return { ok: false, message };
+    }
+  }
+
+  async function respondFriendRequest(
+    requesterId: string,
+    action: 'ACCEPT' | 'DECLINE',
+  ): Promise<{ readonly ok: boolean; readonly message: string }> {
+    try {
+      await apiFetch('/api/friends/respond', {
+        method: 'POST',
+        body: JSON.stringify({ requesterId, action }),
+      });
+      const msg = action === 'ACCEPT' ? 'Friend request accepted.' : 'Friend request declined.';
+      setState((prev) => ({ ...prev, notice: msg, error: null }));
+      await refreshFriends();
+      return { ok: true, message: msg };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not respond to request.';
+      setState((prev) => ({ ...prev, error: message }));
+      return { ok: false, message };
+    }
+  }
+
+  async function createRoom(difficulty: Difficulty = 'medium'): Promise<OnlineRoomSnapshot | null> {
+    const res = await emitSocketAck<{ room: OnlineRoomSnapshot }>('room:create', { difficulty });
+    if (!res.ok) {
+      setState((prev) => ({ ...prev, error: res.error.message }));
+      return null;
+    }
+    setState((prev) => ({
+      ...prev,
+      activeRoom: res.room,
+      notice: `1v1 room created · Code: ${res.room.roomCode}`,
+      error: null,
+    }));
+    return res.room;
+  }
+
+  async function joinRoomByCode(roomCode: string): Promise<OnlineRoomSnapshot | null> {
+    const res = await emitSocketAck<{ room: OnlineRoomSnapshot }>('room:join', { roomCode });
+    if (!res.ok) {
+      setState((prev) => ({ ...prev, error: res.error.message }));
+      return null;
+    }
+    setState((prev) => ({
+      ...prev,
+      activeRoom: res.room,
+      notice: `Joined room ${res.room.roomCode}.`,
+      error: null,
+    }));
+    return res.room;
+  }
+
+  async function inviteFriendToRoom(recipientId: string): Promise<boolean> {
+    if (!state.activeRoom) {
+      const room = await createRoom('medium');
+      if (!room) return false;
+    }
+    const res = await emitSocketAck<{ inviteId: string }>('room:invite_friend', { recipientId });
+    if (!res.ok) {
+      setState((prev) => ({ ...prev, error: res.error.message }));
+      return false;
+    }
+    setState((prev) => ({ ...prev, notice: '1v1 room invitation sent.', error: null }));
+    await refreshFriends();
+    return true;
+  }
+
+  async function respondRoomInvite(
+    inviteId: string,
+    action: 'ACCEPT' | 'DECLINE',
+  ): Promise<OnlineRoomSnapshot | null> {
+    const res = await emitSocketAck<{
+      room: OnlineRoomSnapshot | null;
+      status: 'ACCEPTED' | 'DECLINED';
+    }>('room:respond_invite', { inviteId, action });
+    if (!res.ok) {
+      setState((prev) => ({ ...prev, error: res.error.message }));
+      await refreshFriends();
+      return null;
+    }
+    setState((prev) => ({
+      ...prev,
+      activeRoom: res.room ?? prev.activeRoom,
+      roomInvitations: prev.roomInvitations.filter((i) => i.inviteId !== inviteId),
+      notice: res.status === 'ACCEPTED' ? 'Joined 1v1 room.' : 'Room invitation declined.',
+      error: null,
+    }));
+    return res.room;
+  }
+
+  async function setReady(ready: boolean): Promise<void> {
+    const res = await emitSocketAck<{ room: OnlineRoomSnapshot }>('room:set_ready', { ready });
+    if (!res.ok) {
+      setState((prev) => ({ ...prev, error: res.error.message }));
+      return;
+    }
+    setState((prev) => ({ ...prev, activeRoom: res.room, error: null }));
+  }
+
+  async function setRoomDifficulty(difficulty: Difficulty): Promise<void> {
+    const res = await emitSocketAck<{ room: OnlineRoomSnapshot }>('room:set_difficulty', {
+      difficulty,
+    });
+    if (!res.ok) {
+      setState((prev) => ({ ...prev, error: res.error.message }));
+      return;
+    }
+    setState((prev) => ({ ...prev, activeRoom: res.room, error: null }));
+  }
+
+  async function leaveRoom(): Promise<void> {
+    await emitSocketAck('room:leave');
+    setState((prev) => ({ ...prev, activeRoom: null, error: null }));
+  }
+
+  function clearFeedback(): void {
+    setState((prev) => ({ ...prev, notice: null, error: null }));
+  }
+
+  function disconnect(): void {
+    socket?.disconnect();
+    socket = null;
+    setState(() => INITIAL_ONLINE_STATE);
+  }
+
+  return {
+    getState: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    bootstrapSession,
+    refreshFriends,
+    syncProfile,
+    sendFriendRequest,
+    respondFriendRequest,
+    createRoom,
+    joinRoomByCode,
+    inviteFriendToRoom,
+    respondRoomInvite,
+    setReady,
+    setRoomDifficulty,
+    leaveRoom,
+    clearFeedback,
+    disconnect,
+  };
+}
+
+export const onlineStore: OnlineStore = createOnlineStore();
+
+export function useOnlineState(): OnlineState {
+  return useSyncExternalStore(
+    onlineStore.subscribe,
+    onlineStore.getState,
+    onlineStore.getState,
+  );
+}

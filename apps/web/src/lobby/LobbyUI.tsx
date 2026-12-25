@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useOnlineState } from '../online/onlineStore';
 import { usePlayerProfile } from '../profile';
 import { useProgressionSnapshot } from '../progression';
 import { FriendsPanel } from './FriendsPanel';
@@ -32,6 +33,7 @@ export function LobbyUI({ onPlay, onOpenGarage, matchConfig }: LobbyUIProps) {
   const [activeTab, setActiveTab] = useState<LobbyNavTab>('HOME');
   const [historyOpen, setHistoryOpen] = useState(false);
   const party = usePartyState();
+  const online = useOnlineState();
   const profile = usePlayerProfile();
   const progression = useProgressionSnapshot();
   const { levelProgress, persistence } = progression;
@@ -39,6 +41,11 @@ export function LobbyUI({ onPlay, onOpenGarage, matchConfig }: LobbyUIProps) {
   const accuracyDisplay = stats.accuracyPercent === null ? '—' : `${stats.accuracyPercent}%`;
   const isSessionOnly = !persistence.persisted || persistence.storageUnavailable;
   const readiness = getPartyReadinessSummary(party);
+  const isOnlineConnected = online.status === 'CONNECTED' && online.user !== null;
+  const pendingInviteBadgeCount = isOnlineConnected
+    ? online.incomingRequests.length +
+      online.roomInvitations.filter((inv) => inv.direction === 'INCOMING').length
+    : party.pendingInvitations.length;
   const activeMatchSummary = getMatchSummary(
     matchConfig ?? createDefaultMatchConfig(),
     profile.username,
@@ -96,8 +103,8 @@ export function LobbyUI({ onPlay, onOpenGarage, matchConfig }: LobbyUIProps) {
             data-testid="topbar-friends-btn"
           >
             Friends
-            {party.pendingInvitations.length > 0 ? (
-              <span className="lobby-invite-pill">{party.pendingInvitations.length}</span>
+            {pendingInviteBadgeCount > 0 ? (
+              <span className="lobby-invite-pill">{pendingInviteBadgeCount}</span>
             ) : null}
           </button>
         </div>
@@ -348,9 +355,9 @@ export function LobbyUI({ onPlay, onOpenGarage, matchConfig }: LobbyUIProps) {
             data-testid="open-friends-btn"
           >
             <span>Friends &amp; Invites</span>
-            {party.pendingInvitations.length > 0 ? (
+            {pendingInviteBadgeCount > 0 ? (
               <span className="lobby-invite-pill" data-testid="pending-invite-count">
-                {party.pendingInvitations.length}
+                {pendingInviteBadgeCount}
               </span>
             ) : null}
           </button>

@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { onlineStore, useOnlineState } from '../online/onlineStore';
 import {
   MAX_PARTY_SIZE,
   filterMockFriends,
@@ -75,6 +77,370 @@ function InvitationRow({ inv, isFull }: InvitationRowProps) {
 
 export function FriendsPanel() {
   const party = usePartyState();
+  const online = useOnlineState();
+  const [friendTarget, setFriendTarget] = useState('');
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const isOnline = online.status === 'CONNECTED' && online.user !== null;
+
+  if (isOnline && online.user) {
+    const query = party.searchQuery.trim().toLowerCase();
+    const filteredOnlineFriends = online.friends.filter((f) => {
+      if (!query) return true;
+      return (
+        f.username.toLowerCase().includes(query) ||
+        f.friendCode.toLowerCase().includes(query)
+      );
+    });
+    const onlineCount = online.friends.filter((f) => f.status !== 'OFFLINE').length;
+    const room = online.activeRoom;
+    const roomFull = room ? room.participants.length >= room.capacity : false;
+
+    const handleSendFriendRequest = (e: React.FormEvent) => {
+      e.preventDefault();
+      const target = friendTarget.trim();
+      if (!target) return;
+      void onlineStore.sendFriendRequest(target).then((res) => {
+        if (res.ok) setFriendTarget('');
+      });
+    };
+
+    const handleJoinByCode = (e: React.FormEvent) => {
+      e.preventDefault();
+      const code = joinCodeInput.trim();
+      if (!code) return;
+      void onlineStore.joinRoomByCode(code).then((joined) => {
+        if (joined) setJoinCodeInput('');
+      });
+    };
+
+    return (
+      <aside
+        className={`friends-drawer ${party.isFriendsPanelOpen ? 'is-open' : ''}`}
+        aria-label="Online friends and invitations panel"
+        aria-hidden={!party.isFriendsPanelOpen}
+        data-testid="friends-panel"
+      >
+        <div className="friends-drawer-header">
+          <div>
+            <div className="friends-title-row">
+              <h2 className="friends-title">FRIENDS</h2>
+              <span className="friends-online-badge" data-testid="friends-online-badge">
+                ONLINE
+              </span>
+            </div>
+            <div className="friends-header-meta">
+              <span className="friends-online-pill">
+                <span className="friends-online-dot" aria-hidden="true" />
+                ONLINE: {onlineCount}/{online.friends.length}
+              </span>
+              <span className="friends-squad-pill" data-testid="online-friend-code">
+                {online.user.friendCode}
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="friends-close-btn"
+            onClick={() => partyStore.closeFriendsPanel()}
+            aria-label="Close friends panel"
+            data-testid="friends-panel-close"
+          >
+            ×
+          </button>
+        </div>
+
+        <div className="friends-search-wrap friends-online-forms">
+          <form className="friends-inline-form" onSubmit={handleSendFriendRequest}>
+            <input
+              type="text"
+              className="friends-search-input"
+              placeholder="Add friend (DSA-XXXXXX or username)"
+              value={friendTarget}
+              onChange={(e) => setFriendTarget(e.target.value)}
+              data-testid="online-add-friend-input"
+            />
+            <button
+              type="submit"
+              className="friend-btn friend-btn--accept"
+              data-testid="online-add-friend-btn"
+            >
+              Add
+            </button>
+          </form>
+
+          <form className="friends-inline-form" onSubmit={handleJoinByCode}>
+            <input
+              type="text"
+              className="friends-search-input"
+              placeholder="Join 1v1 room code..."
+              value={joinCodeInput}
+              onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+              data-testid="online-room-code-input"
+            />
+            <button
+              type="submit"
+              className="friend-btn friend-btn--invite"
+              data-testid="online-room-join-btn"
+            >
+              Join
+            </button>
+            <button
+              type="button"
+              className="friend-btn friend-btn--accept"
+              onClick={() => void onlineStore.createRoom()}
+              data-testid="online-room-create-btn"
+            >
+              New Room
+            </button>
+          </form>
+
+          <input
+            type="search"
+            className="friends-search-input"
+            placeholder="Filter friends..."
+            value={party.searchQuery}
+            onChange={(e) => partyStore.setSearchQuery(e.target.value)}
+            aria-label="Search friends"
+            data-testid="friends-search-input"
+          />
+        </div>
+
+        {online.error || online.notice ? (
+          <div
+            className={`friends-status-banner ${online.error ? 'is-error' : ''}`}
+            role="status"
+            data-testid="online-friends-status"
+          >
+            <span>{online.error ?? online.notice}</span>
+            <button
+              type="button"
+              className="friends-status-dismiss"
+              onClick={() => onlineStore.clearFeedback()}
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
+
+        {room ? (
+          <div className="friends-room-pill-bar" data-testid="online-active-room-bar">
+            <div>
+              <strong>1v1 ROOM: {room.roomCode}</strong> · {room.participants.length}/
+              {room.capacity} · {room.status}
+            </div>
+            <button
+              type="button"
+              className="friend-btn friend-btn--decline"
+              onClick={() => void onlineStore.leaveRoom()}
+              data-testid="online-room-leave-btn"
+            >
+              Leave
+            </button>
+          </div>
+        ) : null}
+
+        <div className="friends-drawer-body">
+          {/* Incoming & Outgoing Room Invitations */}
+          <section className="friends-section" aria-label="1v1 room invitations">
+            <div className="friends-section-header">
+              <span>ROOM INVITES</span>
+              <span className="friends-section-count">{online.roomInvitations.length}</span>
+            </div>
+            {online.roomInvitations.length === 0 ? (
+              <div className="friends-empty-note" data-testid="online-room-invites-empty">
+                No active 1v1 room invitations.
+              </div>
+            ) : (
+              <div className="friends-list">
+                {online.roomInvitations.map((inv) => {
+                  const isIncoming = inv.direction === 'INCOMING';
+                  const peer = isIncoming ? inv.sender : inv.recipient;
+                  return (
+                    <div
+                      key={inv.inviteId}
+                      className={`friend-row is-invite ${isIncoming ? 'is-incoming' : 'is-outgoing'}`}
+                      data-testid={`online-room-invite-${inv.inviteId}`}
+                    >
+                      <span
+                        className="friend-avatar friend-avatar--invite"
+                        style={{ backgroundColor: peer.appearance.primaryColor }}
+                      >
+                        {peer.username.slice(0, 2).toUpperCase()}
+                      </span>
+                      <div className="friend-meta">
+                        <span className="friend-name">{peer.username}</span>
+                        <span className="friend-sub">
+                          Room {inv.roomCode} · {inv.difficulty.toUpperCase()}
+                        </span>
+                      </div>
+                      {isIncoming ? (
+                        <div className="friend-invite-actions">
+                          <button
+                            type="button"
+                            className="friend-btn friend-btn--accept"
+                            onClick={() => void onlineStore.respondRoomInvite(inv.inviteId, 'ACCEPT')}
+                            data-testid={`accept-room-invite-${inv.inviteId}`}
+                          >
+                            Accept
+                          </button>
+                          <button
+                            type="button"
+                            className="friend-btn friend-btn--decline"
+                            onClick={() => void onlineStore.respondRoomInvite(inv.inviteId, 'DECLINE')}
+                            data-testid={`decline-room-invite-${inv.inviteId}`}
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="friend-pending-badge">Sent</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Friend Requests */}
+          {online.incomingRequests.length > 0 || online.outgoingRequests.length > 0 ? (
+            <section className="friends-section" aria-label="Friend requests">
+              <div className="friends-section-header">
+                <span>FRIEND REQUESTS</span>
+                <span className="friends-section-count">
+                  {online.incomingRequests.length + online.outgoingRequests.length}
+                </span>
+              </div>
+              <div className="friends-list">
+                {online.incomingRequests.map((req) => (
+                  <div
+                    key={req.requesterId}
+                    className="friend-row is-invite is-incoming"
+                    data-testid={`online-friend-req-${req.requesterId}`}
+                  >
+                    <span
+                      className="friend-avatar"
+                      style={{ backgroundColor: req.friend.appearance.primaryColor }}
+                    >
+                      {req.friend.username.slice(0, 2).toUpperCase()}
+                    </span>
+                    <div className="friend-meta">
+                      <span className="friend-name">{req.friend.username}</span>
+                      <span className="friend-sub">{req.friend.friendCode}</span>
+                    </div>
+                    <div className="friend-invite-actions">
+                      <button
+                        type="button"
+                        className="friend-btn friend-btn--accept"
+                        onClick={() =>
+                          void onlineStore.respondFriendRequest(req.requesterId, 'ACCEPT')
+                        }
+                        data-testid={`accept-friend-req-${req.requesterId}`}
+                      >
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        className="friend-btn friend-btn--decline"
+                        onClick={() =>
+                          void onlineStore.respondFriendRequest(req.requesterId, 'DECLINE')
+                        }
+                        data-testid={`decline-friend-req-${req.requesterId}`}
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {online.outgoingRequests.map((req) => (
+                  <div key={req.recipientId} className="friend-row is-invite is-outgoing">
+                    <span
+                      className="friend-avatar"
+                      style={{ backgroundColor: req.friend.appearance.primaryColor }}
+                    >
+                      {req.friend.username.slice(0, 2).toUpperCase()}
+                    </span>
+                    <div className="friend-meta">
+                      <span className="friend-name">{req.friend.username}</span>
+                      <span className="friend-sub">Outgoing · {req.friend.friendCode}</span>
+                    </div>
+                    <span className="friend-pending-badge">Pending</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {/* Online Roster */}
+          <section className="friends-section" aria-label="Online friends list">
+            <div className="friends-section-header">
+              <span>ROSTER</span>
+              <span className="friends-section-count">{filteredOnlineFriends.length}</span>
+            </div>
+            {filteredOnlineFriends.length === 0 ? (
+              <div className="friends-empty-note" data-testid="online-friends-empty">
+                Add friends with their DSA friend code to race 1v1!
+              </div>
+            ) : (
+              <div className="friends-list">
+                {filteredOnlineFriends.map((friend) => {
+                  const alreadyInRoom =
+                    room?.participants.some((p) => p.userId === friend.userId) ?? false;
+                  const canInvite =
+                    !alreadyInRoom && !roomFull && friend.status === 'ONLINE';
+                  return (
+                    <div
+                      key={friend.userId}
+                      className={`friend-row is-${friend.status.toLowerCase()}`}
+                      data-testid={`online-friend-${friend.userId}`}
+                    >
+                      <div className="friend-avatar-wrap">
+                        <span
+                          className="friend-avatar"
+                          style={{ backgroundColor: friend.appearance.primaryColor }}
+                        >
+                          {friend.username.slice(0, 2).toUpperCase()}
+                        </span>
+                        <span
+                          className={`friend-avatar-status is-${friend.status.toLowerCase()}`}
+                          aria-hidden="true"
+                        />
+                      </div>
+                      <div className="friend-meta">
+                        <div className="friend-name-line">
+                          <span className="friend-lvl-crest">LV {friend.level}</span>
+                          <span className="friend-name">{friend.username}</span>
+                        </div>
+                        <div className="friend-status-line">
+                          <span className={`friend-status-dot is-${friend.status.toLowerCase()}`} />
+                          <span className="friend-sub">
+                            {STATUS_LABELS[friend.status]} · {friend.friendCode}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`friend-btn friend-btn--${
+                          alreadyInRoom ? 'joined' : canInvite ? 'invite' : 'muted'
+                        }`}
+                        disabled={!canInvite}
+                        onClick={() => void onlineStore.inviteFriendToRoom(friend.userId)}
+                        data-testid={`online-invite-friend-${friend.userId}`}
+                      >
+                        {alreadyInRoom ? 'In Room' : roomFull ? '2/2 Full' : 'Invite'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      </aside>
+    );
+  }
+
   const readiness = getPartyReadinessSummary(party);
   const filteredFriends = filterMockFriends(party.friends, party.searchQuery);
   const onlineCount = party.friends.filter((f) => f.status === 'ONLINE').length;

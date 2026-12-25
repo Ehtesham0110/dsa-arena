@@ -28,13 +28,13 @@ export interface DifficultyOption {
 }
 
 export interface SelectedMatchConfig {
-  readonly mode: SupportedGameModeId;
+  readonly mode: GameModeId;
   readonly difficulty: Difficulty;
   readonly checkpointCount: number;
 }
 
 export interface MatchConfigSummary {
-  readonly modeId: SupportedGameModeId;
+  readonly modeId: GameModeId;
   readonly modeTitle: string;
   readonly difficulty: Difficulty;
   readonly difficultyLabel: string;
@@ -126,15 +126,22 @@ export function getDifficultyOption(difficulty: Difficulty): DifficultyOption {
   return option;
 }
 
-export function isSupportedGameMode(modeId: GameModeId): modeId is SupportedGameModeId {
+export function isSupportedGameMode(
+  modeId: GameModeId,
+  options?: { readonly allowFriendsRace?: boolean },
+): boolean {
+  if (modeId === 'FRIENDS_RACE' && options?.allowFriendsRace) {
+    return true;
+  }
   return getGameModeOption(modeId).supported;
 }
 
 export function selectGameMode(
   config: SelectedMatchConfig,
   modeId: GameModeId,
+  options?: { readonly allowFriendsRace?: boolean },
 ): SelectedMatchConfig {
-  if (!isSupportedGameMode(modeId) || config.mode === modeId) {
+  if (!isSupportedGameMode(modeId, options) || config.mode === modeId) {
     return config;
   }
   return {
@@ -188,7 +195,9 @@ export function getMatchSummary(
     checkpointCount: config.checkpointCount,
     checkpointLabels,
     player1Label: `${player1Name} (Blue Lane)`,
-    opponentLabel: `${modeOption.opponentLabel ?? 'Opponent'} (Coral Lane)`,
+    opponentLabel: `${
+      modeOption.opponentLabel ?? (config.mode === 'FRIENDS_RACE' ? 'Online Friend' : 'Opponent')
+    } (Coral Lane)`,
   };
 }
 

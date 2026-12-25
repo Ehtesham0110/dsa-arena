@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { onlineStore, useOnlineState } from '../online/onlineStore';
 import { formatDifficultyInitial, getMatchSummary } from './matchConfig';
 import type { SelectedMatchConfig } from './matchConfig';
 
@@ -16,8 +18,23 @@ export function RacePrepScreen({
   onBackToModeSelect,
   onBackToLobby,
 }: RacePrepScreenProps) {
+  const online = useOnlineState();
+  const [joinCode, setJoinCode] = useState('');
   const summary = getMatchSummary(config, playerName);
   const isLocal2P = config.mode === 'LOCAL_2_PLAYER';
+  const isFriendsRace = config.mode === 'FRIENDS_RACE';
+
+  const room = online.activeRoom;
+  const localOnlineUser = online.user;
+  const isHost = Boolean(room && localOnlineUser && room.hostUserId === localOnlineUser.userId);
+  const localParticipant = room?.participants.find(
+    (p) => p.userId === localOnlineUser?.userId,
+  );
+  const effectiveDifficulty = isFriendsRace && room ? room.difficulty : summary.difficulty;
+  const effectiveSummary =
+    effectiveDifficulty === summary.difficulty
+      ? summary
+      : getMatchSummary({ ...config, difficulty: effectiveDifficulty }, playerName);
 
   return (
     <div className="setup-overlay" data-testid="race-prep-screen">
@@ -65,26 +82,120 @@ export function RacePrepScreen({
 
             <div className="prep-badges">
               <span
-                className={`prep-diff-badge is-${summary.difficulty}`}
+                className={`prep-diff-badge is-${effectiveSummary.difficulty}`}
                 data-testid="prep-difficulty-badge"
               >
-                {summary.difficultyLabel.toUpperCase()}
+                {effectiveSummary.difficultyLabel.toUpperCase()}
               </span>
               <span className="prep-gates-badge" data-testid="prep-gates-badge">
-                {summary.checkpointCount} CHECKPOINTS
+                {effectiveSummary.checkpointCount} CHECKPOINTS
               </span>
             </div>
           </div>
 
+          {isFriendsRace ? (
+            <div className="prep-online-room-box" data-testid="prep-online-room-box">
+              {!room ? (
+                <div className="prep-online-empty">
+                  <span>
+                    Create a 1v1 room or enter your friend&apos;s 6-character code to stage the race.
+                  </span>
+                  <div className="prep-online-controls">
+                    <button
+                      type="button"
+                      className="friend-btn friend-btn--accept"
+                      onClick={() => void onlineStore.createRoom(config.difficulty)}
+                      data-testid="prep-create-room-btn"
+                    >
+                      Create 1v1 Room
+                    </button>
+                    <input
+                      type="text"
+                      className="friends-search-input"
+                      placeholder="Room code..."
+                      value={joinCode}
+                      onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                      data-testid="prep-join-code-input"
+                    />
+                    <button
+                      type="button"
+                      className="friend-btn friend-btn--invite"
+                      onClick={() => void onlineStore.joinRoomByCode(joinCode)}
+                      data-testid="prep-join-code-btn"
+                    >
+                      Join Room
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="prep-online-active">
+                  <div className="prep-online-room-meta">
+                    <span className="prep-room-code-pill" data-testid="prep-room-code">
+                      ROOM CODE: {room.roomCode}
+                    </span>
+                    <span className="prep-room-status">
+                      {room.participants.length}/{room.capacity} PLAYERS · {room.status}
+                    </span>
+                  </div>
+                  <div className="prep-online-controls">
+                    {isHost ? (
+                      <div className="hud-mode-switch" role="group" aria-label="Room difficulty">
+                        {(['easy', 'medium', 'hard'] as const).map((diff) => (
+                          <button
+                            key={diff}
+                            type="button"
+                            className={`hud-mode-btn ${room.difficulty === diff ? 'is-active' : ''}`}
+                            onClick={() => void onlineStore.setRoomDifficulty(diff)}
+                            data-testid={`prep-room-diff-${diff}`}
+                          >
+                            {diff.toUpperCase()}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="friend-btn friend-btn--accept"
+                      onClick={() =>
+                        void onlineStore.setReady(!(localParticipant?.isReady ?? false))
+                      }
+                      data-testid="prep-ready-toggle-btn"
+                    >
+                      {localParticipant?.isReady ? 'Unready' : 'Ready Up'}
+                    </button>
+                    <button
+                      type="button"
+                      className="friend-btn friend-btn--decline"
+                      onClick={() => void onlineStore.leaveRoom()}
+                      data-testid="prep-leave-room-btn"
+                    >
+                      Leave Room
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+
           <div className="prep-matchup-grid">
             <div className="prep-racer-box is-p1">
-              <span className="prep-racer-tag">PLAYER 1</span>
+              <span className="prep-racer-tag">
+                {isFriendsRace ? 'PLAYER 1 · HOST' : 'PLAYER 1'}
+              </span>
               <div className="prep-racer-name" data-testid="prep-p1-name">
-                {summary.player1Label}
+                {isFriendsRace && room?.slots.player1
+                  ? `${room.slots.player1.username} (LV ${room.slots.player1.level})`
+                  : effectiveSummary.player1Label}
               </div>
               <div className="prep-racer-controls">
-                <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move · <kbd>Space</kbd> Jump ·{' '}
-                <kbd>1–4</kbd> Solve Gates
+                {isFriendsRace ? (
+                  room?.slots.player1?.isReady ? 'READY FOR RACE' : 'WAITING...'
+                ) : (
+                  <>
+                    <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move · <kbd>Space</kbd> Jump ·{' '}
+                    <kbd>1–4</kbd> Solve Gates
+                  </>
+                )}
               </div>
             </div>
 
@@ -93,12 +204,24 @@ export function RacePrepScreen({
             </div>
 
             <div className="prep-racer-box is-p2">
-              <span className="prep-racer-tag">{isLocal2P ? 'PLAYER 2' : 'OPPONENT'}</span>
+              <span className="prep-racer-tag">
+                {isFriendsRace ? 'PLAYER 2 · CHALLENGER' : isLocal2P ? 'PLAYER 2' : 'OPPONENT'}
+              </span>
               <div className="prep-racer-name" data-testid="prep-opponent-name">
-                {summary.opponentLabel}
+                {isFriendsRace
+                  ? room?.slots.player2
+                    ? `${room.slots.player2.username} (LV ${room.slots.player2.level})`
+                    : 'Open Slot (Invite Friend or Share Code)'
+                  : effectiveSummary.opponentLabel}
               </div>
               <div className="prep-racer-controls">
-                {isLocal2P ? (
+                {isFriendsRace ? (
+                  room?.slots.player2
+                    ? room.slots.player2.isReady
+                      ? 'READY FOR RACE'
+                      : 'NOT READY'
+                    : 'Waiting for opponent to join'
+                ) : isLocal2P ? (
                   <>
                     <kbd>←↑↓→</kbd> Move · <kbd>R-Shift</kbd>/<kbd>/</kbd> Jump · Panel Click
                   </>
@@ -118,8 +241,8 @@ export function RacePrepScreen({
             </div>
 
             <div className="prep-gate-list">
-              {summary.checkpointLabels.map((label, idx) => {
-                const diff = summary.gateDifficulties[idx] ?? summary.difficulty;
+              {effectiveSummary.checkpointLabels.map((label, idx) => {
+                const diff = effectiveSummary.gateDifficulties[idx] ?? effectiveSummary.difficulty;
                 return (
                   <div key={`prep-gate-${idx}`} className="prep-gate-item">
                     <span className="prep-gate-num">G{idx + 1}</span>
@@ -142,14 +265,28 @@ export function RacePrepScreen({
             >
               Back
             </button>
-            <button
-              type="button"
-              className="prep-confirm-btn"
-              onClick={onConfirmRace}
-              data-testid="prep-confirm-race-btn"
-            >
-              CONFIRM RACE
-            </button>
+            {isFriendsRace ? (
+              <button
+                type="button"
+                className="prep-confirm-btn"
+                disabled
+                title="Real-time online race synchronization arrives in Milestone 4.4."
+                data-testid="prep-confirm-race-btn"
+              >
+                {room?.status === 'READY'
+                  ? 'ROOM READY · SYNC IN M4.4'
+                  : 'WAITING FOR PLAYERS (1V1)'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="prep-confirm-btn"
+                onClick={onConfirmRace}
+                data-testid="prep-confirm-race-btn"
+              >
+                CONFIRM RACE
+              </button>
+            )}
           </div>
         </section>
       </div>
