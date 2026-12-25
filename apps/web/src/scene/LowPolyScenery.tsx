@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { TrackConfig } from '@dsa-arena/shared';
 import { WORLD_COLORS, WORLD_MATERIALS } from './worldMaterials';
@@ -69,6 +70,71 @@ function seeded(seed: number): () => number {
     state = (1664525 * state + 1013904223) >>> 0;
     return state / 4294967296;
   };
+}
+
+/**
+ * Subtle ambient floating sky motes drifting gently along the canyon breeze (1 draw call).
+ */
+function AmbientSkyMotes({ track }: { readonly track: TrackConfig }) {
+  const { geo, mat, basePositions } = useMemo(() => {
+    const rand = seeded(6029);
+    const count = 54;
+    const positions = new Float32Array(count * 3);
+    const base = new Float32Array(count * 3);
+    const spanZ = Math.abs(track.finishZ - track.startZ) + 24;
+
+    for (let i = 0; i < count; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const x = side * (9.5 + rand() * 22);
+      const y = 1.4 + rand() * 9.5;
+      const z = track.startZ + 8 - rand() * spanZ;
+      positions[i * 3] = x;
+      positions[i * 3 + 1] = y;
+      positions[i * 3 + 2] = z;
+      base[i * 3] = x;
+      base[i * 3 + 1] = y;
+      base[i * 3 + 2] = z;
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+    const material = new THREE.PointsMaterial({
+      color: '#d8f6ff',
+      size: 0.42,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    });
+
+    return { geo: geometry, mat: material, basePositions: base };
+  }, [track.finishZ, track.startZ]);
+
+  useEffect(() => {
+    return () => {
+      geo.dispose();
+      mat.dispose();
+    };
+  }, [geo, mat]);
+
+  useFrame((state) => {
+    const t = state.clock.elapsedTime;
+    const attr = geo.attributes.position as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    const count = basePositions.length / 3;
+
+    for (let i = 0; i < count; i++) {
+      const ix = i * 3;
+      const phase = i * 0.73;
+      arr[ix] = basePositions[ix] + Math.sin(t * 0.35 + phase) * 1.1;
+      arr[ix + 1] = basePositions[ix + 1] + Math.sin(t * 0.68 + phase) * 0.55;
+      arr[ix + 2] = basePositions[ix + 2] + Math.cos(t * 0.28 + phase) * 1.25;
+    }
+    attr.needsUpdate = true;
+  });
+
+  return <points geometry={geo} material={mat} />;
 }
 
 /**
@@ -276,6 +342,34 @@ function MountainRingAndAbyss() {
 }
 
 /**
+ * Gently bobbing low-poly rune spire crystal hovering above sanctuary ruins.
+ */
+function FloatingSanctuaryCrystal({
+  x,
+  baseY,
+  z,
+  phase,
+}: {
+  readonly x: number;
+  readonly baseY: number;
+  readonly z: number;
+  readonly phase: number;
+}) {
+  const ref = useRef<THREE.Mesh>(null);
+  useFrame((state) => {
+    if (!ref.current) return;
+    const t = state.clock.elapsedTime;
+    ref.current.position.y = baseY + Math.sin(t * 1.25 + phase) * 0.24;
+    ref.current.rotation.y = t * 0.65 + phase;
+  });
+  return (
+    <mesh ref={ref} position={[x, baseY, z]} material={WORLD_MATERIALS.cyanSeamBright}>
+      <octahedronGeometry args={[0.38, 0]} />
+    </mesh>
+  );
+}
+
+/**
  * Anchors Start, Checkpoints 1-5, and the Finish Citadel Keep onto sculpted
  * floating grassy island terraces directly flanking the bridge wings.
  */
@@ -376,6 +470,7 @@ function TrackSanctuaryIslands({ track }: { readonly track: TrackConfig }) {
                 <mesh position={[0.45, 0.9, 1.4]} material={WORLD_MATERIALS.stoneMid}>
                   <boxGeometry args={[0.9, 1.8, 0.9]} />
                 </mesh>
+                <FloatingSanctuaryCrystal x={0} baseY={3.45} z={-1.3} phase={idx * 1.1} />
               </group>
             ) : wing.ruinType === 'arch' ? (
               <group position={[outerSign * 1.5, 0, 0]}>
@@ -388,6 +483,7 @@ function TrackSanctuaryIslands({ track }: { readonly track: TrackConfig }) {
                 <mesh position={[0, 3.95, 0]} material={WORLD_MATERIALS.stoneLight}>
                   <boxGeometry args={[1.15, 0.7, 4.1]} />
                 </mesh>
+                <FloatingSanctuaryCrystal x={0} baseY={4.95} z={0} phase={idx * 1.3} />
               </group>
             ) : null}
           </group>
@@ -595,6 +691,38 @@ function ScenicIslandsFloraAndClouds({ track }: { readonly track: TrackConfig })
   const tuftRef = useRef<THREE.InstancedMesh>(null);
   const brightCloudRef = useRef<THREE.InstancedMesh>(null);
   const softCloudRef = useRef<THREE.InstancedMesh>(null);
+  const animDummy = useMemo(() => new THREE.Object3D(), []);
+
+  useFrame((state) => {
+    const t = state.clock.elapsedTime;
+    if (brightCloudRef.current) {
+      brightClouds.forEach((c, idx) => {
+        const phase = idx * 0.48;
+        const driftX = Math.sin(t * 0.085 + phase) * 2.4;
+        const bobY = Math.sin(t * 0.24 + phase) * 0.26;
+        animDummy.position.set(c.x + driftX, c.y + bobY, c.z);
+        animDummy.rotation.set(0, idx * 0.35 + Math.sin(t * 0.04 + phase) * 0.05, 0);
+        animDummy.scale.set(c.sx, c.sy, c.sz);
+        animDummy.updateMatrix();
+        brightCloudRef.current!.setMatrixAt(idx, animDummy.matrix);
+      });
+      brightCloudRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    if (softCloudRef.current) {
+      softClouds.forEach((c, idx) => {
+        const phase = idx * 0.52 + 1.4;
+        const driftX = Math.cos(t * 0.07 + phase) * 2.2;
+        const bobY = Math.cos(t * 0.21 + phase) * 0.24;
+        animDummy.position.set(c.x + driftX, c.y + bobY, c.z);
+        animDummy.rotation.set(0, idx * 0.42 - Math.sin(t * 0.035 + phase) * 0.05, 0);
+        animDummy.scale.set(c.sx, c.sy, c.sz);
+        animDummy.updateMatrix();
+        softCloudRef.current!.setMatrixAt(idx, animDummy.matrix);
+      });
+      softCloudRef.current.instanceMatrix.needsUpdate = true;
+    }
+  });
 
   useLayoutEffect(() => {
     const dummy = new THREE.Object3D();
@@ -772,6 +900,7 @@ export function LowPolyScenery({ track }: LowPolySceneryProps) {
       <MountainRingAndAbyss />
       <TrackSanctuaryIslands track={track} />
       <ScenicIslandsFloraAndClouds track={track} />
+      <AmbientSkyMotes track={track} />
     </group>
   );
 }

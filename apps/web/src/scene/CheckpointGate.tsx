@@ -1,8 +1,14 @@
-import { useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { PlayerId, TrackConfig } from '@dsa-arena/shared';
 import { matchStore } from '../bridge/matchStore';
+import {
+  GATE_CRYSTAL_COUNT,
+  createGateAnimationState,
+  stepGateAnimationState,
+} from './raceAnimations';
+import type { GateAnimationState } from './raceAnimations';
 import { WORLD_MATERIALS } from './worldMaterials';
 
 export interface CheckpointGateProps {
@@ -13,14 +19,37 @@ export interface CheckpointGateProps {
 }
 
 const CLOSED_BARRIER_Y = 1.15;
-const OPEN_BARRIER_Y = 3.65;
 const GATE_LINTEL_Y = 4.6;
-const TOTAL_STAGES = 5;
+const BURST_PARTICLE_COUNT = 14;
+
+const CRYSTAL_DIM_COLOR = new THREE.Color('#334155');
+const CRYSTAL_STAGE_COLOR = new THREE.Color('#38bdf8');
+const CRYSTAL_LIT_COLOR = new THREE.Color('#34d399');
+const CRYSTAL_FLASH_COLOR = new THREE.Color('#d1fae5');
+
+const RUNE_IDLE_COLOR = new THREE.Color('#22d3ee');
+const RUNE_ACTIVE_COLOR = new THREE.Color('#4ade80');
+const RUNE_SURGE_COLOR = new THREE.Color('#a7f3d0');
+
+const BARRIER_LOCKED_COLOR = new THREE.Color('#f87171');
+const BARRIER_LOCKED_EMISSIVE = new THREE.Color('#dc2626');
+const BARRIER_OPEN_COLOR = new THREE.Color('#4ade80');
+const BARRIER_OPEN_EMISSIVE = new THREE.Color('#16a34a');
+
+interface BurstSeed {
+  readonly angle: number;
+  readonly radialSpeed: number;
+  readonly upwardSpeed: number;
+  readonly originX: number;
+  readonly originY: number;
+  readonly scale: number;
+}
 
 /**
- * Per-player checkpoint gate designed modularly for M4.4 animations:
- * `barrierGroupRef` drives independent barrier elevation, while `leftBeaconRef`
- * and `rightBeaconRef` handle gate status luminescence without touching bridge geometry.
+ * Per-player checkpoint gate synchronized to authoritative engine progression (`players[playerId]`):
+ * - Before unlock: displays dim stage marker crystals and locked barrier.
+ * - On `LOCKED -> UNLOCKED`: sequentially illuminates crystals, energizes pillar runes,
+ *   retracts the barrier cleanly, and fires a single lightweight instanced burst.
  */
 export function CheckpointGate({
   checkpoint,
@@ -28,12 +57,17 @@ export function CheckpointGate({
   laneCenterX,
   laneHalfWidth,
 }: CheckpointGateProps) {
+  const animStateRef = useRef<GateAnimationState>(
+    createGateAnimationState(checkpoint.index),
+  );
   const barrierGroupRef = useRef<THREE.Group>(null);
-  const barrierBeamRef = useRef<THREE.Mesh>(null);
-  const barrierLowerBeamRef = useRef<THREE.Mesh>(null);
   const leftBeaconRef = useRef<THREE.Mesh>(null);
   const rightBeaconRef = useRef<THREE.Mesh>(null);
-  const progressYRef = useRef(CLOSED_BARRIER_Y);
+  const burstMeshRef = useRef<THREE.InstancedMesh>(null);
+  const crystalRefs = useRef<(THREE.Mesh | null)[]>([]);
+
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+  const tempColor = useMemo(() => new THREE.Color(), []);
 
   const pillarOffsetX = laneHalfWidth + 0.14;
   const barrierWidth = laneHalfWidth * 2 - 0.12;
@@ -42,53 +76,180 @@ export function CheckpointGate({
     ? WORLD_MATERIALS.lane1Border
     : WORLD_MATERIALS.lane2Border;
 
-  useFrame((_state, delta) => {
+  const burstSeeds = useMemo<readonly BurstSeed[]>(() => {
+    return Array.from({ length: BURST_PARTICLE_COUNT }, (_, i) => {
+      const side = i < BURST_PARTICLE_COUNT / 2 ? -1 : 1;
+      const spreadIdx = i % (BURST_PARTICLE_COUNT / 2);
+      const angle = (spreadIdx / (BURST_PARTICLE_COUNT / 2)) * Math.PI - Math.PI * 0.5;
+      return {
+        angle,
+        radialSpeed: 1.5 + (i % 3) * 0.55,
+        upwardSpeed: 3.1 + (i % 4) * 0.65,
+        originX: i % 3 === 0 ? 0 : side * pillarOffsetX * 0.85,
+        originY: i % 3 === 0 ? 1.25 : 2.1 + (i % 3) * 0.55,
+        scale: 0.13 + (i % 3) * 0.04,
+      };
+    });
+  }, [pillarOffsetX]);
+
+  // Lightweight per-gate materials so each checkpoint animates independently without cross-lane leakage.
+  const gateMats = useMemo(() => {
+    const crystalMaterials = Array.from(
+      { length: GATE_CRYSTAL_COUNT },
+      (_, idx) =>
+        new THREE.MeshStandardMaterial({
+          color: idx <= checkpoint.index ? '#38bdf8' : '#334155',
+          emissive: idx <= checkpoint.index ? '#0284c7' : '#0f172a',
+          emissiveIntensity: idx <= checkpoint.index ? 0.32 : 0.05,
+          roughness: 0.28,
+          metalness: 0.22,
+        }),
+    );
+
+    const runeMat = new THREE.MeshStandardMaterial({
+      color: '#67e8f9',
+      emissive: '#22d3ee',
+      emissiveIntensity: 0.55,
+      roughness: 0.24,
+      metalness: 0.18,
+    });
+
+    const barrierMat = new THREE.MeshStandardMaterial({
+      color: '#f87171',
+      emissive: '#dc2626',
+      emissiveIntensity: 0.72,
+      roughness: 0.26,
+      metalness: 0.16,
+    });
+
+    const burstMat = new THREE.MeshStandardMaterial({
+      color: '#67e8f9',
+      emissive: '#34d399',
+      emissiveIntensity: 1.15,
+      roughness: 0.2,
+      metalness: 0.12,
+    });
+
+    return { crystalMaterials, runeMat, barrierMat, burstMat };
+  }, [checkpoint.index]);
+
+  useEffect(() => {
+    return () => {
+      for (const mat of gateMats.crystalMaterials) {
+        mat.dispose();
+      }
+      gateMats.runeMat.dispose();
+      gateMats.barrierMat.dispose();
+      gateMats.burstMat.dispose();
+    };
+  }, [gateMats]);
+
+  useFrame((state, delta) => {
     const status =
       matchStore.renderRef.current.players[playerId].checkpointStatuses[
         checkpoint.index
       ] ?? 'LOCKED';
-    const isUnlocked = status === 'UNLOCKED';
 
-    const targetY = isUnlocked ? OPEN_BARRIER_Y : CLOSED_BARRIER_Y;
-    const clampedDt = Math.min(delta, 0.05);
-    progressYRef.current = THREE.MathUtils.lerp(
-      progressYRef.current,
-      targetY,
-      1 - Math.exp(-8.5 * clampedDt),
+    const nextAnim = stepGateAnimationState(
+      animStateRef.current,
+      status,
+      delta,
+      state.clock.elapsedTime,
     );
+    animStateRef.current = nextAnim;
 
+    // 1. Barrier mechanical + magical retraction
     if (barrierGroupRef.current) {
-      barrierGroupRef.current.position.y = progressYRef.current;
+      barrierGroupRef.current.position.y = nextAnim.barrierY;
+      barrierGroupRef.current.scale.set(nextAnim.barrierScaleX, 1, 1);
     }
 
-    const activeMat = isUnlocked
-      ? WORLD_MATERIALS.gateUnlocked
-      : WORLD_MATERIALS.gateLocked;
+    if (nextAnim.isUnlocked) {
+      gateMats.barrierMat.color.copy(BARRIER_OPEN_COLOR);
+      gateMats.barrierMat.emissive.copy(BARRIER_OPEN_EMISSIVE);
+      gateMats.barrierMat.emissiveIntensity = 0.8 + nextAnim.runePulse * 0.45;
+    } else {
+      gateMats.barrierMat.color.copy(BARRIER_LOCKED_COLOR);
+      gateMats.barrierMat.emissive.copy(BARRIER_LOCKED_EMISSIVE);
+      gateMats.barrierMat.emissiveIntensity = 0.72;
+    }
 
-    if (barrierBeamRef.current && barrierBeamRef.current.material !== activeMat) {
-      barrierBeamRef.current.material = activeMat;
+    // 2. Pillar & threshold rune surge
+    if (nextAnim.isUnlocked) {
+      tempColor.lerpColors(RUNE_ACTIVE_COLOR, RUNE_SURGE_COLOR, Math.min(1, nextAnim.runePulse));
+      gateMats.runeMat.color.copy(tempColor);
+      gateMats.runeMat.emissive.copy(RUNE_ACTIVE_COLOR);
+      gateMats.runeMat.emissiveIntensity = 0.75 + nextAnim.runePulse * 0.95;
+    } else {
+      gateMats.runeMat.color.set('#67e8f9');
+      gateMats.runeMat.emissive.copy(RUNE_IDLE_COLOR);
+      gateMats.runeMat.emissiveIntensity = 0.5;
     }
-    if (
-      barrierLowerBeamRef.current &&
-      barrierLowerBeamRef.current.material !== activeMat
-    ) {
-      barrierLowerBeamRef.current.material = activeMat;
+
+    // 3. Progressive stage crystals 0..4
+    for (let i = 0; i < GATE_CRYSTAL_COUNT; i++) {
+      const p = nextAnim.crystalProgress[i] ?? 0;
+      const mat = gateMats.crystalMaterials[i];
+      const mesh = crystalRefs.current[i];
+      const isStageMarker = i <= checkpoint.index;
+
+      if (p > 0) {
+        const flashPeak = Math.sin(p * Math.PI);
+        tempColor.lerpColors(CRYSTAL_LIT_COLOR, CRYSTAL_FLASH_COLOR, flashPeak * 0.7);
+        mat.color.copy(tempColor);
+        mat.emissive.copy(CRYSTAL_LIT_COLOR);
+        mat.emissiveIntensity = 0.85 + flashPeak * 1.1;
+        if (mesh) {
+          const popScale = 1 + flashPeak * 0.42 + (p >= 1 ? 0.14 : 0);
+          mesh.scale.set(popScale, popScale, popScale);
+        }
+      } else {
+        mat.color.copy(isStageMarker ? CRYSTAL_STAGE_COLOR : CRYSTAL_DIM_COLOR);
+        mat.emissive.set(isStageMarker ? '#0284c7' : '#0f172a');
+        mat.emissiveIntensity = isStageMarker ? 0.32 : 0.05;
+        if (mesh) {
+          mesh.scale.set(1, 1, 1);
+        }
+      }
     }
-    if (leftBeaconRef.current && leftBeaconRef.current.material !== activeMat) {
-      leftBeaconRef.current.material = activeMat;
+
+    // 4. Pillar crown beacon spin
+    const spinSpeed = nextAnim.isUnlocked ? 1.8 + nextAnim.runePulse * 5.2 : 0.45;
+    const clampedDt = Math.min(delta, 0.05);
+    if (leftBeaconRef.current) {
+      leftBeaconRef.current.rotation.y += clampedDt * spinSpeed;
     }
-    if (rightBeaconRef.current && rightBeaconRef.current.material !== activeMat) {
-      rightBeaconRef.current.material = activeMat;
+    if (rightBeaconRef.current) {
+      rightBeaconRef.current.rotation.y -= clampedDt * spinSpeed;
+    }
+
+    // 5. Lightweight single-trigger activation burst particles
+    if (burstMeshRef.current) {
+      burstMeshRef.current.visible = nextAnim.burstActive;
+      if (nextAnim.burstActive) {
+        const t = nextAnim.burstProgress;
+        const arcDecay = Math.max(0, 1 - t);
+        const radiusFactor = 1 - Math.pow(1 - t, 2);
+        burstSeeds.forEach((seed, idx) => {
+          const px = seed.originX + Math.sin(seed.angle) * seed.radialSpeed * radiusFactor;
+          const py = seed.originY + seed.upwardSpeed * t - 2.1 * t * t;
+          const pz = Math.cos(seed.angle) * seed.radialSpeed * radiusFactor;
+          const s = seed.scale * arcDecay * 1.35;
+          dummy.position.set(px, py, pz);
+          dummy.rotation.set(t * 5 + idx, t * 4, 0);
+          dummy.scale.set(s, s, s);
+          dummy.updateMatrix();
+          burstMeshRef.current!.setMatrixAt(idx, dummy.matrix);
+        });
+        burstMeshRef.current.instanceMatrix.needsUpdate = true;
+      }
     }
   });
 
   return (
     <group position={[laneCenterX, 0, checkpoint.z - 0.65]}>
       {/* Threshold rune strip inlaid flush at deck level */}
-      <mesh
-        position={[0, 0.012, 0.65]}
-        material={WORLD_MATERIALS.cyanSeamBright}
-      >
+      <mesh position={[0, 0.012, 0.65]} material={gateMats.runeMat}>
         <boxGeometry args={[laneHalfWidth * 2 - 0.04, 0.024, 0.14]} />
       </mesh>
 
@@ -108,11 +269,8 @@ export function CheckpointGate({
             <mesh position={[0, 2.55, 0]} material={WORLD_MATERIALS.stoneLight}>
               <boxGeometry args={[0.46, 3.82, 0.5]} />
             </mesh>
-            {/* Front luminous cyan rune channel */}
-            <mesh
-              position={[0, 2.55, 0.26]}
-              material={WORLD_MATERIALS.cyanSeamBright}
-            >
+            {/* Front luminous rune channel (animates cleanly per player) */}
+            <mesh position={[0, 2.55, 0.26]} material={gateMats.runeMat}>
               <boxGeometry args={[0.1, 3.25, 0.04]} />
             </mesh>
             {/* Player-lane identity collar near pedestal */}
@@ -141,19 +299,17 @@ export function CheckpointGate({
         <boxGeometry args={[barrierWidth * 0.72, 0.26, 0.06]} />
       </mesh>
 
-      {/* Stage 1..5 Glowing Indicator Crystals on Lintel */}
-      {Array.from({ length: TOTAL_STAGES }, (_, pipIndex) => {
-        const offsetX = (pipIndex - (TOTAL_STAGES - 1) / 2) * 0.34;
-        const isLit = pipIndex <= checkpoint.index;
+      {/* Stage 1..5 Progressive Indicator Crystals on Lintel */}
+      {Array.from({ length: GATE_CRYSTAL_COUNT }, (_, pipIndex) => {
+        const offsetX = (pipIndex - (GATE_CRYSTAL_COUNT - 1) / 2) * 0.34;
         return (
           <mesh
             key={pipIndex}
+            ref={(el) => {
+              crystalRefs.current[pipIndex] = el;
+            }}
             position={[offsetX, GATE_LINTEL_Y - 0.12, 0.32]}
-            material={
-              isLit
-                ? WORLD_MATERIALS.stagePipActive
-                : WORLD_MATERIALS.stagePipIdle
-            }
+            material={gateMats.crystalMaterials[pipIndex]}
           >
             <boxGeometry args={[0.22, 0.14, 0.05]} />
           </mesh>
@@ -164,32 +320,24 @@ export function CheckpointGate({
       <mesh
         ref={leftBeaconRef}
         position={[-pillarOffsetX, GATE_LINTEL_Y + 0.34, 0]}
-        material={WORLD_MATERIALS.gateLocked}
+        material={gateMats.barrierMat}
       >
         <octahedronGeometry args={[0.22, 0]} />
       </mesh>
       <mesh
         ref={rightBeaconRef}
         position={[pillarOffsetX, GATE_LINTEL_Y + 0.34, 0]}
-        material={WORLD_MATERIALS.gateLocked}
+        material={gateMats.barrierMat}
       >
         <octahedronGeometry args={[0.22, 0]} />
       </mesh>
 
       {/* Modular Animated Energy Barrier Group */}
       <group ref={barrierGroupRef} position={[0, CLOSED_BARRIER_Y, 0]}>
-        <mesh
-          ref={barrierBeamRef}
-          position={[0, 0.18, 0]}
-          material={WORLD_MATERIALS.gateLocked}
-        >
+        <mesh position={[0, 0.18, 0]} material={gateMats.barrierMat}>
           <boxGeometry args={[barrierWidth, 0.36, 0.24]} />
         </mesh>
-        <mesh
-          ref={barrierLowerBeamRef}
-          position={[0, -0.34, 0]}
-          material={WORLD_MATERIALS.gateLocked}
-        >
+        <mesh position={[0, -0.34, 0]} material={gateMats.barrierMat}>
           <boxGeometry args={[barrierWidth, 0.18, 0.18]} />
         </mesh>
         {/* Framing stone end-clamps & diagonal hazard plates */}
@@ -213,6 +361,16 @@ export function CheckpointGate({
           </mesh>
         ))}
       </group>
+
+      {/* Instanced Unlock Burst Particles (hidden when inactive) */}
+      <instancedMesh
+        ref={burstMeshRef}
+        visible={false}
+        args={[undefined, undefined, BURST_PARTICLE_COUNT]}
+        material={gateMats.burstMat}
+      >
+        <octahedronGeometry args={[1, 0]} />
+      </instancedMesh>
     </group>
   );
 }
