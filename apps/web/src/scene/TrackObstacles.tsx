@@ -1,57 +1,67 @@
 import { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { matchStore } from '../bridge/matchStore';
 import { getObstacleLaneOffsetX } from '@dsa-arena/shared';
-import type { PlayerId, TrackConfig, TrackObstacle } from '@dsa-arena/shared';
-import { SHARED_MATERIALS } from './materials';
+import type { TrackConfig } from '@dsa-arena/shared';
+import { matchStore } from '../bridge/matchStore';
+import { WORLD_MATERIALS } from './worldMaterials';
 
 function StaticHurdle({
   obstacle,
   laneCenterX,
 }: {
-  readonly obstacle: TrackObstacle;
+  readonly obstacle: TrackConfig['obstacles'][number];
   readonly laneCenterX: number;
 }) {
-  const x = laneCenterX + obstacle.laneOffsetX;
-  const postOffsetX = obstacle.width / 2 - 0.14;
-  const barHeight = 0.42;
-  const barY = obstacle.height - barHeight / 2;
+  const postOffsetX = Math.max(0.25, obstacle.width / 2 - 0.12);
+  const barY = obstacle.height - 0.16;
 
   return (
-    <group position={[x, 0, obstacle.z]}>
-      {/* Weighted hurdle base feet */}
-      <mesh position={[-postOffsetX, 0.06, 0]} material={SHARED_MATERIALS.finishDark}>
-        <boxGeometry args={[0.34, 0.12, obstacle.depth * 1.15]} />
+    <group position={[laneCenterX + obstacle.laneOffsetX, 0, obstacle.z]}>
+      {/* Stone base pedestals */}
+      <mesh position={[-postOffsetX, 0.08, 0]} material={WORLD_MATERIALS.stoneDark}>
+        <boxGeometry args={[0.26, 0.16, obstacle.depth + 0.18]} />
       </mesh>
-      <mesh position={[postOffsetX, 0.06, 0]} material={SHARED_MATERIALS.finishDark}>
-        <boxGeometry args={[0.34, 0.12, obstacle.depth * 1.15]} />
+      <mesh position={[postOffsetX, 0.08, 0]} material={WORLD_MATERIALS.stoneDark}>
+        <boxGeometry args={[0.26, 0.16, obstacle.depth + 0.18]} />
       </mesh>
-      {/* Uprights */}
+
+      {/* Uprights in chamfered sky-stone */}
       <mesh
         position={[-postOffsetX, obstacle.height / 2, 0]}
-        material={SHARED_MATERIALS.hurdlePost}
+        material={WORLD_MATERIALS.stoneMid}
       >
-        <boxGeometry args={[0.24, obstacle.height, obstacle.depth * 0.72]} />
+        <boxGeometry args={[0.15, obstacle.height, 0.16]} />
       </mesh>
       <mesh
         position={[postOffsetX, obstacle.height / 2, 0]}
-        material={SHARED_MATERIALS.hurdlePost}
+        material={WORLD_MATERIALS.stoneMid}
       >
-        <boxGeometry args={[0.24, obstacle.height, obstacle.depth * 0.72]} />
+        <boxGeometry args={[0.15, obstacle.height, 0.16]} />
       </mesh>
-      {/* Crossbar with hazard stripes & crisp top sight edge */}
-      <mesh position={[0, barY, 0]} material={SHARED_MATERIALS.hurdleBar}>
-        <boxGeometry args={[obstacle.width, barHeight, obstacle.depth]} />
+
+      {/* High-contrast amber strike beam */}
+      <mesh position={[0, barY, 0]} material={WORLD_MATERIALS.hurdleAmber}>
+        <boxGeometry args={[obstacle.width, 0.24, obstacle.depth]} />
       </mesh>
-      <mesh position={[-obstacle.width * 0.25, barY, 0]} material={SHARED_MATERIALS.finishDark}>
-        <boxGeometry args={[obstacle.width * 0.16, barHeight + 0.02, obstacle.depth + 0.03]} />
+      {/* Crisp slate caution accents & bright top jump lip */}
+      <mesh
+        position={[-obstacle.width * 0.25, barY, 0]}
+        material={WORLD_MATERIALS.finishCheckDark}
+      >
+        <boxGeometry args={[0.18, 0.25, obstacle.depth + 0.02]} />
       </mesh>
-      <mesh position={[obstacle.width * 0.25, barY, 0]} material={SHARED_MATERIALS.finishDark}>
-        <boxGeometry args={[obstacle.width * 0.16, barHeight + 0.02, obstacle.depth + 0.03]} />
+      <mesh
+        position={[obstacle.width * 0.25, barY, 0]}
+        material={WORLD_MATERIALS.finishCheckDark}
+      >
+        <boxGeometry args={[0.18, 0.25, obstacle.depth + 0.02]} />
       </mesh>
-      <mesh position={[0, obstacle.height - 0.03, 0]} material={SHARED_MATERIALS.dividerStripe}>
-        <boxGeometry args={[obstacle.width + 0.02, 0.06, obstacle.depth + 0.02]} />
+      <mesh
+        position={[0, obstacle.height - 0.02, 0]}
+        material={WORLD_MATERIALS.stoneLight}
+      >
+        <boxGeometry args={[obstacle.width + 0.04, 0.06, obstacle.depth + 0.03]} />
       </mesh>
     </group>
   );
@@ -62,93 +72,101 @@ function MovingBarrier({
   laneCenterX,
   laneHalfWidth,
 }: {
-  readonly obstacle: TrackObstacle;
+  readonly obstacle: TrackConfig['obstacles'][number];
   readonly laneCenterX: number;
   readonly laneHalfWidth: number;
 }) {
-  const barrierRef = useRef<THREE.Group>(null);
+  const sliderRef = useRef<THREE.Group>(null);
+  const trackWidth = (laneHalfWidth - 0.1) * 2;
 
   useFrame(() => {
-    if (!barrierRef.current) {
+    if (!sliderRef.current) {
       return;
     }
     const elapsed = matchStore.renderRef.current.elapsedSeconds;
-    barrierRef.current.position.x = getObstacleLaneOffsetX(obstacle, elapsed);
+    sliderRef.current.position.x = getObstacleLaneOffsetX(obstacle, elapsed);
   });
 
   return (
     <group position={[laneCenterX, 0, obstacle.z]}>
-      {/* Low-profile floor guide rail showing sweep path */}
-      <mesh position={[0, 0.02, 0]} material={SHARED_MATERIALS.movingTrackRail}>
-        <boxGeometry args={[laneHalfWidth * 1.9, 0.03, 0.36]} />
+      {/* Recessed stone guide rail & thin cyan pulse groove */}
+      <mesh position={[0, 0.02, 0]} material={WORLD_MATERIALS.stoneDark}>
+        <boxGeometry args={[trackWidth, 0.04, 0.28]} />
+      </mesh>
+      <mesh position={[0, 0.045, 0]} material={WORLD_MATERIALS.cyanSeamSoft}>
+        <boxGeometry args={[trackWidth - 0.18, 0.014, 0.06]} />
       </mesh>
 
-      {/* Armored sweeping barrier drone matching obstacle dimensions */}
-      <group ref={barrierRef} position={[obstacle.laneOffsetX, 0, 0]}>
+      <group ref={sliderRef} position={[obstacle.laneOffsetX, 0, 0]}>
+        {/* Crimson barrier core */}
+        <mesh
+          position={[0, obstacle.height / 2, 0]}
+          material={WORLD_MATERIALS.movingCrimson}
+        >
+          <boxGeometry args={[obstacle.width, obstacle.height, obstacle.depth]} />
+        </mesh>
+        {/* Top cap in dark alloy & front chevron strip */}
+        <mesh
+          position={[0, obstacle.height - 0.09, 0]}
+          material={WORLD_MATERIALS.finishCheckDark}
+        >
+          <boxGeometry
+            args={[obstacle.width + 0.04, 0.18, obstacle.depth + 0.03]}
+          />
+        </mesh>
         <mesh
           position={[0, obstacle.height * 0.48, 0]}
-          material={SHARED_MATERIALS.movingBarrier}
+          material={WORLD_MATERIALS.stoneLight}
         >
-          <boxGeometry args={[obstacle.width, obstacle.height * 0.88, obstacle.depth]} />
+          <boxGeometry args={[obstacle.width * 0.45, 0.14, obstacle.depth + 0.03]} />
         </mesh>
-        <mesh
-          position={[0, obstacle.height * 0.92, 0]}
-          material={SHARED_MATERIALS.finishDark}
-        >
-          <boxGeometry args={[obstacle.width * 0.94, obstacle.height * 0.16, obstacle.depth * 0.92]} />
-        </mesh>
-        <mesh
-          position={[0, obstacle.height * 0.52, 0]}
-          material={SHARED_MATERIALS.dividerStripe}
-        >
-          <boxGeometry args={[obstacle.width + 0.05, 0.22, obstacle.depth + 0.05]} />
-        </mesh>
-        <mesh
-          position={[-(obstacle.width / 2), obstacle.height * 0.5, 0]}
-          material={SHARED_MATERIALS.gateTrim}
-        >
-          <boxGeometry args={[0.14, obstacle.height * 0.75, obstacle.depth + 0.1]} />
-        </mesh>
-        <mesh
-          position={[obstacle.width / 2, obstacle.height * 0.5, 0]}
-          material={SHARED_MATERIALS.gateTrim}
-        >
-          <boxGeometry args={[0.14, obstacle.height * 0.75, obstacle.depth + 0.1]} />
-        </mesh>
+        {/* Sky-stone side bumper pods with cyan emitters */}
+        {[-1, 1].map((side) => (
+          <group key={side} position={[side * (obstacle.width / 2 - 0.06), 0, 0]}>
+            <mesh
+              position={[0, obstacle.height / 2, 0]}
+              material={WORLD_MATERIALS.stoneLight}
+            >
+              <boxGeometry args={[0.16, obstacle.height + 0.08, obstacle.depth + 0.08]} />
+            </mesh>
+            <mesh
+              position={[0, obstacle.height * 0.72, 0]}
+              material={WORLD_MATERIALS.cyanSeamBright}
+            >
+              <boxGeometry args={[0.19, 0.22, obstacle.depth + 0.1]} />
+            </mesh>
+          </group>
+        ))}
       </group>
     </group>
   );
 }
 
 export function TrackObstacles({ track }: { readonly track: TrackConfig }) {
-  const laneIds: readonly PlayerId[] = ['player1', 'player2'];
+  const lanes: readonly [number, 'p1' | 'p2'][] = [
+    [track.laneCenters.player1, 'p1'],
+    [track.laneCenters.player2, 'p2'],
+  ];
 
   return (
     <group>
-      {track.obstacles.map((obstacle) =>
-        laneIds.map((playerId) => {
-          const laneCenterX = track.laneCenters[playerId];
-          const key = `${playerId}:${obstacle.id}`;
-
-          if (obstacle.kind === 'MOVING_BARRIER') {
-            return (
-              <MovingBarrier
-                key={key}
-                obstacle={obstacle}
-                laneCenterX={laneCenterX}
-                laneHalfWidth={track.laneHalfWidth}
-              />
-            );
-          }
-
-          return (
+      {lanes.map(([laneCenterX, laneKey]) =>
+        track.obstacles.map((obstacle) =>
+          obstacle.kind === 'MOVING_BARRIER' ? (
+            <MovingBarrier
+              key={`${laneKey}-${obstacle.id}`}
+              obstacle={obstacle}
+              laneCenterX={laneCenterX}
+              laneHalfWidth={track.laneHalfWidth}
+            />
+          ) : (
             <StaticHurdle
-              key={key}
+              key={`${laneKey}-${obstacle.id}`}
               obstacle={obstacle}
               laneCenterX={laneCenterX}
             />
-          );
-        }),
+          ),
+        ),
       )}
     </group>
   );

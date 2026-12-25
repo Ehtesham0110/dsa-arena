@@ -299,26 +299,130 @@ body,
 .hud-center-sub {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 12px;
   width: 100%;
   font-size: 11px;
   color: #94a3b8;
 }
 
-.hud-controls-hint kbd {
-  background: rgba(51, 65, 85, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  border-radius: 4px;
-  padding: 1px 4px;
-  font-size: 10px;
-  font-weight: 700;
-  color: #e2e8f0;
+.hud-center-sub--clean {
+  min-height: 16px;
 }
 
 .hud-gap-indicator {
   font-weight: 700;
   color: #cbd5e1;
+}
+
+/* Corner Driving Control Keycaps */
+.hud-corner-controls {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 18;
+}
+
+.hud-keydock {
+  position: absolute;
+  bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 10px 24px rgba(2, 6, 23, 0.36);
+}
+
+.hud-keydock--p1 {
+  left: 16px;
+  border-left: 3px solid #38bdf8;
+}
+
+.hud-keydock--p2 {
+  right: 16px;
+  border-right: 3px solid #fb923c;
+}
+
+.hud-keydock-badge {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  line-height: 1;
+}
+
+.hud-keydock--p1 .hud-keydock-badge {
+  color: #7dd3fc;
+}
+
+.hud-keydock--p2 .hud-keydock-badge {
+  color: #fdba74;
+}
+
+.hud-keydock-pad {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.hud-keycap-cluster {
+  display: grid;
+  grid-template-columns: repeat(3, 21px);
+  grid-template-rows: repeat(2, 19px);
+  gap: 3px;
+}
+
+.hud-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 21px;
+  height: 19px;
+  padding: 0 4px;
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  color: #f8fafc;
+  background: rgba(30, 41, 59, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  box-shadow: 0 2px 0 rgba(2, 6, 23, 0.72);
+}
+
+.hud-keydock--p1 .hud-keycap {
+  border-color: rgba(56, 189, 248, 0.48);
+  box-shadow: 0 2px 0 rgba(12, 74, 110, 0.85);
+}
+
+.hud-keydock--p2 .hud-keycap {
+  border-color: rgba(251, 146, 60, 0.48);
+  box-shadow: 0 2px 0 rgba(124, 45, 18, 0.85);
+}
+
+.hud-keydock-jump {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.hud-keycap--wide {
+  padding: 0 7px;
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
+}
+
+.hud-keydock-sub {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+  line-height: 1;
 }
 
 /* =========================================================================
@@ -1132,5 +1236,18 @@ body,
   .puzzle-option-btn {
     padding: 6px 9px;
     font-size: 12.5px;
+  }
+
+  .hud-keydock {
+    bottom: 10px;
+    padding: 5px 8px;
+  }
+
+  .hud-keydock--p1 {
+    left: 10px;
+  }
+
+  .hud-keydock--p2 {
+    right: 10px;
   }
 }

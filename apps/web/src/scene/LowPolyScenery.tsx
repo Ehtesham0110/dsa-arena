@@ -1,13 +1,42 @@
-import { useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { TrackConfig } from '@dsa-arena/shared';
-import { SHARED_MATERIALS } from './materials';
+import { WORLD_COLORS, WORLD_MATERIALS } from './worldMaterials';
 
 export interface LowPolySceneryProps {
   readonly track: TrackConfig;
 }
 
-interface TreePlacement {
+interface PeakSpec {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly radius: number;
+  readonly height: number;
+  readonly rotY: number;
+  readonly far: boolean;
+}
+
+interface CloudPuffSpec {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly sx: number;
+  readonly sy: number;
+  readonly sz: number;
+  readonly soft: boolean;
+}
+
+interface TreeSpec {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly scale: number;
+  readonly rotY: number;
+  readonly tint: 'gold' | 'amber' | 'rust';
+}
+
+interface GrassTuftSpec {
   readonly x: number;
   readonly y: number;
   readonly z: number;
@@ -15,509 +44,734 @@ interface TreePlacement {
   readonly rotY: number;
 }
 
-interface CliffPlacement {
+interface SanctuaryWingSpec {
   readonly x: number;
   readonly z: number;
-  readonly sx: number;
-  readonly sy: number;
-  readonly sz: number;
-  readonly rotY: number;
+  readonly topWidth: number;
+  readonly topDepth: number;
+  readonly underDepth: number;
+  readonly ruinType: 'arch' | 'pillar' | 'none';
 }
 
-interface MountainPlacement {
-  readonly x: number;
-  readonly z: number;
-  readonly radiusScale: number;
-  readonly heightScale: number;
-  readonly rotY: number;
-  readonly hasSnowCap: boolean;
-}
-
-interface SimplePropPlacement {
+interface FloatingIslandSpec {
   readonly x: number;
   readonly y: number;
   readonly z: number;
-  readonly sx: number;
-  readonly sy: number;
-  readonly sz: number;
-  readonly rotY: number;
+  readonly rx: number;
+  readonly rz: number;
+  readonly coneDepth: number;
+  readonly hasRuins: boolean;
 }
 
-const TEMP_OBJ = new THREE.Object3D();
-
-/** Deterministic pseudo-random helper in [0, 1) so scenery layout is stable across renders. */
-function seeded(index: number, salt = 0): number {
-  const n = Math.sin(index * 12.9898 + salt * 78.233) * 43758.5453;
-  return n - Math.floor(n);
+function seeded(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (1664525 * state + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
 }
 
 /**
- * Instanced low-poly racing valley inspired by vibrant Roblox obstacle courses:
- * terraced cliffs, distant faceted mountain range, mixed pine and broadleaf trees,
- * trackside crates, boulders, shrubs, and clustered low-poly clouds.
+ * Pastel sky-blue to lavender vertical gradient dome + delicate zenith star motes.
  */
-export function LowPolyScenery({ track }: LowPolySceneryProps) {
-  const cliffDirtRef = useRef<THREE.InstancedMesh>(null);
-  const cliffGrassRef = useRef<THREE.InstancedMesh>(null);
-  const mountainRef = useRef<THREE.InstancedMesh>(null);
-  const mountainCapRef = useRef<THREE.InstancedMesh>(null);
+function SkyAtmosphere() {
+  const skyGeo = useMemo(() => {
+    const geo = new THREE.SphereGeometry(430, 28, 18);
+    const pos = geo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const top = new THREE.Color(WORLD_COLORS.skyTop);
+    const mid = new THREE.Color(WORLD_COLORS.skyMid);
+    const horizon = new THREE.Color(WORLD_COLORS.skyHorizon);
+    const nadir = new THREE.Color('#cfb9ec');
+    const c = new THREE.Color();
 
-  const pineTrunkRef = useRef<THREE.InstancedMesh>(null);
-  const pineLowerRef = useRef<THREE.InstancedMesh>(null);
-  const pineMidRef = useRef<THREE.InstancedMesh>(null);
-  const pineTopRef = useRef<THREE.InstancedMesh>(null);
-
-  const broadTrunkRef = useRef<THREE.InstancedMesh>(null);
-  const broadCrownRef = useRef<THREE.InstancedMesh>(null);
-
-  const boulderRef = useRef<THREE.InstancedMesh>(null);
-  const shrubRef = useRef<THREE.InstancedMesh>(null);
-  const crateRef = useRef<THREE.InstancedMesh>(null);
-  const cloudPuffRef = useRef<THREE.InstancedMesh>(null);
-
-  const cliffs = useMemo<readonly CliffPlacement[]>(() => {
-    const list: CliffPlacement[] = [];
-    let i = 0;
-    for (let z = track.startZ + 12; z >= track.finishZ - 26; z -= 18) {
-      for (const side of [-1, 1] as const) {
-        const s1 = seeded(i, 1);
-        const s2 = seeded(i, 2);
-        const dist = 27 + s1 * 11;
-        const heightScale = 0.7 + s2 * 1.1;
-        list.push({
-          x: side * dist,
-          z: z + (s1 - 0.5) * 4,
-          sx: 0.9 + s2 * 0.45,
-          sy: heightScale,
-          sz: 0.95 + s1 * 0.45,
-          rotY: (s1 - 0.5) * 0.35,
-        });
-        i += 1;
+    for (let i = 0; i < pos.count; i++) {
+      const yNorm = THREE.MathUtils.clamp(pos.getY(i) / 430, -1, 1);
+      if (yNorm >= 0.32) {
+        c.copy(top);
+      } else if (yNorm >= 0.14) {
+        c.lerpColors(mid, top, (yNorm - 0.14) / 0.18);
+      } else if (yNorm >= 0.01) {
+        c.lerpColors(horizon, mid, (yNorm - 0.01) / 0.13);
+      } else {
+        c.lerpColors(horizon, nadir, Math.min(1, -yNorm / 0.45));
       }
-    }
-    return list;
-  }, [track.finishZ, track.startZ]);
-
-  const mountains = useMemo<readonly MountainPlacement[]>(() => {
-    const list: MountainPlacement[] = [];
-    let i = 0;
-    // Left and right valley walls
-    for (let z = track.startZ + 20; z >= track.finishZ - 55; z -= 24) {
-      for (const side of [-1, 1] as const) {
-        const r = seeded(i, 5);
-        const h = seeded(i, 6);
-        list.push({
-          x: side * (54 + r * 20),
-          z: z + (h - 0.5) * 8,
-          radiusScale: 0.85 + r * 0.65,
-          heightScale: 0.8 + h * 0.95,
-          rotY: r * Math.PI,
-          hasSnowCap: h > 0.35,
-        });
-        i += 1;
-      }
-    }
-    // Distant horizon mountain backdrop behind Finish Line
-    for (let x = -68; x <= 68; x += 17) {
-      const r = seeded(i, 9);
-      const h = seeded(i, 10);
-      list.push({
-        x: x + (r - 0.5) * 5,
-        z: track.finishZ - 46 - r * 22,
-        radiusScale: 0.95 + r * 0.55,
-        heightScale: 0.9 + h * 0.9,
-        rotY: r * Math.PI,
-        hasSnowCap: true,
-      });
-      i += 1;
-    }
-    return list;
-  }, [track.finishZ, track.startZ]);
-
-  const { pineTrees, broadTrees, boulders, shrubs, crates } = useMemo(() => {
-    const pines: TreePlacement[] = [];
-    const broads: TreePlacement[] = [];
-    const rocks: SimplePropPlacement[] = [];
-    const bushes: SimplePropPlacement[] = [];
-    const boxCrates: SimplePropPlacement[] = [];
-
-    let i = 0;
-    for (let z = track.startZ + 8; z >= track.finishZ - 20; z -= 7) {
-      for (const side of [-1, 1] as const) {
-        const s1 = seeded(i, 11);
-        const s2 = seeded(i, 12);
-        const s3 = seeded(i, 13);
-
-        // Place either a multi-tier pine or polyhedral broadleaf tree safely outside road deck
-        const treeDist = 11.2 + s1 * 7.2;
-        const treeZ = z + (s2 - 0.5) * 3.0;
-        const scale = 0.88 + s3 * 0.58;
-
-        if ((i + (side > 0 ? 1 : 0)) % 3 === 0) {
-          broads.push({
-            x: side * treeDist,
-            y: 0,
-            z: treeZ,
-            scale: scale * 0.95,
-            rotY: s1 * Math.PI * 2,
-          });
-        } else {
-          pines.push({
-            x: side * treeDist,
-            y: 0,
-            z: treeZ,
-            scale,
-            rotY: s2 * Math.PI * 2,
-          });
-        }
-
-        // Occasional hilltop pine perched near cliffs for strong silhouette depth
-        if (i % 4 === 0) {
-          pines.push({
-            x: side * (23 + s2 * 7),
-            y: 4.1 + s3 * 1.4,
-            z: z - 2,
-            scale: 1.05 + s1 * 0.45,
-            rotY: s3 * Math.PI,
-          });
-        }
-
-        // Low-poly trackside rocks & shrubs between fence and forest
-        if (i % 2 === 0) {
-          rocks.push({
-            x: side * (8.4 + s1 * 3.2),
-            y: 0.35 * (0.65 + s2 * 0.55),
-            z: z + 1.5,
-            sx: 0.7 + s1 * 0.65,
-            sy: 0.5 + s2 * 0.45,
-            sz: 0.7 + s3 * 0.65,
-            rotY: s2 * Math.PI,
-          });
-        }
-
-        bushes.push({
-          x: side * (7.9 + s2 * 2.8),
-          y: 0.36,
-          z: z - 1.2,
-          sx: 0.65 + s3 * 0.55,
-          sy: 0.55 + s1 * 0.4,
-          sz: 0.65 + s2 * 0.55,
-          rotY: s1 * Math.PI,
-        });
-
-        i += 1;
-      }
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
     }
 
-    // Scenic wooden crate stacks near the Start paddock & near Finish stadium
-    const crateAnchors: ReadonlyArray<readonly [number, number]> = [
-      [-8.4, track.startZ + 3.2],
-      [8.4, track.startZ + 2.8],
-      [-8.6, track.finishZ + 4.5],
-      [8.6, track.finishZ + 4.2],
-    ];
-    for (const [cx, cz] of crateAnchors) {
-      boxCrates.push({ x: cx, y: 0.44, z: cz, sx: 1, sy: 1, sz: 1, rotY: 0.15 });
-      boxCrates.push({
-        x: cx + (cx < 0 ? -0.95 : 0.95),
-        y: 0.44,
-        z: cz + 0.2,
-        sx: 1,
-        sy: 1,
-        sz: 1,
-        rotY: -0.25,
-      });
-      boxCrates.push({
-        x: cx + (cx < 0 ? -0.45 : 0.45),
-        y: 1.3,
-        z: cz + 0.1,
-        sx: 0.95,
-        sy: 0.95,
-        sz: 0.95,
-        rotY: 0.4,
-      });
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    return geo;
+  }, []);
+
+  const starGeo = useMemo(() => {
+    const rand = seeded(4419);
+    const count = 110;
+    const positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const theta = rand() * Math.PI * 2;
+      // Concentrate twinkling stars inside camera's upper-sky band (~8deg to ~45deg elevation)
+      const phi = 0.72 + rand() * 0.68;
+      const r = 385;
+      positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+      positions[i * 3 + 1] = r * Math.cos(phi);
+      positions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta) - 85;
     }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    return geo;
+  }, []);
 
-    return {
-      pineTrees: pines,
-      broadTrees: broads,
-      boulders: rocks,
-      shrubs: bushes,
-      crates: boxCrates,
-    };
-  }, [track.finishZ, track.startZ]);
-
-  const cloudPuffs = useMemo<readonly SimplePropPlacement[]>(() => {
-    const clusters: ReadonlyArray<readonly [number, number, number, number]> = [
-      [-26, 26, track.startZ - 16, 1.0],
-      [28, 29, track.startZ - 48, 1.15],
-      [-30, 27, track.startZ - 92, 1.2],
-      [26, 30, track.startZ - 132, 1.05],
-      [-22, 28, track.finishZ - 10, 1.25],
-      [24, 26, track.finishZ - 26, 1.1],
-    ];
-    const puffs: SimplePropPlacement[] = [];
-    clusters.forEach(([cx, cy, cz, s], idx) => {
-      puffs.push({ x: cx, y: cy, z: cz, sx: 3.4 * s, sy: 1.5 * s, sz: 2.3 * s, rotY: idx * 0.4 });
-      puffs.push({
-        x: cx - 2.3 * s,
-        y: cy - 0.3 * s,
-        z: cz + 0.4 * s,
-        sx: 2.3 * s,
-        sy: 1.1 * s,
-        sz: 1.8 * s,
-        rotY: idx * 0.7,
-      });
-      puffs.push({
-        x: cx + 2.4 * s,
-        y: cy - 0.25 * s,
-        z: cz - 0.3 * s,
-        sx: 2.5 * s,
-        sy: 1.2 * s,
-        sz: 1.9 * s,
-        rotY: idx * 0.9,
-      });
-    });
-    return puffs;
-  }, [track.finishZ, track.startZ]);
-
-  const snowMountainList = useMemo(
-    () => mountains.filter((m) => m.hasSnowCap),
-    [mountains],
+  const skyMat = useMemo(
+    () =>
+      new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+      }),
+    [],
   );
 
-  useLayoutEffect(() => {
-    if (cliffDirtRef.current && cliffGrassRef.current) {
-      cliffs.forEach((c, idx) => {
-        const cliffH = 4.6 * c.sy;
-        TEMP_OBJ.position.set(c.x, cliffH / 2 - 0.3, c.z);
-        TEMP_OBJ.rotation.set(0, c.rotY, 0);
-        TEMP_OBJ.scale.set(c.sx, c.sy, c.sz);
-        TEMP_OBJ.updateMatrix();
-        cliffDirtRef.current!.setMatrixAt(idx, TEMP_OBJ.matrix);
+  const starMat = useMemo(
+    () =>
+      new THREE.PointsMaterial({
+        color: '#f8fafc',
+        size: 1.85,
+        sizeAttenuation: true,
+        transparent: true,
+        opacity: 0.72,
+        fog: false,
+      }),
+    [],
+  );
 
-        TEMP_OBJ.position.set(c.x, cliffH + 0.2, c.z);
-        TEMP_OBJ.rotation.set(0, c.rotY, 0);
-        TEMP_OBJ.scale.set(c.sx * 1.04, 1, c.sz * 1.04);
-        TEMP_OBJ.updateMatrix();
-        cliffGrassRef.current!.setMatrixAt(idx, TEMP_OBJ.matrix);
-      });
-      cliffDirtRef.current.instanceMatrix.needsUpdate = true;
-      cliffGrassRef.current.instanceMatrix.needsUpdate = true;
-    }
-
-    if (mountainRef.current) {
-      mountains.forEach((m, idx) => {
-        const h = 34 * m.heightScale;
-        TEMP_OBJ.position.set(m.x, h / 2 - 1, m.z);
-        TEMP_OBJ.rotation.set(0, m.rotY, 0);
-        TEMP_OBJ.scale.set(m.radiusScale, m.heightScale, m.radiusScale);
-        TEMP_OBJ.updateMatrix();
-        mountainRef.current!.setMatrixAt(idx, TEMP_OBJ.matrix);
-      });
-      mountainRef.current.instanceMatrix.needsUpdate = true;
-    }
-
-    if (mountainCapRef.current) {
-      snowMountainList.forEach((m, idx) => {
-        const fullH = 34 * m.heightScale;
-        const capH = 10.5 * m.heightScale;
-        TEMP_OBJ.position.set(m.x, fullH - capH / 2 - 0.9, m.z);
-        TEMP_OBJ.rotation.set(0, m.rotY, 0);
-        TEMP_OBJ.scale.set(m.radiusScale * 0.32, m.heightScale * 0.31, m.radiusScale * 0.32);
-        TEMP_OBJ.updateMatrix();
-        mountainCapRef.current!.setMatrixAt(idx, TEMP_OBJ.matrix);
-      });
-      mountainCapRef.current.instanceMatrix.needsUpdate = true;
-    }
-
-    if (
-      pineTrunkRef.current &&
-      pineLowerRef.current &&
-      pineMidRef.current &&
-      pineTopRef.current
-    ) {
-      pineTrees.forEach((t, idx) => {
-        TEMP_OBJ.position.set(t.x, t.y + 0.95 * t.scale, t.z);
-        TEMP_OBJ.rotation.set(0, t.rotY, 0);
-        TEMP_OBJ.scale.set(t.scale, t.scale, t.scale);
-        TEMP_OBJ.updateMatrix();
-        pineTrunkRef.current!.setMatrixAt(idx, TEMP_OBJ.matrix);
-
-        TEMP_OBJ.position.set(t.x, t.y + 2.35 * t.scale, t.z);
-        TEMP_OBJ.rotation.set(0, t.rotY + 0.15, 0);
-        TEMP_OBJ.scale.set(t.scale, t.scale, t.scale);
-        TEMP_OBJ.updateMatrix();
-        pineLowerRef.current!.setMatrixAt(idx, TEMP_OBJ.matrix);
-
-        TEMP_OBJ.position.set(t.x, t.y + 3.55 * t.scale, t.z);
-        TEMP_OBJ.rotation.set(0, t.rotY + 0.55, 0);
-        TEMP_OBJ.scale.set(t.scale * 0.78, t.scale * 0.85, t.scale * 0.78);
-        TEMP_OBJ.updateMatrix();
-        pineMidRef.current!.setMatrixAt(idx, TEMP_OBJ.matrix);
-
-        TEMP_OBJ.position.set(t.x, t.y + 4.55 * t.scale, t.z);
-        TEMP_OBJ.rotation.set(0, t.rotY + 0.95, 0);
-        TEMP_OBJ.scale.set(t.scale * 0.55, t.scale * 0.7, t.scale * 0.55);
-        TEMP_OBJ.updateMatrix();
-        pineTopRef.current!.setMatrixAt(idx, TEMP_OBJ.matrix);
-      });
-      pineTrunkRef.current.instanceMatrix.needsUpdate = true;
-      pineLowerRef.current.instanceMatrix.needsUpdate = true;
-      pineMidRef.current.instanceMatrix.needsUpdate = true;
-      pineTopRef.current.instanceMatrix.needsUpdate = true;
-    }
-
-    if (broadTrunkRef.current && broadCrownRef.current) {
-      broadTrees.forEach((t, idx) => {
-        TEMP_OBJ.position.set(t.x, t.y + 1.15 * t.scale, t.z);
-        TEMP_OBJ.rotation.set(0, t.rotY, 0);
-        TEMP_OBJ.scale.set(t.scale, t.scale, t.scale);
-        TEMP_OBJ.updateMatrix();
-        broadTrunkRef.current!.setMatrixAt(idx, TEMP_OBJ.matrix);
-
-        TEMP_OBJ.position.set(t.x, t.y + 2.95 * t.scale, t.z);
-        TEMP_OBJ.rotation.set(0.15, t.rotY, 0.1);
-        TEMP_OBJ.scale.set(t.scale * 1.15, t.scale * 0.95, t.scale * 1.15);
-        TEMP_OBJ.updateMatrix();
-        broadCrownRef.current!.setMatrixAt(idx, TEMP_OBJ.matrix);
-      });
-      broadTrunkRef.current.instanceMatrix.needsUpdate = true;
-      broadCrownRef.current.instanceMatrix.needsUpdate = true;
-    }
-
-    const applySimple = (
-      mesh: THREE.InstancedMesh | null,
-      items: readonly SimplePropPlacement[],
-    ) => {
-      if (!mesh) return;
-      items.forEach((item, idx) => {
-        TEMP_OBJ.position.set(item.x, item.y, item.z);
-        TEMP_OBJ.rotation.set(0, item.rotY, 0);
-        TEMP_OBJ.scale.set(item.sx, item.sy, item.sz);
-        TEMP_OBJ.updateMatrix();
-        mesh.setMatrixAt(idx, TEMP_OBJ.matrix);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
+  useEffect(() => {
+    return () => {
+      skyGeo.dispose();
+      starGeo.dispose();
+      skyMat.dispose();
+      starMat.dispose();
     };
-
-    applySimple(boulderRef.current, boulders);
-    applySimple(shrubRef.current, shrubs);
-    applySimple(crateRef.current, crates);
-    applySimple(cloudPuffRef.current, cloudPuffs);
-  }, [boulders, broadTrees, cliffs, cloudPuffs, crates, mountains, pineTrees, shrubs, snowMountainList]);
+  }, [skyGeo, skyMat, starGeo, starMat]);
 
   return (
     <group>
-      {/* Terraced Valley Cliffs & Rolling Green Tops */}
+      <mesh geometry={skyGeo} material={skyMat} renderOrder={-2} />
+      <points geometry={starGeo} material={starMat} renderOrder={-1} />
+    </group>
+  );
+}
+
+function MountainRingAndAbyss() {
+  const { nearPeaks, farPeaks } = useMemo(() => {
+    const rand = seeded(8821);
+    const near: PeakSpec[] = [];
+    const far: PeakSpec[] = [];
+    const centerZ = -95;
+
+    for (let i = 0; i < 24; i++) {
+      const angle = (i / 24) * Math.PI * 2;
+      const dist = 265 + rand() * 28;
+      near.push({
+        x: Math.cos(angle) * dist,
+        y: -30,
+        z: centerZ + Math.sin(angle) * dist,
+        radius: 68 + rand() * 30,
+        height: 36 + rand() * 18,
+        rotY: rand() * Math.PI,
+        far: false,
+      });
+    }
+
+    for (let i = 0; i < 26; i++) {
+      const angle = ((i + 0.5) / 26) * Math.PI * 2;
+      const dist = 330 + rand() * 32;
+      far.push({
+        x: Math.cos(angle) * dist,
+        y: -32,
+        z: centerZ + Math.sin(angle) * dist,
+        radius: 86 + rand() * 34,
+        height: 46 + rand() * 22,
+        rotY: rand() * Math.PI,
+        far: true,
+      });
+    }
+
+    return { nearPeaks: near, farPeaks: far };
+  }, []);
+
+  const nearRef = useRef<THREE.InstancedMesh>(null);
+  const farRef = useRef<THREE.InstancedMesh>(null);
+
+  useLayoutEffect(() => {
+    const dummy = new THREE.Object3D();
+
+    if (nearRef.current) {
+      nearPeaks.forEach((p, idx) => {
+        dummy.position.set(p.x, p.y + p.height * 0.35, p.z);
+        dummy.rotation.set(0, p.rotY, 0);
+        dummy.scale.set(p.radius, p.height, p.radius * 0.72);
+        dummy.updateMatrix();
+        nearRef.current!.setMatrixAt(idx, dummy.matrix);
+      });
+      nearRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    if (farRef.current) {
+      farPeaks.forEach((p, idx) => {
+        dummy.position.set(p.x, p.y + p.height * 0.35, p.z);
+        dummy.rotation.set(0, p.rotY, 0);
+        dummy.scale.set(p.radius, p.height, p.radius * 0.72);
+        dummy.updateMatrix();
+        farRef.current!.setMatrixAt(idx, dummy.matrix);
+      });
+      farRef.current.instanceMatrix.needsUpdate = true;
+    }
+  }, [farPeaks, nearPeaks]);
+
+  // Subtle colossal sunken ruin buttresses down in the lower mist sea
+  const abyssButtresses = useMemo(
+    () => [
+      { x: -125, y: -42, z: -70, w: 66, h: 52, d: 14, rotY: 0.25 },
+      { x: -118, y: -46, z: -155, w: 72, h: 58, d: 14, rotY: -0.18 },
+      { x: 124, y: -42, z: -85, w: 68, h: 52, d: 14, rotY: -0.22 },
+      { x: 118, y: -46, z: -170, w: 74, h: 58, d: 14, rotY: 0.16 },
+      { x: 0, y: -48, z: -268, w: 125, h: 54, d: 16, rotY: 0 },
+    ],
+    [],
+  );
+
+  return (
+    <group>
+      {/* Broad soft rolling pastel mountain ridges matching floating-world horizon */}
       <instancedMesh
-        ref={cliffDirtRef}
-        args={[undefined, undefined, cliffs.length]}
-        material={SHARED_MATERIALS.cliffDirt}
+        ref={nearRef}
+        args={[undefined, undefined, nearPeaks.length]}
+        material={WORLD_MATERIALS.mountainNear}
       >
-        <boxGeometry args={[14, 4.6, 17]} />
+        <icosahedronGeometry args={[1, 2]} />
       </instancedMesh>
       <instancedMesh
-        ref={cliffGrassRef}
-        args={[undefined, undefined, cliffs.length]}
-        material={SHARED_MATERIALS.grassHill}
+        ref={farRef}
+        args={[undefined, undefined, farPeaks.length]}
+        material={WORLD_MATERIALS.mountainFar}
       >
-        <boxGeometry args={[14.5, 1.0, 17.5]} />
+        <icosahedronGeometry args={[1, 2]} />
       </instancedMesh>
 
-      {/* Distant Faceted Mountain Range + Snow Caps */}
+      {abyssButtresses.map((wall, idx) => (
+        <mesh
+          key={idx}
+          position={[wall.x, wall.y, wall.z]}
+          rotation={[0, wall.rotY, 0]}
+          material={WORLD_MATERIALS.ruinMist}
+        >
+          <boxGeometry args={[wall.w, wall.h, wall.d]} />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
+/**
+ * Anchors Start, Checkpoints 1-5, and the Finish Citadel Keep onto sculpted
+ * floating grassy island terraces directly flanking the bridge wings.
+ */
+function TrackSanctuaryIslands({ track }: { readonly track: TrackConfig }) {
+  const wings = useMemo<readonly SanctuaryWingSpec[]>(() => {
+    const items: SanctuaryWingSpec[] = [
+      // Start Sanctuary twin wings
+      { x: -13.2, z: track.startZ - 1, topWidth: 9.2, topDepth: 11.5, underDepth: 10.5, ruinType: 'pillar' },
+      { x: 13.2, z: track.startZ - 1, topWidth: 9.2, topDepth: 11.5, underDepth: 10.5, ruinType: 'none' },
+    ];
+
+    // Alternate heroic checkpoint terraces + opposite balancing rock clusters
+    track.checkpoints.forEach((cp, idx) => {
+      const heroLeft = idx % 2 === 0;
+      const heroSign = heroLeft ? -1 : 1;
+      items.push({
+        x: heroSign * 13.6,
+        z: cp.z - 0.65,
+        topWidth: 9.8,
+        topDepth: 10.2,
+        underDepth: 11.8 + idx * 0.7,
+        ruinType: idx % 3 === 1 ? 'arch' : 'pillar',
+      });
+      items.push({
+        x: -heroSign * 12.1,
+        z: cp.z - 0.65,
+        topWidth: 6.4,
+        topDepth: 7.4,
+        underDepth: 8.6,
+        ruinType: 'none',
+      });
+    });
+
+    // Grand Finish Citadel Wings
+    items.push(
+      { x: -15.4, z: track.finishZ - 3.5, topWidth: 11.6, topDepth: 16.5, underDepth: 15.5, ruinType: 'arch' },
+      { x: 15.4, z: track.finishZ - 3.5, topWidth: 11.6, topDepth: 16.5, underDepth: 15.5, ruinType: 'pillar' },
+    );
+
+    return items;
+  }, [track.checkpoints, track.finishZ, track.startZ]);
+
+  return (
+    <group>
+      {wings.map((wing, idx) => {
+        const outerSign = wing.x < 0 ? -1 : 1;
+        const radiusTop = Math.max(wing.topWidth, wing.topDepth) * 0.52;
+        return (
+          <group key={idx} position={[wing.x, 0, wing.z]}>
+            {/* Sculpted faceted polygonal chartreuse-moss island terrace */}
+            <mesh
+              position={[0, -0.36, 0]}
+              rotation={[0, (idx * 0.45) % Math.PI, 0]}
+              material={WORLD_MATERIALS.islandGrass}
+            >
+              <cylinderGeometry args={[radiusTop, radiusTop * 1.03, 0.68, 7]} />
+            </mesh>
+            <mesh
+              position={[outerSign * 0.25, -0.78, 0]}
+              rotation={[0, (idx * 0.45) % Math.PI, 0]}
+              material={WORLD_MATERIALS.islandGrassRim}
+            >
+              <cylinderGeometry args={[radiusTop * 1.04, radiusTop * 0.94, 0.34, 7]} />
+            </mesh>
+
+            {/* Layered faceted floating stone underbelly */}
+            <mesh
+              position={[0, -2.2, 0]}
+              rotation={[0, (idx * 0.45) % Math.PI, 0]}
+              material={WORLD_MATERIALS.islandRockTop}
+            >
+              <cylinderGeometry
+                args={[radiusTop * 0.9, radiusTop * 0.66, 2.7, 7]}
+              />
+            </mesh>
+            <mesh
+              position={[outerSign * 0.35, -wing.underDepth * 0.48 - 2.6, 0.2]}
+              rotation={[Math.PI, 0.55 + idx * 0.3, 0]}
+              material={WORLD_MATERIALS.islandRockDeep}
+            >
+              <coneGeometry args={[radiusTop * 0.72, wing.underDepth, 6]} />
+            </mesh>
+
+            {/* Carved stone terrace retaining rim block */}
+            <mesh
+              position={[outerSign * (radiusTop * 0.56), -0.04, 0]}
+              material={WORLD_MATERIALS.stoneLight}
+            >
+              <boxGeometry args={[0.9, 0.26, wing.topDepth * 0.52]} />
+            </mesh>
+
+            {/* Subtle stone sanctuary ruins beside checkpoint terraces */}
+            {wing.ruinType === 'pillar' ? (
+              <group position={[outerSign * 1.4, 0, 0]}>
+                <mesh position={[0, 1.35, -1.3]} material={WORLD_MATERIALS.ruinStone}>
+                  <boxGeometry args={[1.05, 2.7, 1.05]} />
+                </mesh>
+                <mesh position={[0.45, 0.9, 1.4]} material={WORLD_MATERIALS.stoneMid}>
+                  <boxGeometry args={[0.9, 1.8, 0.9]} />
+                </mesh>
+              </group>
+            ) : wing.ruinType === 'arch' ? (
+              <group position={[outerSign * 1.5, 0, 0]}>
+                <mesh position={[0, 1.9, -1.5]} material={WORLD_MATERIALS.ruinStone}>
+                  <boxGeometry args={[0.92, 3.8, 0.92]} />
+                </mesh>
+                <mesh position={[0, 1.9, 1.5]} material={WORLD_MATERIALS.ruinStone}>
+                  <boxGeometry args={[0.92, 3.8, 0.92]} />
+                </mesh>
+                <mesh position={[0, 3.95, 0]} material={WORLD_MATERIALS.stoneLight}>
+                  <boxGeometry args={[1.15, 0.7, 4.1]} />
+                </mesh>
+              </group>
+            ) : null}
+          </group>
+        );
+      })}
+
+      {/* Hero Sky Keep Watchtower beyond Finish Citadel (mirrors reference watchtower) */}
+      <group position={[18, 0, track.finishZ - 17]}>
+        {/* Supporting rocky base island extending back */}
+        <mesh position={[0, -0.35, 0]} material={WORLD_MATERIALS.islandGrass}>
+          <boxGeometry args={[16, 0.7, 16]} />
+        </mesh>
+        <mesh
+          position={[0, -4.6, 0]}
+          rotation={[Math.PI, 0.35, 0]}
+          material={WORLD_MATERIALS.islandRockMid}
+        >
+          <coneGeometry args={[9.2, 8.8, 6]} />
+        </mesh>
+
+        {/* Watchtower Plinth & Main Stone Keep */}
+        <mesh position={[0, 2.2, 0]} material={WORLD_MATERIALS.stoneDark}>
+          <boxGeometry args={[9.2, 4.4, 9.2]} />
+        </mesh>
+        <mesh position={[0, 7.6, 0]} material={WORLD_MATERIALS.stoneMid}>
+          <boxGeometry args={[7.4, 6.8, 7.4]} />
+        </mesh>
+        <mesh position={[0, 11.4, 0]} material={WORLD_MATERIALS.stoneLight}>
+          <boxGeometry args={[8.4, 1.1, 8.4]} />
+        </mesh>
+        {/* Corner Crenellations */}
+        {[
+          [-3.4, -3.4],
+          [3.4, -3.4],
+          [-3.4, 3.4],
+          [3.4, 3.4],
+        ].map(([cx, cz], idx) => (
+          <mesh
+            key={idx}
+            position={[cx, 12.6, cz]}
+            material={WORLD_MATERIALS.stoneLight}
+          >
+            <boxGeometry args={[1.55, 1.5, 1.55]} />
+          </mesh>
+        ))}
+        {/* Glowing Cyan Citadel Slit Windows facing down-track */}
+        <mesh position={[0, 8.1, 3.76]} material={WORLD_MATERIALS.cyanSeamBright}>
+          <boxGeometry args={[0.9, 2.8, 0.14]} />
+        </mesh>
+        <mesh position={[0, 3.1, 4.68]} material={WORLD_MATERIALS.cyanSeamSoft}>
+          <boxGeometry args={[2.1, 3.0, 0.16]} />
+        </mesh>
+      </group>
+    </group>
+  );
+}
+
+/**
+ * Curated mid-distance scenic floating islands, autumn broadleaf trees, grass tufts,
+ * and soft puffy clouds (zero track intrusion, instanced for laptop efficiency).
+ */
+function ScenicIslandsFloraAndClouds({ track }: { readonly track: TrackConfig }) {
+  const heroIslands = useMemo<readonly FloatingIslandSpec[]>(
+    () => [
+      { x: -34, y: 1.5, z: -18, rx: 10, rz: 8.5, coneDepth: 14, hasRuins: true },
+      { x: 38, y: 3.5, z: -36, rx: 11, rz: 9, coneDepth: 16, hasRuins: false },
+      { x: -46, y: 6.2, z: -64, rx: 13.5, rz: 11, coneDepth: 19, hasRuins: true },
+      { x: 42, y: -2.0, z: -84, rx: 10.5, rz: 9, coneDepth: 14, hasRuins: false },
+      { x: -36, y: -1.5, z: -112, rx: 11.5, rz: 9.5, coneDepth: 15, hasRuins: false },
+      { x: 48, y: 5.8, z: -124, rx: 13, rz: 11, coneDepth: 18, hasRuins: true },
+      { x: -52, y: 3.2, z: -148, rx: 12, rz: 10, coneDepth: 17, hasRuins: false },
+      { x: 36, y: 2.0, z: -162, rx: 10.5, rz: 8.5, coneDepth: 14, hasRuins: false },
+      { x: -32, y: 8.5, z: -214, rx: 14, rz: 11, coneDepth: 19, hasRuins: true },
+      { x: 54, y: 7.5, z: -222, rx: 13, rz: 10.5, coneDepth: 18, hasRuins: false },
+    ],
+    [],
+  );
+
+  const { trees, tufts, clouds } = useMemo(() => {
+    const rand = seeded(9317);
+    const treeList: TreeSpec[] = [];
+    const tuftList: GrassTuftSpec[] = [];
+    const cloudList: CloudPuffSpec[] = [];
+
+    const tints: readonly TreeSpec['tint'][] = ['gold', 'amber', 'rust'];
+
+    // Autumn trees & grass tufts on Start, Checkpoint terraces, and Finish islands
+    const sanctuarySpots: readonly { x: number; z: number }[] = [
+      { x: -14.8, z: track.startZ + 1.5 },
+      { x: 14.5, z: track.startZ - 2.2 },
+      ...track.checkpoints.flatMap((cp, idx) => {
+        const heroSign = idx % 2 === 0 ? -1 : 1;
+        return [
+          { x: heroSign * 15.6, z: cp.z + 1.6 },
+          { x: heroSign * 14.0, z: cp.z - 3.4 },
+          { x: -heroSign * 13.0, z: cp.z - 1.2 },
+        ];
+      }),
+      { x: -16.8, z: track.finishZ - 2.0 },
+      { x: -14.4, z: track.finishZ - 7.8 },
+      { x: 16.5, z: track.finishZ - 1.5 },
+    ];
+
+    sanctuarySpots.forEach((spot, idx) => {
+      treeList.push({
+        x: spot.x,
+        y: -0.02,
+        z: spot.z,
+        scale: 0.92 + rand() * 0.45,
+        rotY: rand() * Math.PI * 2,
+        tint: tints[idx % tints.length],
+      });
+      for (let g = 0; g < 3; g++) {
+        tuftList.push({
+          x: spot.x + (rand() - 0.5) * 4.2,
+          y: 0.02,
+          z: spot.z + (rand() - 0.5) * 4.2,
+          scale: 0.75 + rand() * 0.55,
+          rotY: rand() * Math.PI,
+        });
+      }
+    });
+
+    // Autumn trees & cloud cushions cradling each scenic floating island
+    heroIslands.forEach((isl, idx) => {
+      const topY = isl.y + 0.55;
+      treeList.push({
+        x: isl.x + (rand() - 0.5) * isl.rx * 0.6,
+        y: topY,
+        z: isl.z + (rand() - 0.5) * isl.rz * 0.6,
+        scale: 1.05 + rand() * 0.48,
+        rotY: rand() * Math.PI * 2,
+        tint: tints[(idx + 1) % tints.length],
+      });
+      treeList.push({
+        x: isl.x + (rand() - 0.5) * isl.rx * 0.75,
+        y: topY,
+        z: isl.z + (rand() - 0.5) * isl.rz * 0.75,
+        scale: 0.78 + rand() * 0.35,
+        rotY: rand() * Math.PI * 2,
+        tint: tints[(idx + 2) % tints.length],
+      });
+
+      // Soft multi-puff cloud bank nested neatly beneath scenic island ledges
+      const baseCloudY = isl.y - isl.coneDepth * 0.52;
+      for (let p = 0; p < 5; p++) {
+        const angle = (p / 5) * Math.PI * 2 + rand() * 0.4;
+        const spread = p === 0 ? 0 : 4.2 + rand() * 2.8;
+        cloudList.push({
+          x: isl.x + Math.cos(angle) * spread,
+          y: baseCloudY + (p % 2 === 0 ? 0.9 : -0.6) + (rand() - 0.5) * 0.8,
+          z: isl.z + Math.sin(angle) * spread,
+          sx: (p === 0 ? 6.8 : 4.4) + rand() * 2.4,
+          sy: (p === 0 ? 3.1 : 2.3) + rand() * 1.1,
+          sz: (p === 0 ? 6.2 : 4.2) + rand() * 2.2,
+          soft: p >= 3,
+        });
+      }
+    });
+
+    // Drift cloud clusters beneath bridge gaps (visible through canyon abyss!)
+    for (let z = -15; z >= -195; z -= 30) {
+      const side = (Math.abs(z) / 30) % 2 === 0 ? -1 : 1;
+      for (let p = 0; p < 3; p++) {
+        cloudList.push({
+          x: side * (16 + p * 6) + (rand() - 0.5) * 4,
+          y: -11.5 - rand() * 4,
+          z: z + (rand() - 0.5) * 8,
+          sx: 7.5 + rand() * 4.5,
+          sy: 2.9 + rand() * 1.5,
+          sz: 6.5 + rand() * 3.5,
+          soft: p === 2,
+        });
+      }
+    }
+
+    // Horizon & lower valley cloud sea cushioning distant lavender mountains
+    for (let i = 0; i < 24; i++) {
+      const angle = (i / 24) * Math.PI * 2;
+      const r = 135 + rand() * 95;
+      cloudList.push({
+        x: Math.cos(angle) * r,
+        y: -19 - rand() * 9,
+        z: -95 + Math.sin(angle) * r,
+        sx: 22 + rand() * 16,
+        sy: 5.2 + rand() * 3.6,
+        sz: 16 + rand() * 12,
+        soft: i % 2 === 0,
+      });
+    }
+
+    return { trees: treeList, tufts: tuftList, clouds: cloudList };
+  }, [heroIslands, track.checkpoints, track.finishZ, track.startZ]);
+
+  const goldTrees = useMemo(() => trees.filter((t) => t.tint === 'gold'), [trees]);
+  const amberTrees = useMemo(() => trees.filter((t) => t.tint === 'amber'), [trees]);
+  const rustTrees = useMemo(() => trees.filter((t) => t.tint === 'rust'), [trees]);
+  const brightClouds = useMemo(() => clouds.filter((c) => !c.soft), [clouds]);
+  const softClouds = useMemo(() => clouds.filter((c) => c.soft), [clouds]);
+
+  const trunkRef = useRef<THREE.InstancedMesh>(null);
+  const goldCanopyRef = useRef<THREE.InstancedMesh>(null);
+  const amberCanopyRef = useRef<THREE.InstancedMesh>(null);
+  const rustCanopyRef = useRef<THREE.InstancedMesh>(null);
+  const tuftRef = useRef<THREE.InstancedMesh>(null);
+  const brightCloudRef = useRef<THREE.InstancedMesh>(null);
+  const softCloudRef = useRef<THREE.InstancedMesh>(null);
+
+  useLayoutEffect(() => {
+    const dummy = new THREE.Object3D();
+
+    if (trunkRef.current) {
+      trees.forEach((t, idx) => {
+        dummy.position.set(t.x, t.y + 1.45 * t.scale, t.z);
+        dummy.rotation.set(0, t.rotY, 0);
+        dummy.scale.set(t.scale, t.scale, t.scale);
+        dummy.updateMatrix();
+        trunkRef.current!.setMatrixAt(idx, dummy.matrix);
+      });
+      trunkRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    const populateCanopies = (
+      mesh: THREE.InstancedMesh | null,
+      list: readonly TreeSpec[],
+    ) => {
+      if (!mesh) return;
+      let idx = 0;
+      for (const t of list) {
+        // Main upper rounded autumn crown
+        dummy.position.set(t.x, t.y + 3.65 * t.scale, t.z);
+        dummy.rotation.set(0, t.rotY, 0);
+        dummy.scale.set(1.45 * t.scale, 1.32 * t.scale, 1.45 * t.scale);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(idx++, dummy.matrix);
+
+        // Secondary shoulder puff for organic low-poly broadleaf volume
+        dummy.position.set(
+          t.x + Math.cos(t.rotY) * 0.72 * t.scale,
+          t.y + 3.05 * t.scale,
+          t.z + Math.sin(t.rotY) * 0.72 * t.scale,
+        );
+        dummy.scale.set(1.02 * t.scale, 0.96 * t.scale, 1.02 * t.scale);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(idx++, dummy.matrix);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+    };
+
+    populateCanopies(goldCanopyRef.current, goldTrees);
+    populateCanopies(amberCanopyRef.current, amberTrees);
+    populateCanopies(rustCanopyRef.current, rustTrees);
+
+    if (tuftRef.current) {
+      tufts.forEach((tuft, idx) => {
+        dummy.position.set(tuft.x, tuft.y + 0.14 * tuft.scale, tuft.z);
+        dummy.rotation.set(0, tuft.rotY, 0);
+        dummy.scale.set(tuft.scale, tuft.scale, tuft.scale);
+        dummy.updateMatrix();
+        tuftRef.current!.setMatrixAt(idx, dummy.matrix);
+      });
+      tuftRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    if (brightCloudRef.current) {
+      brightClouds.forEach((c, idx) => {
+        dummy.position.set(c.x, c.y, c.z);
+        dummy.rotation.set(0, idx * 0.35, 0);
+        dummy.scale.set(c.sx, c.sy, c.sz);
+        dummy.updateMatrix();
+        brightCloudRef.current!.setMatrixAt(idx, dummy.matrix);
+      });
+      brightCloudRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    if (softCloudRef.current) {
+      softClouds.forEach((c, idx) => {
+        dummy.position.set(c.x, c.y, c.z);
+        dummy.rotation.set(0, idx * 0.42, 0);
+        dummy.scale.set(c.sx, c.sy, c.sz);
+        dummy.updateMatrix();
+        softCloudRef.current!.setMatrixAt(idx, dummy.matrix);
+      });
+      softCloudRef.current.instanceMatrix.needsUpdate = true;
+    }
+  }, [amberTrees, brightClouds, goldTrees, rustTrees, softClouds, trees, tufts]);
+
+  return (
+    <group>
+      {/* Mid-distance Scenic Floating Islands */}
+      {heroIslands.map((isl, idx) => (
+        <group key={idx} position={[isl.x, isl.y, isl.z]}>
+          {/* Vibrant chartreuse-moss top cap */}
+          <mesh position={[0, 0.2, 0]} material={WORLD_MATERIALS.islandGrass}>
+            <cylinderGeometry args={[isl.rx, isl.rx * 1.04, 0.9, 8]} />
+          </mesh>
+          <mesh position={[0, -0.45, 0]} material={WORLD_MATERIALS.islandRockTop}>
+            <cylinderGeometry args={[isl.rx * 0.98, isl.rx * 0.82, 1.3, 8]} />
+          </mesh>
+          <mesh
+            position={[0, -isl.coneDepth * 0.5 - 1.0, 0]}
+            rotation={[Math.PI, idx * 0.4, 0]}
+            material={WORLD_MATERIALS.islandRockMid}
+          >
+            <coneGeometry args={[isl.rx * 0.88, isl.coneDepth, 7]} />
+          </mesh>
+          {isl.hasRuins ? (
+            <group position={[0, 0.65, 0]}>
+              <mesh position={[-1.4, 1.6, 0]} material={WORLD_MATERIALS.ruinStone}>
+                <boxGeometry args={[1.1, 3.2, 1.1]} />
+              </mesh>
+              <mesh position={[1.4, 1.2, 0.8]} material={WORLD_MATERIALS.stoneMid}>
+                <boxGeometry args={[1.0, 2.4, 1.0]} />
+              </mesh>
+            </group>
+          ) : null}
+        </group>
+      ))}
+
+      {/* Instanced Autumn Broadleaf Trees */}
       <instancedMesh
-        ref={mountainRef}
-        args={[undefined, undefined, mountains.length]}
-        material={SHARED_MATERIALS.mountainFar}
+        ref={trunkRef}
+        args={[undefined, undefined, trees.length]}
+        material={WORLD_MATERIALS.treeTrunk}
       >
-        <coneGeometry args={[16, 34, 5]} />
+        <cylinderGeometry args={[0.14, 0.28, 2.9, 6]} />
       </instancedMesh>
       <instancedMesh
-        ref={mountainCapRef}
-        args={[undefined, undefined, snowMountainList.length]}
-        material={SHARED_MATERIALS.mountainPeak}
+        ref={goldCanopyRef}
+        args={[undefined, undefined, goldTrees.length * 2]}
+        material={WORLD_MATERIALS.canopyGold}
       >
-        <coneGeometry args={[16.1, 34, 5]} />
+        <icosahedronGeometry args={[1, 1]} />
+      </instancedMesh>
+      <instancedMesh
+        ref={amberCanopyRef}
+        args={[undefined, undefined, amberTrees.length * 2]}
+        material={WORLD_MATERIALS.canopyAmber}
+      >
+        <icosahedronGeometry args={[1, 1]} />
+      </instancedMesh>
+      <instancedMesh
+        ref={rustCanopyRef}
+        args={[undefined, undefined, rustTrees.length * 2]}
+        material={WORLD_MATERIALS.canopyRust}
+      >
+        <icosahedronGeometry args={[1, 1]} />
       </instancedMesh>
 
-      {/* Mixed 3-Tier Stylized Pine Trees */}
+      {/* Instanced Grass Tufts */}
       <instancedMesh
-        ref={pineTrunkRef}
-        args={[undefined, undefined, pineTrees.length]}
-        material={SHARED_MATERIALS.trunk}
+        ref={tuftRef}
+        args={[undefined, undefined, tufts.length]}
+        material={WORLD_MATERIALS.grassTuft}
       >
-        <cylinderGeometry args={[0.26, 0.36, 1.9, 6]} />
-      </instancedMesh>
-      <instancedMesh
-        ref={pineLowerRef}
-        args={[undefined, undefined, pineTrees.length]}
-        material={SHARED_MATERIALS.foliageA}
-      >
-        <coneGeometry args={[1.8, 2.2, 6]} />
-      </instancedMesh>
-      <instancedMesh
-        ref={pineMidRef}
-        args={[undefined, undefined, pineTrees.length]}
-        material={SHARED_MATERIALS.foliageB}
-      >
-        <coneGeometry args={[1.7, 2.0, 6]} />
-      </instancedMesh>
-      <instancedMesh
-        ref={pineTopRef}
-        args={[undefined, undefined, pineTrees.length]}
-        material={SHARED_MATERIALS.foliageBright}
-      >
-        <coneGeometry args={[1.45, 1.8, 6]} />
+        <coneGeometry args={[0.24, 0.45, 5]} />
       </instancedMesh>
 
-      {/* Polyhedral Broadleaf Trees */}
+      {/* Instanced Soft Pillowy Clouds */}
       <instancedMesh
-        ref={broadTrunkRef}
-        args={[undefined, undefined, broadTrees.length]}
-        material={SHARED_MATERIALS.trunk}
+        ref={brightCloudRef}
+        args={[undefined, undefined, brightClouds.length]}
+        material={WORLD_MATERIALS.cloudBright}
       >
-        <cylinderGeometry args={[0.24, 0.34, 2.3, 6]} />
+        <icosahedronGeometry args={[1, 2]} />
       </instancedMesh>
       <instancedMesh
-        ref={broadCrownRef}
-        args={[undefined, undefined, broadTrees.length]}
-        material={SHARED_MATERIALS.foliageBroad}
+        ref={softCloudRef}
+        args={[undefined, undefined, softClouds.length]}
+        material={WORLD_MATERIALS.cloudSoft}
       >
-        <dodecahedronGeometry args={[1.45, 0]} />
+        <icosahedronGeometry args={[1, 2]} />
       </instancedMesh>
+    </group>
+  );
+}
 
-      {/* Low-Poly Boulders, Trackside Shrubs & Crate Props */}
-      <instancedMesh
-        ref={boulderRef}
-        args={[undefined, undefined, boulders.length]}
-        material={SHARED_MATERIALS.cliffRock}
-      >
-        <dodecahedronGeometry args={[0.9, 0]} />
-      </instancedMesh>
-      <instancedMesh
-        ref={shrubRef}
-        args={[undefined, undefined, shrubs.length]}
-        material={SHARED_MATERIALS.foliageBright}
-      >
-        <icosahedronGeometry args={[0.68, 0]} />
-      </instancedMesh>
-      <instancedMesh
-        ref={crateRef}
-        args={[undefined, undefined, crates.length]}
-        material={SHARED_MATERIALS.crateWood}
-      >
-        <boxGeometry args={[0.88, 0.88, 0.88]} />
-      </instancedMesh>
-
-      {/* Sculpted Multi-Puff Low-Poly Clouds */}
-      <instancedMesh
-        ref={cloudPuffRef}
-        args={[undefined, undefined, cloudPuffs.length]}
-        material={SHARED_MATERIALS.cloud}
-      >
-        <icosahedronGeometry args={[1.0, 0]} />
-      </instancedMesh>
+export function LowPolyScenery({ track }: LowPolySceneryProps) {
+  return (
+    <group>
+      <SkyAtmosphere />
+      <MountainRingAndAbyss />
+      <TrackSanctuaryIslands track={track} />
+      <ScenicIslandsFloraAndClouds track={track} />
     </group>
   );
 }

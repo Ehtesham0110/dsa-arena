@@ -96,6 +96,43 @@ function PlayerProgressCard({
   );
 }
 
+interface ControlKeyDockProps {
+  readonly badge: 'P1' | 'P2';
+  readonly variant: 'p1' | 'p2';
+  readonly scheme: 'wasd' | 'arrows';
+}
+
+function ControlKeyDock({ badge, variant, scheme }: ControlKeyDockProps) {
+  const keys =
+    scheme === 'wasd'
+      ? { up: 'W', left: 'A', down: 'S', right: 'D', jump: 'Space', label: `${badge} WASD and Space jump controls` }
+      : { up: '↑', left: '←', down: '↓', right: '→', jump: 'R-Shift', label: `${badge} Arrow keys and Right Shift jump controls` };
+
+  return (
+    <div
+      className={`hud-keydock hud-keydock--${variant}`}
+      data-testid={`controls-dock-${variant === 'p1' ? 'player1' : 'player2'}`}
+      aria-label={keys.label}
+    >
+      <span className="hud-keydock-badge">{badge}:</span>
+      <div className="hud-keydock-pad">
+        <div className="hud-keycap-cluster">
+          <span aria-hidden="true" />
+          <kbd className="hud-keycap">{keys.up}</kbd>
+          <span aria-hidden="true" />
+          <kbd className="hud-keycap">{keys.left}</kbd>
+          <kbd className="hud-keycap">{keys.down}</kbd>
+          <kbd className="hud-keycap">{keys.right}</kbd>
+        </div>
+        <div className="hud-keydock-jump">
+          <kbd className="hud-keycap hud-keycap--wide">{keys.jump}</kbd>
+          <span className="hud-keydock-sub">Jump</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export interface RaceHUDProps {
   readonly onReturnToLobby?: () => void;
 }
@@ -124,8 +161,19 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
     matchStore.reset();
   };
 
+  const isFinished = snapshot.status === 'FINISHED';
+  const showP1Controls =
+    !isFinished &&
+    (isLocalTwoPlayer || snapshot.localPlayerId === 'player1') &&
+    !snapshot.players.player1.activePuzzle;
+  const showP2Controls =
+    !isFinished &&
+    (isLocalTwoPlayer || snapshot.localPlayerId === 'player2') &&
+    !snapshot.players.player2.activePuzzle;
+
   return (
-    <header className="race-hud" aria-label="Race HUD">
+    <>
+      <header className="race-hud" aria-label="Race HUD">
       <PlayerProgressCard
         player={leftPlayer}
         variant={leftPlayer.id === 'player1' ? 'p1' : 'p2'}
@@ -190,18 +238,7 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
           ) : null}
         </div>
 
-        <div className="hud-center-sub">
-          <span className="hud-controls-hint" data-testid="hud-controls-hint">
-            {isLocalTwoPlayer ? (
-              <>
-                P1: <kbd>WASD</kbd>+<kbd>Space</kbd> · P2: <kbd>Arrows</kbd>+<kbd>R-Shift</kbd>
-              </>
-            ) : (
-              <>
-                {leftBadge}: <kbd>WASD</kbd>+<kbd>Space</kbd> · Rival: Auto
-              </>
-            )}
-          </span>
+        <div className="hud-center-sub hud-center-sub--clean">
           <span className="hud-gap-indicator" data-testid="opponent-gap">
             {leadGapPercent === 0
               ? 'Neck & Neck'
@@ -219,6 +256,22 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
         showRoleTag={!isLocalTwoPlayer}
         alignRight
       />
-    </header>
+      </header>
+
+      {(showP1Controls || showP2Controls) ? (
+        <div className="hud-corner-controls" data-testid="hud-corner-controls">
+          {showP1Controls ? (
+            <ControlKeyDock badge="P1" variant="p1" scheme="wasd" />
+          ) : null}
+          {showP2Controls ? (
+            <ControlKeyDock
+              badge="P2"
+              variant="p2"
+              scheme={isLocalTwoPlayer ? 'arrows' : 'wasd'}
+            />
+          ) : null}
+        </div>
+      ) : null}
+    </>
   );
 }

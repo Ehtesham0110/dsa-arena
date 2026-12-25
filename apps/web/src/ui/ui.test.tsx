@@ -177,4 +177,53 @@ describe('Milestone 2.1 UI: 5-Checkpoint HUD, Categorized Puzzle Panels & Victor
     expect(resetHtml).toContain('0/5');
     expect(resetHtml).toContain('0%');
   });
+
+  it('M4.4A: moves controls out of center HUD into styled corner keydocks by mode & perspective', () => {
+    // 1. Default Solo Race (P1 local human): only P1 blue bottom-left WASD + Space renders
+    const soloP1Html = renderToStaticMarkup(<RaceHUD />);
+    expect(soloP1Html).not.toContain('data-testid="hud-controls-hint"');
+    expect(soloP1Html).toContain('data-testid="controls-dock-player1"');
+    expect(soloP1Html).toContain('hud-keydock--p1');
+    expect(soloP1Html).not.toContain('data-testid="controls-dock-player2"');
+    expect(soloP1Html).toContain('>W<');
+    expect(soloP1Html).toContain('>Space<');
+
+    // 2. Local 2-Player mode: P1 blue (left, WASD) + P2 orange (right, Arrows + R-Shift)
+    matchStore.setPlayer2Mode('LOCAL_HUMAN');
+    const dualHtml = renderToStaticMarkup(<RaceHUD />);
+    expect(dualHtml).toContain('data-testid="controls-dock-player1"');
+    expect(dualHtml).toContain('data-testid="controls-dock-player2"');
+    expect(dualHtml).toContain('hud-keydock--p2');
+    expect(dualHtml).toContain('>↑<');
+    expect(dualHtml).toContain('>R-Shift<');
+
+    // 3. Single-player P2 perspective: only P2 orange bottom-right WASD + Space renders
+    matchStore.initialize({
+      player2Mode: 'AUTO_RIVAL',
+      localPlayerId: 'player2',
+      puzzlePool: [TEST_PUZZLE],
+      seed: 10,
+    });
+    const soloP2Html = renderToStaticMarkup(<RaceHUD />);
+    expect(soloP2Html).not.toContain('data-testid="controls-dock-player1"');
+    expect(soloP2Html).toContain('data-testid="controls-dock-player2"');
+    expect(soloP2Html).toContain('P2:');
+    expect(soloP2Html).toContain('>Space<');
+
+    // 4. Corner driving dock hides while the player's checkpoint puzzle panel is active
+    matchStore.initialize({
+      player2Mode: 'LOCAL_HUMAN',
+      localPlayerId: 'player1',
+      puzzlePool: [TEST_PUZZLE],
+      seed: 10,
+    });
+    matchStore.setPlayerInput('player1', { forward: true });
+    for (let i = 0; i < 160; i++) {
+      matchStore.step(0.05);
+      if (matchStore.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT') break;
+    }
+    const puzzleOpenHtml = renderToStaticMarkup(<RaceHUD />);
+    expect(puzzleOpenHtml).not.toContain('data-testid="controls-dock-player1"');
+    expect(puzzleOpenHtml).toContain('data-testid="controls-dock-player2"');
+  });
 });

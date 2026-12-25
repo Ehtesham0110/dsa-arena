@@ -6,7 +6,7 @@ import { FollowCamera } from './FollowCamera';
 import { LowPolyScenery } from './LowPolyScenery';
 import { RaceTrack } from './RaceTrack';
 import { PlayerAvatar } from './PlayerAvatar';
-import { SCENE_COLORS } from './materials';
+import { WORLD_COLORS } from './worldMaterials';
 
 function SimulationStepper() {
   useFrame((_, delta) => {
@@ -41,14 +41,15 @@ export function ArenaCanvas() {
   return (
     <Canvas
       dpr={[1, 1.5]}
-      camera={{ position: [-1.7, 5.4, 9.4], fov: 55, near: 0.1, far: 360 }}
+      camera={{ position: [-1.7, 5.4, 9.4], fov: 55, near: 0.1, far: 540 }}
       gl={{ antialias: true, powerPreference: 'high-performance' }}
     >
-      <color attach="background" args={[SCENE_COLORS.sky]} />
-      <fog attach="fog" args={[SCENE_COLORS.fog, 115, 310]} />
+      <color attach="background" args={[WORLD_COLORS.skyHorizon]} />
+      <fog attach="fog" args={[WORLD_COLORS.fog, 145, 365]} />
 
-      <hemisphereLight args={['#e0f2fe', '#3f7d20', 0.95]} />
-      <directionalLight position={[28, 42, 24]} intensity={1.32} color="#fffbeb" />
+      <hemisphereLight args={['#dff2ff', '#a89ec9', 1.15]} />
+      <directionalLight position={[38, 52, 26]} intensity={1.38} color="#fff7e8" />
+      <directionalLight position={[-30, 18, -40]} intensity={0.38} color="#c4b5fd" />
 
       <SimulationStepper />
       <RaceTrack track={track} />
