@@ -37,11 +37,11 @@ export function App() {
   useEffect(() => {
     const initial = matchStore.getUiSnapshot();
     if (initial.status === 'FINISHED') {
-      progressionStore.recordMatchSnapshot(initial);
+      progressionStore.recordMatchSnapshot(initial, initial.localPlayerId);
     }
     return matchStore.subscribe((snapshot) => {
       if (snapshot.status === 'FINISHED') {
-        progressionStore.recordMatchSnapshot(snapshot);
+        progressionStore.recordMatchSnapshot(snapshot, snapshot.localPlayerId);
       }
     });
   }, []);
@@ -79,7 +79,15 @@ export function App() {
     if (!options) {
       return;
     }
-    matchStore.initialize(options);
+    const perspectiveParam =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('localPlayer')
+        : null;
+    const localPlayerId =
+      perspectiveParam === 'player2' && options.player2Mode !== 'LOCAL_HUMAN'
+        ? 'player2'
+        : 'player1';
+    matchStore.initialize({ ...options, localPlayerId });
     setScreen('RACE');
   };
 

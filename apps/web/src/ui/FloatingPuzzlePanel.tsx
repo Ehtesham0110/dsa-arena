@@ -177,35 +177,45 @@ export function FloatingPuzzlePanel() {
     return null;
   }
 
-  const p1 = snapshot.players.player1;
-  const p2 = snapshot.players.player2;
   const isLocalTwoPlayer = snapshot.player2Mode === 'LOCAL_HUMAN';
+  if (isLocalTwoPlayer) {
+    return (
+      <div className="puzzle-overlay puzzle-overlay--dual">
+        <div className="puzzle-slot puzzle-slot--p1">
+          <PlayerPuzzleCard
+            player={snapshot.players.player1}
+            playerId="player1"
+            totalCheckpoints={snapshot.checkpointCount}
+            enableNumberHotkeys
+          />
+        </div>
 
-  return (
-    <div
-      className={`puzzle-overlay ${
-        isLocalTwoPlayer ? 'puzzle-overlay--dual' : 'puzzle-overlay--single'
-      }`}
-    >
-      <div className="puzzle-slot puzzle-slot--p1">
-        <PlayerPuzzleCard
-          player={p1}
-          playerId="player1"
-          totalCheckpoints={snapshot.checkpointCount}
-          enableNumberHotkeys
-        />
-      </div>
-
-      {isLocalTwoPlayer ? (
         <div className="puzzle-slot puzzle-slot--p2">
           <PlayerPuzzleCard
-            player={p2}
+            player={snapshot.players.player2}
             playerId="player2"
             totalCheckpoints={snapshot.checkpointCount}
             enableNumberHotkeys={false}
           />
         </div>
-      ) : null}
+      </div>
+    );
+  }
+
+  const localPlayerId = snapshot.localPlayerId;
+  const localPlayer = snapshot.players[localPlayerId];
+  const slotVariant = localPlayerId === 'player1' ? 'p1' : 'p2';
+
+  return (
+    <div className="puzzle-overlay puzzle-overlay--single">
+      <div className={`puzzle-slot puzzle-slot--${slotVariant}`}>
+        <PlayerPuzzleCard
+          player={localPlayer}
+          playerId={localPlayerId}
+          totalCheckpoints={snapshot.checkpointCount}
+          enableNumberHotkeys
+        />
+      </div>
     </div>
   );
 }

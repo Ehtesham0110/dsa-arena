@@ -27,8 +27,15 @@ import type {
   TrackConfig,
   Vec3,
 } from '@dsa-arena/shared';
+import type { CharacterAppearance } from '../profile';
 
 export const DEFAULT_UI_UPDATE_INTERVAL_SECONDS = 0.1;
+
+export type PlayerAppearanceMap = Readonly<Partial<Record<PlayerId, CharacterAppearance>>>;
+
+export function getOpponentPlayerId(localPlayerId: PlayerId): PlayerId {
+  return localPlayerId === 'player1' ? 'player2' : 'player1';
+}
 
 export interface UnlockedCheckpointBanner {
   readonly checkpointIndex: number;
@@ -73,6 +80,8 @@ export interface MatchUiSnapshot {
   readonly completedAt: string | null;
   readonly initialPlayer2Mode: Player2Mode;
   readonly initialDifficulty: Difficulty;
+  readonly localPlayerId: PlayerId;
+  readonly playerAppearances: PlayerAppearanceMap;
   readonly status: MatchStatus;
   readonly elapsedSeconds: number;
   readonly difficulty: Difficulty;
@@ -102,6 +111,8 @@ export interface PlayerRenderSnapshot {
 export interface MatchRenderSnapshot {
   readonly status: MatchStatus;
   readonly elapsedSeconds: number;
+  readonly localPlayerId: PlayerId;
+  readonly playerAppearances: PlayerAppearanceMap;
   readonly player2Mode: Player2Mode;
   readonly winnerId: PlayerId | null;
   readonly track: TrackConfig;
@@ -140,7 +151,16 @@ export interface MatchStoreOptions extends CreateMatchOptions {
   readonly createMatchId?: () => string;
   /** Optional ISO timestamp provider (useful for deterministic unit tests). */
   readonly getTimestamp?: () => string;
+  /** Which lane/player slot belongs to the local human perspective (defaults to 'player1'). */
+  readonly localPlayerId?: PlayerId;
+  /** Optional custom or remote appearances assigned per player slot. */
+  readonly playerAppearances?: PlayerAppearanceMap;
 }
+
+export type InitializeMatchOptions = CreateMatchOptions & {
+  readonly localPlayerId?: PlayerId;
+  readonly playerAppearances?: PlayerAppearanceMap;
+};
 
 interface ActiveMatchMetadata {
   readonly matchId: string;
@@ -148,38 +168,40 @@ interface ActiveMatchMetadata {
   readonly completedAt: string | null;
   readonly initialPlayer2Mode: Player2Mode;
   readonly initialDifficulty: Difficulty;
+  readonly localPlayerId: PlayerId;
+  readonly playerAppearances: PlayerAppearanceMap;
 }
 
 type Direction = keyof PlayerInput;
 
 interface KeyBinding {
-  readonly playerId: PlayerId;
+  readonly slot: 'primary' | 'secondary';
   readonly direction: Direction;
   readonly token: string;
 }
 
 const KEY_BINDINGS: Readonly<Record<string, KeyBinding>> = {
-  // Player 1: WASD + Space (supports KeyboardEvent.code and KeyboardEvent.key)
-  KeyW: { playerId: 'player1', direction: 'forward', token: 'w' },
-  w: { playerId: 'player1', direction: 'forward', token: 'w' },
-  KeyS: { playerId: 'player1', direction: 'backward', token: 's' },
-  s: { playerId: 'player1', direction: 'backward', token: 's' },
-  KeyA: { playerId: 'player1', direction: 'left', token: 'a' },
-  a: { playerId: 'player1', direction: 'left', token: 'a' },
-  KeyD: { playerId: 'player1', direction: 'right', token: 'd' },
-  d: { playerId: 'player1', direction: 'right', token: 'd' },
-  Space: { playerId: 'player1', direction: 'jump', token: 'Space' },
-  ' ': { playerId: 'player1', direction: 'jump', token: 'Space' },
+  // Primary controls: WASD + Space (controls localPlayerId in single-player/online, or player1 in 2P Local)
+  KeyW: { slot: 'primary', direction: 'forward', token: 'w' },
+  w: { slot: 'primary', direction: 'forward', token: 'w' },
+  KeyS: { slot: 'primary', direction: 'backward', token: 's' },
+  s: { slot: 'primary', direction: 'backward', token: 's' },
+  KeyA: { slot: 'primary', direction: 'left', token: 'a' },
+  a: { slot: 'primary', direction: 'left', token: 'a' },
+  KeyD: { slot: 'primary', direction: 'right', token: 'd' },
+  d: { slot: 'primary', direction: 'right', token: 'd' },
+  Space: { slot: 'primary', direction: 'jump', token: 'Space' },
+  ' ': { slot: 'primary', direction: 'jump', token: 'Space' },
 
-  // Player 2: Arrow keys + Right Shift / Slash / Numpad0
-  ArrowUp: { playerId: 'player2', direction: 'forward', token: 'ArrowUp' },
-  ArrowDown: { playerId: 'player2', direction: 'backward', token: 'ArrowDown' },
-  ArrowLeft: { playerId: 'player2', direction: 'left', token: 'ArrowLeft' },
-  ArrowRight: { playerId: 'player2', direction: 'right', token: 'ArrowRight' },
-  ShiftRight: { playerId: 'player2', direction: 'jump', token: 'ShiftRight' },
-  Slash: { playerId: 'player2', direction: 'jump', token: 'Slash' },
-  '/': { playerId: 'player2', direction: 'jump', token: 'Slash' },
-  Numpad0: { playerId: 'player2', direction: 'jump', token: 'Numpad0' },
+  // Secondary controls (active ONLY in LOCAL_HUMAN 2-Player mode): Arrow keys + Right Shift / Slash / Numpad0
+  ArrowUp: { slot: 'secondary', direction: 'forward', token: 'ArrowUp' },
+  ArrowDown: { slot: 'secondary', direction: 'backward', token: 'ArrowDown' },
+  ArrowLeft: { slot: 'secondary', direction: 'left', token: 'ArrowLeft' },
+  ArrowRight: { slot: 'secondary', direction: 'right', token: 'ArrowRight' },
+  ShiftRight: { slot: 'secondary', direction: 'jump', token: 'ShiftRight' },
+  Slash: { slot: 'secondary', direction: 'jump', token: 'Slash' },
+  '/': { slot: 'secondary', direction: 'jump', token: 'Slash' },
+  Numpad0: { slot: 'secondary', direction: 'jump', token: 'Numpad0' },
 };
 
 const PREVENT_DEFAULT_KEYS = new Set([
@@ -272,6 +294,22 @@ function buildCheckpointPuzzles(state: MatchState): readonly MatchCheckpointPuzz
   }));
 }
 
+function clonePlayerAppearances(
+  appearances?: PlayerAppearanceMap,
+): PlayerAppearanceMap {
+  if (!appearances) {
+    return {};
+  }
+  const cloned: Partial<Record<PlayerId, CharacterAppearance>> = {};
+  if (appearances.player1) {
+    cloned.player1 = { ...appearances.player1 };
+  }
+  if (appearances.player2) {
+    cloned.player2 = { ...appearances.player2 };
+  }
+  return cloned;
+}
+
 function buildUiSnapshot(
   state: MatchState,
   metadata: ActiveMatchMetadata,
@@ -282,6 +320,8 @@ function buildUiSnapshot(
     completedAt: metadata.completedAt,
     initialPlayer2Mode: metadata.initialPlayer2Mode,
     initialDifficulty: metadata.initialDifficulty,
+    localPlayerId: metadata.localPlayerId,
+    playerAppearances: metadata.playerAppearances,
     status: state.status,
     elapsedSeconds: state.elapsedSeconds,
     difficulty: state.difficulty,
@@ -318,10 +358,15 @@ function buildPlayerRenderSnapshot(
   };
 }
 
-function buildRenderSnapshot(state: MatchState): MatchRenderSnapshot {
+function buildRenderSnapshot(
+  state: MatchState,
+  metadata: ActiveMatchMetadata,
+): MatchRenderSnapshot {
   return {
     status: state.status,
     elapsedSeconds: state.elapsedSeconds,
+    localPlayerId: metadata.localPlayerId,
+    playerAppearances: metadata.playerAppearances,
     player2Mode: state.player2Mode,
     winnerId: state.winnerId,
     track: cloneTrackConfig(state.config.track),
@@ -366,6 +411,8 @@ function hasDiscreteUiChange(prev: MatchUiSnapshot, curr: MatchUiSnapshot): bool
   return (
     prev.matchId !== curr.matchId ||
     prev.completedAt !== curr.completedAt ||
+    prev.localPlayerId !== curr.localPlayerId ||
+    prev.playerAppearances !== curr.playerAppearances ||
     prev.status !== curr.status ||
     prev.difficulty !== curr.difficulty ||
     prev.player2Mode !== curr.player2Mode ||
@@ -405,15 +452,19 @@ export interface MatchStore {
   /** Read-only ref exposing sanitized 60 FPS render state for R3F useFrame loops. */
   readonly renderRef: { readonly current: MatchRenderSnapshot };
   /** Initializes a new match with optional configuration overrides. */
-  initialize(options?: CreateMatchOptions): MatchUiSnapshot;
+  initialize(options?: InitializeMatchOptions): MatchUiSnapshot;
   /** Resets the current match while preserving active configuration unless overridden. */
-  reset(overrides?: CreateMatchOptions): MatchUiSnapshot;
+  reset(overrides?: InitializeMatchOptions): MatchUiSnapshot;
   /** Advances the pure simulation by `dt` seconds without triggering unnecessary UI re-renders. */
   step(dt: number, inputOverrides?: Partial<Record<PlayerId, PlayerInput>>): void;
   /** Submits a checkpoint puzzle answer for a player through the engine. */
   submitAnswer(playerId: PlayerId, selectedOptionIndex: number): StoreSubmitAnswerResult;
   /** Switches Player 2 between Auto-Rival and Local 2-Player keyboard control. */
   setPlayer2Mode(mode: Player2Mode): MatchUiSnapshot;
+  /** Updates which player lane the local client represents. */
+  setLocalPlayerId(playerId: PlayerId): MatchUiSnapshot;
+  /** Updates assigned player/opponent appearances without mutating shared default materials. */
+  setPlayerAppearances(appearances: PlayerAppearanceMap): MatchUiSnapshot;
   /** Returns the memoized sanitized UI snapshot (safe for React useSyncExternalStore). */
   getUiSnapshot(): MatchUiSnapshot;
   /** Returns the memoized sanitized 3D render snapshot (zero answer-key exposure). */
@@ -459,6 +510,8 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     uiUpdateIntervalSeconds: rawThrottle,
     createMatchId = createDefaultMatchId,
     getTimestamp = defaultGetTimestamp,
+    localPlayerId: initialLocalPlayerId = 'player1',
+    playerAppearances: initialPlayerAppearances,
     ...matchOptions
   } = initialOptions;
   const uiUpdateIntervalSeconds = Math.max(
@@ -466,24 +519,35 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     Number.isFinite(rawThrottle) ? rawThrottle! : DEFAULT_UI_UPDATE_INTERVAL_SECONDS,
   );
 
-  function createMatchMetadata(nextState: MatchState): ActiveMatchMetadata {
+  function createMatchMetadata(
+    nextState: MatchState,
+    localPlayerId: PlayerId,
+    playerAppearances: PlayerAppearanceMap,
+  ): ActiveMatchMetadata {
     return {
       matchId: createMatchId(),
       startedAt: getTimestamp(),
       completedAt: nextState.status === 'FINISHED' ? getTimestamp() : null,
       initialPlayer2Mode: nextState.player2Mode,
       initialDifficulty: nextState.difficulty,
+      localPlayerId,
+      playerAppearances: clonePlayerAppearances(playerAppearances),
     };
   }
 
   let activePuzzlePool = matchOptions.puzzlePool;
   let state: MatchState = createInitialMatchState(matchOptions);
-  let matchMetadata: ActiveMatchMetadata = createMatchMetadata(state);
+  let matchMetadata: ActiveMatchMetadata = createMatchMetadata(
+    state,
+    initialLocalPlayerId,
+    clonePlayerAppearances(initialPlayerAppearances),
+  );
   let cachedUiState: MatchState = state;
   let cachedUiMetadata: ActiveMatchMetadata = matchMetadata;
   let cachedUiSnapshot: MatchUiSnapshot = buildUiSnapshot(state, matchMetadata);
   let cachedRenderState: MatchState = state;
-  let cachedRenderSnapshot: MatchRenderSnapshot = buildRenderSnapshot(state);
+  let cachedRenderMetadata: ActiveMatchMetadata = matchMetadata;
+  let cachedRenderSnapshot: MatchRenderSnapshot = buildRenderSnapshot(state, matchMetadata);
   let lastNotifiedSnapshot: MatchUiSnapshot = cachedUiSnapshot;
   let uiNotifyAccumulatorSeconds = 0;
 
@@ -520,9 +584,10 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
   }
 
   function getRenderSnapshot(): MatchRenderSnapshot {
-    if (cachedRenderState !== state) {
+    if (cachedRenderState !== state || cachedRenderMetadata !== matchMetadata) {
       cachedRenderState = state;
-      cachedRenderSnapshot = buildRenderSnapshot(state);
+      cachedRenderMetadata = matchMetadata;
+      cachedRenderSnapshot = buildRenderSnapshot(state, matchMetadata);
     }
     return cachedRenderSnapshot;
   }
@@ -563,20 +628,44 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     };
   }
 
+  function resolveTargetPlayerForBinding(binding: KeyBinding): PlayerId | null {
+    if (state.player2Mode === 'LOCAL_HUMAN') {
+      return binding.slot === 'primary' ? 'player1' : 'player2';
+    }
+    if (binding.slot === 'primary') {
+      return matchMetadata.localPlayerId;
+    }
+    // Single-seat modes disallow secondary arrow bindings so local controls never steer opponent
+    return null;
+  }
+
   function setKeyState(keyOrCode: string, pressed: boolean): boolean {
     const binding = resolveKeyBinding(keyOrCode);
     if (!binding) {
       return false;
     }
 
-    const keySet = pressedKeys[binding.playerId][binding.direction];
+    const targetPlayerId = resolveTargetPlayerForBinding(binding);
+    if (!targetPlayerId) {
+      // On keyup ensure no stale secondary key stays pressed if mode/perspective just switched
+      if (!pressed) {
+        for (const playerId of ['player1', 'player2'] as const) {
+          if (pressedKeys[playerId][binding.direction].delete(binding.token)) {
+            syncPlayerInputFromKeys(playerId);
+          }
+        }
+      }
+      return false;
+    }
+
+    const keySet = pressedKeys[targetPlayerId][binding.direction];
     if (pressed) {
       keySet.add(binding.token);
     } else {
       keySet.delete(binding.token);
     }
 
-    syncPlayerInputFromKeys(binding.playerId);
+    syncPlayerInputFromKeys(targetPlayerId);
     return true;
   }
 
@@ -597,25 +686,39 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     };
   }
 
-  function initialize(options: CreateMatchOptions = {}): MatchUiSnapshot {
-    activePuzzlePool = options.puzzlePool;
-    state = createInitialMatchState(options);
-    matchMetadata = createMatchMetadata(state);
+  function initialize(options: InitializeMatchOptions = {}): MatchUiSnapshot {
+    const {
+      localPlayerId = 'player1',
+      playerAppearances,
+      ...matchCreateOptions
+    } = options;
+    activePuzzlePool = matchCreateOptions.puzzlePool;
+    state = createInitialMatchState(matchCreateOptions);
+    matchMetadata = createMatchMetadata(
+      state,
+      localPlayerId,
+      playerAppearances ?? {},
+    );
     clearInputs();
     uiNotifyAccumulatorSeconds = 0;
     notify();
     return getUiSnapshot();
   }
 
-  function reset(overrides: CreateMatchOptions = {}): MatchUiSnapshot {
-    if (overrides.puzzlePool !== undefined) {
-      activePuzzlePool = overrides.puzzlePool;
+  function reset(overrides: InitializeMatchOptions = {}): MatchUiSnapshot {
+    const {
+      localPlayerId = matchMetadata.localPlayerId,
+      playerAppearances = matchMetadata.playerAppearances,
+      ...matchResetOptions
+    } = overrides;
+    if (matchResetOptions.puzzlePool !== undefined) {
+      activePuzzlePool = matchResetOptions.puzzlePool;
     }
     state = resetMatch(state, {
-      ...overrides,
+      ...matchResetOptions,
       puzzlePool: activePuzzlePool,
     });
-    matchMetadata = createMatchMetadata(state);
+    matchMetadata = createMatchMetadata(state, localPlayerId, playerAppearances);
     clearInputs();
     uiNotifyAccumulatorSeconds = 0;
     notify();
@@ -693,9 +796,34 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     const nextState = engineSetPlayer2Mode(state, mode);
     if (nextState !== state) {
       state = nextState;
+      clearInputs();
       uiNotifyAccumulatorSeconds = 0;
       notify();
     }
+    return getUiSnapshot();
+  }
+
+  function setLocalPlayerId(playerId: PlayerId): MatchUiSnapshot {
+    if (matchMetadata.localPlayerId === playerId) {
+      return getUiSnapshot();
+    }
+    matchMetadata = {
+      ...matchMetadata,
+      localPlayerId: playerId,
+    };
+    clearInputs();
+    uiNotifyAccumulatorSeconds = 0;
+    notify();
+    return getUiSnapshot();
+  }
+
+  function setPlayerAppearances(appearances: PlayerAppearanceMap): MatchUiSnapshot {
+    matchMetadata = {
+      ...matchMetadata,
+      playerAppearances: clonePlayerAppearances(appearances),
+    };
+    uiNotifyAccumulatorSeconds = 0;
+    notify();
     return getUiSnapshot();
   }
 
@@ -759,6 +887,8 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     step,
     submitAnswer,
     setPlayer2Mode,
+    setLocalPlayerId,
+    setPlayerAppearances,
     getUiSnapshot,
     getRenderSnapshot,
     subscribe,

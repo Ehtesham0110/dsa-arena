@@ -1,4 +1,4 @@
-import { matchStore } from '../bridge/matchStore';
+import { getOpponentPlayerId, matchStore } from '../bridge/matchStore';
 import type { PlayerUiSnapshot } from '../bridge/matchStore';
 import type { Player2Mode } from '@dsa-arena/shared';
 import { useMatchSnapshot } from './useMatchSnapshot';
@@ -19,10 +19,14 @@ function formatStatusLabel(player: PlayerUiSnapshot): string {
 function PlayerProgressCard({
   player,
   variant,
+  isLocal,
+  showRoleTag,
   alignRight = false,
 }: {
   readonly player: PlayerUiSnapshot;
   readonly variant: 'p1' | 'p2';
+  readonly isLocal: boolean;
+  readonly showRoleTag: boolean;
   readonly alignRight?: boolean;
 }) {
   const percent = Math.round(player.progress * 100);
@@ -32,12 +36,15 @@ function PlayerProgressCard({
     completedCount >= totalCount
       ? 'Finish Sprint'
       : `Gate ${player.currentCheckpointIndex + 1}/${totalCount}`;
+  const laneHint = player.id === 'player1' ? 'Left' : 'Right';
+  const roleLabel = showRoleTag ? (isLocal ? 'YOU' : 'RIVAL') : null;
 
   return (
     <div
       className={`hud-player-card hud-player-card--${variant} ${
         alignRight ? 'hud-player-card--right' : ''
       }`}
+      data-perspective-role={isLocal ? 'local' : 'opponent'}
       data-testid={`hud-${player.id}`}
     >
       <div className="hud-player-top">
@@ -45,6 +52,14 @@ function PlayerProgressCard({
           {player.id === 'player1' ? 'P1' : 'P2'}
         </span>
         <span className="hud-player-name">{player.label}</span>
+        {roleLabel ? (
+          <span
+            className="hud-player-role"
+            data-testid={`hud-role-${player.id}`}
+          >
+            {roleLabel} · {laneHint}
+          </span>
+        ) : null}
         <span
           className={`hud-status-pill hud-status-pill--${player.status.toLowerCase()}`}
         >
@@ -87,9 +102,14 @@ export interface RaceHUDProps {
 
 export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
   const snapshot = useMatchSnapshot();
-  const p1 = snapshot.players.player1;
-  const p2 = snapshot.players.player2;
-  const leadGapPercent = Math.round((p1.progress - p2.progress) * 100);
+  const isLocalTwoPlayer = snapshot.player2Mode === 'LOCAL_HUMAN';
+  const leftId = isLocalTwoPlayer ? 'player1' : snapshot.localPlayerId;
+  const rightId = getOpponentPlayerId(leftId);
+  const leftPlayer = snapshot.players[leftId];
+  const rightPlayer = snapshot.players[rightId];
+  const leadGapPercent = Math.round((leftPlayer.progress - rightPlayer.progress) * 100);
+  const leftBadge = leftPlayer.id === 'player1' ? 'P1' : 'P2';
+  const rightBadge = rightPlayer.id === 'player1' ? 'P1' : 'P2';
 
   const handleModeChange = (
     e: React.MouseEvent<HTMLButtonElement>,
@@ -106,7 +126,12 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
 
   return (
     <header className="race-hud" aria-label="Race HUD">
-      <PlayerProgressCard player={p1} variant="p1" />
+      <PlayerProgressCard
+        player={leftPlayer}
+        variant={leftPlayer.id === 'player1' ? 'p1' : 'p2'}
+        isLocal={leftPlayer.id === snapshot.localPlayerId}
+        showRoleTag={!isLocalTwoPlayer}
+      />
 
       <div className="hud-center-panel">
         <div className="hud-center-top">
@@ -166,27 +191,34 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
         </div>
 
         <div className="hud-center-sub">
-          <span className="hud-controls-hint">
-            P1: <kbd>WASD</kbd>+<kbd>Space</kbd>
-            {snapshot.player2Mode === 'LOCAL_HUMAN' ? (
+          <span className="hud-controls-hint" data-testid="hud-controls-hint">
+            {isLocalTwoPlayer ? (
               <>
-                {' '}· P2: <kbd>Arrows</kbd>+<kbd>R-Shift</kbd>
+                P1: <kbd>WASD</kbd>+<kbd>Space</kbd> · P2: <kbd>Arrows</kbd>+<kbd>R-Shift</kbd>
               </>
             ) : (
-              ' · Rival: Auto'
+              <>
+                {leftBadge}: <kbd>WASD</kbd>+<kbd>Space</kbd> · Rival: Auto
+              </>
             )}
           </span>
           <span className="hud-gap-indicator" data-testid="opponent-gap">
             {leadGapPercent === 0
               ? 'Neck & Neck'
               : leadGapPercent > 0
-                ? `P1 +${leadGapPercent}%`
-                : `P2 +${Math.abs(leadGapPercent)}%`}
+                ? `${leftBadge} +${leadGapPercent}%`
+                : `${rightBadge} +${Math.abs(leadGapPercent)}%`}
           </span>
         </div>
       </div>
 
-      <PlayerProgressCard player={p2} variant="p2" alignRight />
+      <PlayerProgressCard
+        player={rightPlayer}
+        variant={rightPlayer.id === 'player1' ? 'p1' : 'p2'}
+        isLocal={false}
+        showRoleTag={!isLocalTwoPlayer}
+        alignRight
+      />
     </header>
   );
 }

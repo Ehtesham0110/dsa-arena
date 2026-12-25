@@ -94,6 +94,18 @@ body,
   color: #f8fafc;
 }
 
+.hud-player-role {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #e2e8f0;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 5px;
+  padding: 2px 6px;
+  text-transform: uppercase;
+}
+
 .hud-status-pill {
   margin-left: auto;
   font-size: 10px;
@@ -325,7 +337,7 @@ body,
   gap: 16px;
 }
 
-.puzzle-overlay--single .puzzle-slot--p1 {
+.puzzle-overlay--single .puzzle-slot {
   width: min(560px, 100%);
 }
 

@@ -1,4 +1,4 @@
-import { matchStore } from '../bridge/matchStore';
+import { getOpponentPlayerId, matchStore } from '../bridge/matchStore';
 import {
   buildCompletedMatchInput,
   getLevelProgress,
@@ -25,10 +25,10 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
     return null;
   }
 
+  const localPlayerId = snapshot.localPlayerId;
   const winner = snapshot.players[snapshot.winnerId];
-  const p1 = snapshot.players.player1;
-  const p2 = snapshot.players.player2;
   const isP1Winner = snapshot.winnerId === 'player1';
+  const isLocalWinner = snapshot.winnerId === localPlayerId;
 
   // Use the persisted record when App has already recorded this match, or derive
   // deterministically via the pure progression processor if rendered standalone.
@@ -39,13 +39,13 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
     ? null
     : processCompletedMatch(
         progression.state,
-        buildCompletedMatchInput(snapshot, 'player1'),
+        buildCompletedMatchInput(snapshot, localPlayerId),
       );
 
   const outcome =
     recordedMatch?.result ??
     derivedPreview?.record?.result ??
-    (isP1Winner ? 'WIN' : 'LOSS');
+    (isLocalWinner ? 'WIN' : 'LOSS');
   const xpBreakdown = recordedMatch?.xpBreakdown ?? derivedPreview?.xpBreakdown ?? null;
   const levelProgress = recordedMatch
     ? progression.levelProgress
@@ -60,22 +60,27 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
     : (derivedPreview?.previousLevel ?? progression.levelProgress.level);
   const leveledUp = levelProgress.level > previousLevel;
 
-  const p1GatesCleared =
+  const localPlayer = snapshot.players[localPlayerId];
+  const opponentPlayerId = getOpponentPlayerId(localPlayerId);
+  const opponentPlayer = snapshot.players[opponentPlayerId];
+  const localCardVariant = localPlayerId === 'player1' ? 'p1' : 'p2';
+  const opponentCardVariant = opponentPlayerId === 'player1' ? 'p1' : 'p2';
+  const localGatesCleared =
     recordedMatch?.gatesCleared ??
-    p1.checkpoints.filter((c) => c.status === 'UNLOCKED').length;
-  const p1QuestionsAttempted =
+    localPlayer.checkpoints.filter((c) => c.status === 'UNLOCKED').length;
+  const localQuestionsAttempted =
     recordedMatch?.questionsAttempted ??
-    p1.checkpoints.reduce((sum, c) => sum + c.attempts, 0);
-  const p1CorrectAnswers = recordedMatch?.correctAnswers ?? p1GatesCleared;
+    localPlayer.checkpoints.reduce((sum, c) => sum + c.attempts, 0);
+  const localCorrectAnswers = recordedMatch?.correctAnswers ?? localGatesCleared;
   const completedInput = recordedMatch
     ? null
-    : buildCompletedMatchInput(snapshot, 'player1');
+    : buildCompletedMatchInput(snapshot, localPlayerId);
   const learningSummary = summarizeMatchLearning(
     recordedMatch?.questionOutcomes ??
       derivedPreview?.record?.questionOutcomes ??
       completedInput?.questionOutcomes,
-    p1QuestionsAttempted,
-    p1CorrectAnswers,
+    localQuestionsAttempted,
+    localCorrectAnswers,
   );
   const revisionNotes = learningSummary.struggledTopics.slice(0, 2);
   const isSessionOnly =
@@ -158,7 +163,7 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
 
             <div className="victory-xp-breakdown" data-testid="victory-xp-breakdown">
               <div className="victory-breakdown-item">
-                <span>Correct Answers ({p1CorrectAnswers})</span>
+                <span>Correct Answers ({localCorrectAnswers})</span>
                 <strong>+{xpBreakdown.correctAnswerXp} XP</strong>
               </div>
               <div className="victory-breakdown-item">
@@ -256,51 +261,51 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
         </section>
 
         <div className="victory-stats-grid">
-          <div className="victory-stat-box victory-stat-box--p1">
-            <div className="victory-stat-name">{p1.label}</div>
+          <div className={`victory-stat-box victory-stat-box--${localCardVariant}`}>
+            <div className="victory-stat-name">{localPlayer.label}</div>
             <div className="victory-stat-row">
               <span>Progress</span>
-              <strong>{Math.round(p1.progress * 100)}%</strong>
+              <strong>{Math.round(localPlayer.progress * 100)}%</strong>
             </div>
             <div className="victory-stat-row">
               <span>Finish Time</span>
-              <strong>{formatFinishTime(p1.finishTimeSeconds)}</strong>
+              <strong>{formatFinishTime(localPlayer.finishTimeSeconds)}</strong>
             </div>
             <div className="victory-stat-row">
               <span>Gates Cleared</span>
               <strong>
-                {p1GatesCleared}/{snapshot.checkpointCount}
+                {localGatesCleared}/{snapshot.checkpointCount}
               </strong>
             </div>
             <div className="victory-stat-row">
               <span>Questions</span>
               <strong>
-                {p1CorrectAnswers}/{p1QuestionsAttempted} correct
+                {localCorrectAnswers}/{localQuestionsAttempted} correct
               </strong>
             </div>
           </div>
 
-          <div className="victory-stat-box victory-stat-box--p2">
-            <div className="victory-stat-name">{p2.label}</div>
+          <div className={`victory-stat-box victory-stat-box--${opponentCardVariant}`}>
+            <div className="victory-stat-name">{opponentPlayer.label}</div>
             <div className="victory-stat-row">
               <span>Progress</span>
-              <strong>{Math.round(p2.progress * 100)}%</strong>
+              <strong>{Math.round(opponentPlayer.progress * 100)}%</strong>
             </div>
             <div className="victory-stat-row">
               <span>Finish Time</span>
-              <strong>{formatFinishTime(p2.finishTimeSeconds)}</strong>
+              <strong>{formatFinishTime(opponentPlayer.finishTimeSeconds)}</strong>
             </div>
             <div className="victory-stat-row">
               <span>Gates Cleared</span>
               <strong>
-                {p2.checkpoints.filter((c) => c.status === 'UNLOCKED').length}/
+                {opponentPlayer.checkpoints.filter((c) => c.status === 'UNLOCKED').length}/
                 {snapshot.checkpointCount}
               </strong>
             </div>
             <div className="victory-stat-row">
               <span>Total Attempts</span>
               <strong>
-                {p2.checkpoints.reduce((sum, c) => sum + c.attempts, 0)}
+                {opponentPlayer.checkpoints.reduce((sum, c) => sum + c.attempts, 0)}
               </strong>
             </div>
           </div>

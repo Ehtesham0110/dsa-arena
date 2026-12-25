@@ -2,13 +2,35 @@ import { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { matchStore } from '../bridge/matchStore';
+import type { PlayerAppearanceMap } from '../bridge/matchStore';
 import type { PlayerId } from '@dsa-arena/shared';
 import { usePlayerProfile } from '../profile';
+import type { CharacterAppearance } from '../profile';
+import { useMatchSnapshot } from '../ui/useMatchSnapshot';
 import { CharacterModel } from './CharacterModel';
 import { SHARED_MATERIALS } from './materials';
 
 export interface PlayerAvatarProps {
   readonly playerId: PlayerId;
+}
+
+/**
+ * Resolves the character appearance for an avatar slot:
+ * - The local human player always receives their assigned override or saved profile appearance.
+ * - The opponent receives their assigned remote appearance (if provided), otherwise `undefined`
+ *   so `CharacterModel` uses slot-distinct shared lane defaults without color leakage.
+ */
+export function resolvePlayerAvatarAppearance(
+  playerId: PlayerId,
+  localPlayerId: PlayerId,
+  localSavedAppearance: CharacterAppearance,
+  playerAppearances?: PlayerAppearanceMap,
+): CharacterAppearance | undefined {
+  const assigned = playerAppearances?.[playerId];
+  if (assigned) {
+    return assigned;
+  }
+  return playerId === localPlayerId ? localSavedAppearance : undefined;
 }
 
 export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
@@ -26,8 +48,13 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
 
   const isPlayer1 = playerId === 'player1';
   const profile = usePlayerProfile();
-  // Only Player 1 uses the local customized appearance; Player 2 stays on shared coral materials
-  const appearance = isPlayer1 ? profile.appearance : undefined;
+  const snapshot = useMatchSnapshot();
+  const appearance = resolvePlayerAvatarAppearance(
+    playerId,
+    snapshot.localPlayerId,
+    profile.appearance,
+    snapshot.playerAppearances,
+  );
 
   useFrame((state, delta) => {
     const render = matchStore.renderRef.current;
