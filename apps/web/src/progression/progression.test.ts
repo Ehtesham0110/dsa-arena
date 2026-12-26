@@ -53,17 +53,25 @@ describe('Milestone 3.5.1: XP Rules & Level Curve', () => {
     const loss = calculateMatchXp(3, 'LOSS');
     expect(loss).toEqual({
       correctAnswerXp: 30,
-      completionXp: 30,
+      completionXp: 0,
       victoryBonusXp: 0,
-      totalXp: 60,
+      totalXp: 30,
     });
 
     const zeroAnswerLoss = calculateMatchXp(0, 'LOSS');
     expect(zeroAnswerLoss).toEqual({
       correctAnswerXp: 0,
+      completionXp: 0,
+      victoryBonusXp: 0,
+      totalXp: 0,
+    });
+
+    const draw = calculateMatchXp(2, 'DRAW');
+    expect(draw).toEqual({
+      correctAnswerXp: 20,
       completionXp: 30,
       victoryBonusXp: 0,
-      totalXp: 30,
+      totalXp: 50,
     });
   });
 
@@ -158,6 +166,7 @@ describe('Milestone 3.5.1: Pure Progression Processor & History', () => {
       totalMatches: 1,
       wins: 1,
       losses: 0,
+      draws: 0,
       totalGatesCleared: 5,
       totalQuestionsAttempted: 6,
       totalCorrectAnswers: 5,
@@ -199,12 +208,13 @@ describe('Milestone 3.5.1: Pure Progression Processor & History', () => {
     expect(localLoss.rewarded).toBe(true);
     expect(localLoss.record?.result).toBe('LOSS');
     expect(localLoss.record?.completionTimeSeconds).toBeNull();
-    expect(localLoss.record?.xpAwarded).toBe(50); // 20 + 30 + 0
-    expect(localLoss.state.totalXp).toBe(180);
+    expect(localLoss.record?.xpAwarded).toBe(20); // 20 + 0 + 0 (LOSS awards correct-answer XP only)
+    expect(localLoss.state.totalXp).toBe(150);
     expect(localLoss.state.stats).toEqual({
       totalMatches: 2,
       wins: 1,
       losses: 1,
+      draws: 0,
       totalGatesCleared: 7,
       totalQuestionsAttempted: 9,
       totalCorrectAnswers: 7,
@@ -212,7 +222,7 @@ describe('Milestone 3.5.1: Pure Progression Processor & History', () => {
     });
   });
 
-  it('rewards a zero-answer completed loss with completion XP only and keeps accuracy null if 0 attempts', () => {
+  it('rewards a zero-answer completed loss with 0 XP and keeps accuracy null if 0 attempts', () => {
     const res = processCompletedMatch(
       createInitialProgressionState(),
       makeCompletedMatch({
@@ -228,11 +238,45 @@ describe('Milestone 3.5.1: Pure Progression Processor & History', () => {
     expect(res.rewarded).toBe(true);
     expect(res.xpBreakdown).toEqual({
       correctAnswerXp: 0,
-      completionXp: 30,
+      completionXp: 0,
       victoryBonusXp: 0,
-      totalXp: 30,
+      totalXp: 0,
     });
     expect(res.state.stats.accuracyPercent).toBeNull();
+  });
+
+  it('rewards a simultaneous-elimination DRAW with correct-answer XP plus completion bonus and updates draws count', () => {
+    const res = processCompletedMatch(
+      createInitialProgressionState(),
+      makeCompletedMatch({
+        matchId: 'draw-match-1',
+        finishReason: 'DRAW',
+        winnerId: null,
+        completionTimeSeconds: null,
+        gatesCleared: 2,
+        questionsAttempted: 8,
+        correctAnswers: 2,
+      }),
+    );
+
+    expect(res.rewarded).toBe(true);
+    expect(res.record?.result).toBe('DRAW');
+    expect(res.xpBreakdown).toEqual({
+      correctAnswerXp: 20,
+      completionXp: 30,
+      victoryBonusXp: 0,
+      totalXp: 50,
+    });
+    expect(res.state.stats).toEqual({
+      totalMatches: 1,
+      wins: 0,
+      losses: 0,
+      draws: 1,
+      totalGatesCleared: 2,
+      totalQuestionsAttempted: 8,
+      totalCorrectAnswers: 2,
+      accuracyPercent: 25,
+    });
   });
 
   it('rejects incomplete, winnerless, ineligible, malformed timestamp, and invalid-count matches', () => {

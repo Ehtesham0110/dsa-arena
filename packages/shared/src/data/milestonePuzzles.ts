@@ -95,6 +95,24 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
       'Bit 1 toggles twice (cancels out), leaving bits 3 (8) and 2 (4) set: 8 + 4 = 12.',
     timeLimitSeconds: 30,
   },
+  {
+    id: 'trace-hard-subset-dp',
+    category: 'CODE_TRACING',
+    topic: 'Dynamic Programming',
+    difficulty: 'hard',
+    question: 'What value does `dp[4]` hold after all outer iterations finish?',
+    codeSnippet: [
+      'const dp = [1, 0, 0, 0, 0];',
+      'for (const w of [1, 2, 2, 3]) {',
+      '  for (let s = 4; s >= w; s--) dp[s] += dp[s - w];',
+      '}',
+    ].join('\n'),
+    options: ['1', '2', '3', '4'],
+    correctOptionIndex: 1,
+    explanation:
+      'Each element is used at most once because s counts down; subsets {1, 3} and {2, 2} sum to 4, so dp[4] = 2.',
+    timeLimitSeconds: 30,
+  },
 
   // =========================================================================
   // 2. DATA STRUCTURES (Easy / Medium / Hard)
@@ -177,6 +195,19 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
       'Combining path compression and union by rank yields O(alpha(n)) amortized time, where alpha is the inverse Ackermann function.',
     timeLimitSeconds: 30,
   },
+  {
+    id: 'ds-hard-heap-build',
+    category: 'DATA_STRUCTURES',
+    topic: 'Heaps',
+    difficulty: 'hard',
+    question:
+      "Using bottom-up heapify (Floyd's algorithm) on an array of n elements, what is the tight worst-case time complexity to build a binary heap?",
+    options: ['O(n)', 'O(n log n)', 'O(log n)', 'O(n^2)'],
+    correctOptionIndex: 0,
+    explanation:
+      'Bottom-up heapify sifts down from index floor(n/2) - 1 upward; most subtrees have constant height, summing tightly to O(n).',
+    timeLimitSeconds: 30,
+  },
 
   // =========================================================================
   // 3. DEBUGGING (Easy / Medium / Hard)
@@ -206,6 +237,31 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
     timeLimitSeconds: 20,
   },
   {
+    id: 'debug-easy-reverse-twice',
+    category: 'DEBUGGING',
+    topic: 'Arrays',
+    difficulty: 'easy',
+    question: 'Why does `reverseInPlace` leave `arr` unchanged?',
+    codeSnippet: [
+      'function reverseInPlace(arr) {',
+      '  for (let i = 0; i < arr.length; i++) {',
+      '    const j = arr.length - 1 - i;',
+      '    [arr[i], arr[j]] = [arr[j], arr[i]];',
+      '  }',
+      '}',
+    ].join('\n'),
+    options: [
+      'Iterating to `arr.length` swaps every mirror pair twice',
+      '`j` misses index 0 on even lengths',
+      'Destructuring reverses only the middle element',
+      'Loop must increment `i` by 2 each step',
+    ],
+    correctOptionIndex: 0,
+    explanation:
+      'Continuing past arr.length / 2 swaps each mirrored pair a second time, restoring the original order.',
+    timeLimitSeconds: 20,
+  },
+  {
     id: 'debug-med-bsearch-infinite',
     category: 'DEBUGGING',
     topic: 'Searching',
@@ -227,6 +283,30 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
     correctOptionIndex: 0,
     explanation:
       'When arr[mid] < target and mid === lo, setting lo = mid leaves the interval unchanged forever; it must be lo = mid + 1.',
+    timeLimitSeconds: 25,
+  },
+  {
+    id: 'debug-med-cycle-init',
+    category: 'DEBUGGING',
+    topic: 'Linked Lists',
+    difficulty: 'medium',
+    question: 'Why does this cycle check immediately return `true` on any list of 2+ nodes?',
+    codeSnippet: [
+      'let slow = head, fast = head;',
+      'while (fast && fast.next) {',
+      '  if (slow === fast) return true;',
+      '  slow = slow.next; fast = fast.next.next;',
+      '}',
+    ].join('\n'),
+    options: [
+      '`fast` moves one step too few per iteration',
+      '`slow === fast` runs before advancing, while both point to `head`',
+      '`while (fast && fast.next)` stops early on acyclic lists',
+      '`head` cannot contain cycles of even length',
+    ],
+    correctOptionIndex: 1,
+    explanation:
+      'Both pointers start at head, so checking slow === fast before moving them triggers a false positive on iteration 1.',
     timeLimitSeconds: 25,
   },
   {
@@ -252,6 +332,30 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
       'Marking a node visited only after popping allows multiple parents to enqueue the same neighbor before it is popped.',
     timeLimitSeconds: 30,
   },
+  {
+    id: 'debug-hard-knapsack-order',
+    category: 'DEBUGGING',
+    topic: 'Dynamic Programming',
+    difficulty: 'hard',
+    question: 'What bug breaks this 0/1 Knapsack solver using a 1D `dp` array?',
+    codeSnippet: [
+      'for (let i = 0; i < w.length; i++) {',
+      '  for (let c = w[i]; c <= cap; c++) {',
+      '    dp[c] = Math.max(dp[c], dp[c - w[i]] + v[i]);',
+      '  }',
+      '}',
+    ].join('\n'),
+    options: [
+      '`dp` must start filled with Infinity',
+      'Looping `c` upward lets item `i` be chosen multiple times',
+      '`c <= cap` reads past the end of `dp`',
+      'Weights `w` must be processed in descending order',
+    ],
+    correctOptionIndex: 1,
+    explanation:
+      'In 0/1 Knapsack with 1D dp, capacity c must iterate downward from cap to w[i] so dp[c - w[i]] reflects previous items only.',
+    timeLimitSeconds: 30,
+  },
 
   // =========================================================================
   // 4. ALGORITHM TRACING (Easy / Medium / Hard)
@@ -272,6 +376,19 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
     correctOptionIndex: 0,
     explanation:
       'mid=3 checks 16 (<20 -> lo=4), mid=5 checks 24 (>20 -> hi=4), mid=4 finds 20.',
+    timeLimitSeconds: 20,
+  },
+  {
+    id: 'algo-easy-insertion-pass',
+    category: 'ALGORITHM_TRACING',
+    topic: 'Sorting',
+    difficulty: 'easy',
+    question:
+      'During ascending Insertion Sort on `[5, 2, 4, 1]`, what is the array immediately after inserting `4`?',
+    options: ['[2, 4, 5, 1]', '[2, 5, 4, 1]', '[1, 2, 4, 5]', '[4, 5, 2, 1]'],
+    correctOptionIndex: 0,
+    explanation:
+      'After sorting index 1 ([2, 5, 4, 1]), inserting 4 into the sorted prefix yields [2, 4, 5, 1].',
     timeLimitSeconds: 20,
   },
   {
@@ -323,6 +440,24 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
       'Greedy picks 4+1+1 (3 coins), whereas DP evaluates dp[6] = min(dp[5]+1, dp[3]+1, dp[2]+1) = 2 (using 3 + 3).',
     timeLimitSeconds: 30,
   },
+  {
+    id: 'algo-hard-dijkstra-order',
+    category: 'ALGORITHM_TRACING',
+    topic: 'Graphs',
+    difficulty: 'hard',
+    question:
+      "Starting Dijkstra's algorithm at `S` with edges `S->A(4), S->B(1), B->A(2), A->T(1), B->T(5)`, in what order are vertices settled?",
+    options: [
+      'S -> B -> A -> T',
+      'S -> A -> B -> T',
+      'S -> B -> T -> A',
+      'S -> A -> T -> B',
+    ],
+    correctOptionIndex: 0,
+    explanation:
+      'S settles at distance 0, B at 1 (relaxing A to 3 and T to 6), A at 3 (relaxing T to 4), and T at 4.',
+    timeLimitSeconds: 30,
+  },
 
   // =========================================================================
   // 5. TIME & SPACE COMPLEXITY (Easy / Medium / Hard)
@@ -369,6 +504,19 @@ export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
     correctOptionIndex: 1,
     explanation:
       'Merge Sort takes O(n log n) time across log n merge levels and allocates O(n) auxiliary space for merging.',
+    timeLimitSeconds: 25,
+  },
+  {
+    id: 'comp-med-quicksort-worst',
+    category: 'COMPLEXITY',
+    topic: 'Sorting',
+    difficulty: 'medium',
+    question:
+      'With a naive last-element pivot on an already sorted array of n elements, what is Quicksort worst-case time complexity?',
+    options: ['O(n log n)', 'O(n^2)', 'O(n)', 'O(log n)'],
+    correctOptionIndex: 1,
+    explanation:
+      'Choosing the largest element repeatedly creates partitions of size n - 1 and 0, resulting in O(n^2) comparisons.',
     timeLimitSeconds: 25,
   },
   {

@@ -79,9 +79,9 @@ export function MatchHistoryDrawer({ isOpen, onClose }: MatchHistoryDrawerProps)
           <strong>{stats.totalMatches}</strong>
         </div>
         <div className="history-summary-cell">
-          <span>W / L</span>
+          <span>W / L / D</span>
           <strong>
-            {stats.wins} / {stats.losses}
+            {stats.wins} / {stats.losses} / {stats.draws}
           </strong>
         </div>
         <div className="history-summary-cell">
@@ -146,17 +146,22 @@ export function MatchHistoryDrawer({ isOpen, onClose }: MatchHistoryDrawerProps)
         ) : (
           <div className="history-list" data-testid="history-list">
             {visibleHistory.map((record) => {
-              const isWin = record.result === 'WIN';
+              const outcomeClass =
+                record.result === 'WIN'
+                  ? 'is-win'
+                  : record.result === 'DRAW'
+                    ? 'is-draw'
+                    : 'is-loss';
               return (
                 <article
                   key={record.matchId}
-                  className={`history-item ${isWin ? 'is-win' : 'is-loss'}`}
+                  className={`history-item ${outcomeClass}`}
                   data-testid={`history-record-${record.matchId}`}
                 >
                   <div className="history-item-top">
                     <div className="history-item-badges">
                       <span
-                        className={`history-result-badge ${isWin ? 'is-win' : 'is-loss'}`}
+                        className={`history-result-badge ${outcomeClass}`}
                       >
                         {record.result}
                       </span>

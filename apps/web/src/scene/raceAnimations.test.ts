@@ -12,10 +12,12 @@ import {
   createGateAnimationState,
   createLanePathwayState,
   evaluatePathwayGlowAtZ,
+  getTrackRenderKey,
   stepFinishCelebrationState,
   stepGateAnimationState,
   stepLanePathwayState,
 } from './raceAnimations';
+import { syncTrackConfigIfChanged } from './ArenaCanvas';
 
 const SOLVABLE_POOL = MILESTONE_PUZZLES.slice(0, 5);
 
@@ -116,10 +118,18 @@ describe('Milestone 4.4B: Interactive World & Dynamic Race Animations', () => {
     let p1Path = createLanePathwayState('player1', track);
     let p2Path = createLanePathwayState('player2', track);
 
-    // Drive Player 1 only to Gate 1 (Gate index 0 at z = -30)
-    store.setPlayerInput('player1', { forward: true });
+    // Drive Player 1 only to Gate 1 (jumping solid Hurdle 1 at z = -15)
     for (let i = 0; i < 200; i++) {
-      store.step(0.05);
+      const p1 = store.getRenderSnapshot().players.player1;
+      store.step(0.05, {
+        player1: {
+          forward: true,
+          slide: false,
+          left: false,
+          right: false,
+          jump: p1.isGrounded && p1.position.z <= -13 && p1.position.z >= -16,
+        },
+      });
       if (store.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT') {
         break;
       }
@@ -296,5 +306,39 @@ describe('Milestone 4.4B: Interactive World & Dynamic Race Animations', () => {
     );
     expect(finish.celebrationActive).toBe(false);
     expect(finish.winnerId).toBeNull();
+  });
+
+  it('updates rendered obstacle layout key when rematch seed changes while staying referentially stable during match frames', () => {
+    const trackSeedA = createTrackConfig(5, 101);
+    const clonedSeedA = createTrackConfig(5, 101);
+    const trackSeedB = createTrackConfig(5, 202);
+
+    // Identical track startZ, finishZ, and checkpoints across seeds,
+    // yet obstacle configuration differs deterministically by seed
+    expect(trackSeedA.startZ).toBe(trackSeedB.startZ);
+    expect(trackSeedA.finishZ).toBe(trackSeedB.finishZ);
+    expect(trackSeedA.checkpoints).toEqual(trackSeedB.checkpoints);
+    expect(trackSeedA.obstacles).not.toEqual(trackSeedB.obstacles);
+
+    // Cloned snapshot during normal racing frames preserves exact prev reference (no spurious remounts)
+    expect(getTrackRenderKey(trackSeedA)).toBe(getTrackRenderKey(clonedSeedA));
+    expect(syncTrackConfigIfChanged(trackSeedA, clonedSeedA)).toBe(trackSeedA);
+
+    // Different seeded obstacle layouts produce distinct keys and return the updated TrackConfig
+    expect(getTrackRenderKey(trackSeedA)).not.toBe(getTrackRenderKey(trackSeedB));
+    expect(syncTrackConfigIfChanged(trackSeedA, trackSeedB)).toBe(trackSeedB);
+
+    // End-to-end via matchStore: step keeps track referentially stable; seeded rematch updates it
+    const store = createMatchStore({ seed: 101, player2Mode: 'LOCAL_HUMAN' });
+    const initialTrack = store.getUiSnapshot().track;
+    store.step(0.05, {
+      player1: { forward: true, slide: false, left: false, right: false, jump: false },
+    });
+    const steppedTrack = store.getUiSnapshot().track;
+    expect(syncTrackConfigIfChanged(initialTrack, steppedTrack)).toBe(initialTrack);
+
+    const rematchTrack = store.reset({ seed: 202 }).track;
+    expect(rematchTrack.obstacles).not.toEqual(initialTrack.obstacles);
+    expect(syncTrackConfigIfChanged(initialTrack, rematchTrack)).toBe(rematchTrack);
   });
 });

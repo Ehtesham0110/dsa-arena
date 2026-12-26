@@ -117,23 +117,49 @@ describe('Milestone 3.5.3: Progression UI Integration', () => {
     playerId: 'player1' | 'player2',
     wrongFirst = false,
   ) {
-    matchStore.setPlayerInput(playerId, { forward: true });
-    for (let i = 0; i < 120; i += 1) {
+    const cleanInput = () => {
+      const r = matchStore.getRenderSnapshot();
+      const p = r.players[playerId];
+      const staticObs = r.track.obstacles.find(
+        (o) =>
+          o.kind !== 'MOVING_BARRIER' &&
+          o.z < p.position.z &&
+          p.position.z - o.z < 3.6,
+      );
+      const movingObs = r.track.obstacles.find(
+        (o) =>
+          o.kind === 'MOVING_BARRIER' &&
+          o.z < p.position.z &&
+          p.position.z - o.z < 3.6,
+      );
+      return {
+        forward: true,
+        slide: staticObs?.kind === 'OVERHEAD_BARRIER',
+        left: movingObs !== undefined,
+        right: false,
+        jump: p.isGrounded && staticObs?.kind === 'STATIC_HURDLE',
+      };
+    };
+
+    for (let i = 0; i < 140; i += 1) {
       const snap = matchStore.getUiSnapshot();
       if (snap.status === 'FINISHED' || snap.players[playerId].status === 'AT_CHECKPOINT') {
         break;
       }
-      matchStore.step(0.05);
+      matchStore.step(0.05, { [playerId]: cleanInput() });
     }
     if (wrongFirst) {
       matchStore.submitAnswer(playerId, 2);
+      for (let i = 0; i < 16; i += 1) {
+        matchStore.step(0.05);
+      }
     }
     matchStore.submitAnswer(playerId, 0);
-    for (let i = 0; i < 120; i += 1) {
+    for (let i = 0; i < 160; i += 1) {
       if (matchStore.getUiSnapshot().status === 'FINISHED') {
         break;
       }
-      matchStore.step(0.05);
+      matchStore.step(0.05, { [playerId]: cleanInput() });
     }
   }
 
@@ -290,9 +316,9 @@ describe('Milestone 3.5.3: Progression UI Integration', () => {
     const lossVictoryHtml = decodeHtmlEntities(renderToStaticMarkup(<VictoryOverlay />));
     expect(lossVictoryHtml).toContain('Player 2 Wins!');
     expect(lossVictoryHtml).toContain('data-testid="victory-outcome">LOSS<');
-    expect(lossVictoryHtml).toContain('data-testid="victory-xp-earned">+30 XP<');
-    expect(lossVictoryHtml).toContain('+0 XP'); // 0 correct & 0 victory bonus
-    expect(lossVictoryHtml).toContain('30 Total XP');
+    expect(lossVictoryHtml).toContain('data-testid="victory-xp-earned">+0 XP<');
+    expect(lossVictoryHtml).toContain('+0 XP'); // 0 correct, 0 completion, and 0 victory bonus
+    expect(lossVictoryHtml).toContain('0 Total XP');
     expect(lossVictoryHtml).toContain('0/0 correct');
 
     const historyHtml = decodeHtmlEntities(
@@ -302,7 +328,7 @@ describe('Milestone 3.5.3: Progression UI Integration', () => {
     expect(historyHtml).toContain('2P Local');
     expect(historyHtml).toContain('HARD');
     expect(historyHtml).toContain('Duration: DNF');
-    expect(historyHtml).toContain('+30 XP');
+    expect(historyHtml).toContain('+0 XP');
   });
 
   it('shows clear session-only persistence warnings when browser storage is unavailable or fails', async () => {

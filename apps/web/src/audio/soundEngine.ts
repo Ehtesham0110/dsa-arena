@@ -5,12 +5,16 @@ import type { MatchRenderSnapshot, MatchUiSnapshot } from '../bridge/matchStore'
 export type SoundEffectId =
   | 'race_start'
   | 'jump'
+  | 'slide'
   | 'collision'
   | 'correct'
   | 'incorrect'
+  | 'heart_loss'
+  | 'elimination'
   | 'checkpoint_unlock'
   | 'victory'
-  | 'finish_loss';
+  | 'finish_loss'
+  | 'draw';
 
 export interface MinimalAudioNode {
   connect(dest: unknown): void;
@@ -74,6 +78,9 @@ const SFX_RECIPES: Readonly<Record<SoundEffectId, readonly ToneStep[]>> = {
   jump: [
     { freqStart: 240, freqEnd: 520, duration: 0.11, delay: 0, type: 'sine', peakGain: 0.075 },
   ],
+  slide: [
+    { freqStart: 310, freqEnd: 145, duration: 0.12, delay: 0, type: 'triangle', peakGain: 0.065 },
+  ],
   collision: [
     { freqStart: 155, freqEnd: 58, duration: 0.16, delay: 0, type: 'sawtooth', peakGain: 0.09 },
     { freqStart: 110, freqEnd: 45, duration: 0.14, delay: 0.03, type: 'triangle', peakGain: 0.08 },
@@ -85,6 +92,13 @@ const SFX_RECIPES: Readonly<Record<SoundEffectId, readonly ToneStep[]>> = {
   incorrect: [
     { freqStart: 230, freqEnd: 150, duration: 0.15, delay: 0, type: 'sawtooth', peakGain: 0.065 },
     { freqStart: 175, freqEnd: 120, duration: 0.14, delay: 0.09, type: 'triangle', peakGain: 0.06 },
+  ],
+  heart_loss: [
+    { freqStart: 320, freqEnd: 170, duration: 0.12, delay: 0.05, type: 'triangle', peakGain: 0.075 },
+  ],
+  elimination: [
+    { freqStart: 290, freqEnd: 190, duration: 0.16, delay: 0, type: 'sawtooth', peakGain: 0.085 },
+    { freqStart: 185, freqEnd: 95, duration: 0.28, delay: 0.14, type: 'triangle', peakGain: 0.09 },
   ],
   checkpoint_unlock: [
     { freqStart: 783.99, freqEnd: 880, duration: 0.1, delay: 0.13, type: 'sine', peakGain: 0.085 },
@@ -99,6 +113,10 @@ const SFX_RECIPES: Readonly<Record<SoundEffectId, readonly ToneStep[]>> = {
   finish_loss: [
     { freqStart: 440, freqEnd: 392, duration: 0.14, delay: 0, type: 'triangle', peakGain: 0.075 },
     { freqStart: 349.23, freqEnd: 293.66, duration: 0.22, delay: 0.14, type: 'sine', peakGain: 0.07 },
+  ],
+  draw: [
+    { freqStart: 440, freqEnd: 440, duration: 0.12, delay: 0, type: 'triangle', peakGain: 0.075 },
+    { freqStart: 493.88, freqEnd: 440, duration: 0.22, delay: 0.13, type: 'sine', peakGain: 0.075 },
   ],
 };
 
@@ -361,13 +379,26 @@ export function collectUiMatchAudioEvents(
         prevP.feedback.kind !== currP.feedback.kind)
     ) {
       events.push('incorrect');
+      if (currP.hearts < prevP.hearts && currP.hearts > 0) {
+        events.push('heart_loss');
+      }
+    } else if (currP.hearts < prevP.hearts && currP.hearts > 0) {
+      events.push('heart_loss');
     }
   }
 
   if (prev.status !== 'FINISHED' && curr.status === 'FINISHED') {
-    const localWon =
-      curr.player2Mode === 'LOCAL_HUMAN' || curr.winnerId === curr.localPlayerId;
-    events.push(localWon ? 'victory' : 'finish_loss');
+    if (curr.finishReason === 'DRAW') {
+      events.push('draw');
+    } else {
+      const localWon =
+        curr.player2Mode === 'LOCAL_HUMAN' || curr.winnerId === curr.localPlayerId;
+      if (curr.finishReason === 'ELIMINATION' && !localWon) {
+        events.push('elimination');
+      } else {
+        events.push(localWon ? 'victory' : 'finish_loss');
+      }
+    }
   }
 
   return events;
@@ -398,6 +429,10 @@ export function collectFrameAudioEvents(
 
     if (prevP.isGrounded && !currP.isGrounded && currP.velocityY > 0.1) {
       events.push('jump');
+    }
+
+    if (prevP.slideRemainingSeconds <= 0 && currP.slideRemainingSeconds > 0) {
+      events.push('slide');
     }
 
     if (

@@ -9,9 +9,9 @@ import {
 } from './index';
 import type { PuzzleDefinition } from './index';
 
-describe('Milestone 3.6: Question Intelligence & Quality Validation', () => {
-  it('validates all 23 MILESTONE_PUZZLES strictly with unique IDs and canonical DSA topics', () => {
-    expect(MILESTONE_PUZZLES).toHaveLength(23);
+describe('Milestone 3.6 & 4.5: Question Intelligence & Quality Validation', () => {
+  it('validates all 31 MILESTONE_PUZZLES strictly with unique IDs, canonical DSA topics, and multi-question coverage', () => {
+    expect(MILESTONE_PUZZLES).toHaveLength(31);
 
     const result = validatePuzzleBank(MILESTONE_PUZZLES, {
       requireCanonicalTopic: true,
@@ -19,9 +19,16 @@ describe('Milestone 3.6: Question Intelligence & Quality Validation', () => {
     expect(result.valid).toBe(true);
     expect(result.errors).toEqual([]);
 
+    const slotCounts = new Map<string, number>();
     for (const puzzle of MILESTONE_PUZZLES) {
       expect(isCanonicalDsaTopic(puzzle.topic)).toBe(true);
       expect(DSA_TOPICS).toContain(puzzle.topic);
+      const slot = `${puzzle.category}:${puzzle.difficulty}`;
+      slotCounts.set(slot, (slotCounts.get(slot) ?? 0) + 1);
+    }
+    expect(slotCounts.size).toBe(15);
+    for (const [, count] of slotCounts) {
+      expect(count).toBeGreaterThanOrEqual(2);
     }
   });
 

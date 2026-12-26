@@ -36,25 +36,55 @@ function createMemoryStorage(initial: Record<string, string> = {}): StorageLike 
   };
 }
 
+function buildCleanObstacleInput(
+  store: ReturnType<typeof createMatchStore>,
+  playerId: 'player1' | 'player2',
+) {
+  const r = store.getRenderSnapshot();
+  const p = r.players[playerId];
+  const staticObs = r.track.obstacles.find(
+    (o) =>
+      o.kind !== 'MOVING_BARRIER' &&
+      o.z < p.position.z &&
+      p.position.z - o.z < 3.6,
+  );
+  const movingObs = r.track.obstacles.find(
+    (o) =>
+      o.kind === 'MOVING_BARRIER' &&
+      o.z < p.position.z &&
+      p.position.z - o.z < 3.6,
+  );
+  return {
+    forward: true,
+    slide: staticObs?.kind === 'OVERHEAD_BARRIER',
+    left: movingObs !== undefined,
+    right: false,
+    jump: p.isGrounded && staticObs?.kind === 'STATIC_HURDLE',
+  };
+}
+
 function advancePlayerToCheckpoint(
   store: ReturnType<typeof createMatchStore>,
   playerId: 'player1' | 'player2',
 ): void {
-  for (let i = 0; i < 120; i += 1) {
+  for (let i = 0; i < 140; i += 1) {
     const snap = store.getUiSnapshot();
     if (snap.status === 'FINISHED' || snap.players[playerId].status === 'AT_CHECKPOINT') {
       return;
     }
-    store.step(0.05);
+    store.step(0.05, { [playerId]: buildCleanObstacleInput(store, playerId) });
   }
 }
 
-function advanceUntilFinished(store: ReturnType<typeof createMatchStore>): void {
-  for (let i = 0; i < 160; i += 1) {
+function advanceUntilFinished(
+  store: ReturnType<typeof createMatchStore>,
+  driverPlayerId: 'player1' | 'player2' = 'player1',
+): void {
+  for (let i = 0; i < 180; i += 1) {
     if (store.getUiSnapshot().status === 'FINISHED') {
       return;
     }
-    store.step(0.05);
+    store.step(0.05, { [driverPlayerId]: buildCleanObstacleInput(store, driverPlayerId) });
   }
 }
 
@@ -144,6 +174,7 @@ describe('Milestone 3.5.2: Match Identity, Metadata & Persistent Progression Sto
     // Gate 1: 1 wrong + 1 right (2 attempts, 1 correct)
     advancePlayerToCheckpoint(match, 'player1');
     match.submitAnswer('player1', 2); // wrong
+    for (let i = 0; i < 16; i += 1) match.step(0.05);
     match.submitAnswer('player1', 0); // right
 
     // Gate 2: 1 right (1 attempt, 1 correct)
@@ -195,6 +226,7 @@ describe('Milestone 3.5.2: Match Identity, Metadata & Persistent Progression Sto
       totalMatches: 1,
       wins: 1,
       losses: 0,
+      draws: 0,
       totalGatesCleared: 2,
       totalQuestionsAttempted: 3,
       totalCorrectAnswers: 2,
@@ -223,7 +255,7 @@ describe('Milestone 3.5.2: Match Identity, Metadata & Persistent Progression Sto
     match.setKeyState('ArrowUp', true);
     advancePlayerToCheckpoint(match, 'player2');
     match.submitAnswer('player2', 0);
-    advanceUntilFinished(match);
+    advanceUntilFinished(match, 'player2');
 
     const finished = match.getUiSnapshot();
     expect(finished.status).toBe('FINISHED');
@@ -239,12 +271,13 @@ describe('Milestone 3.5.2: Match Identity, Metadata & Persistent Progression Sto
       gatesCleared: 0,
       questionsAttempted: 0,
       correctAnswers: 0,
-      xpAwarded: 30,
+      xpAwarded: 0,
     });
     expect(progStore.getState().stats).toEqual({
       totalMatches: 1,
       wins: 0,
       losses: 1,
+      draws: 0,
       totalGatesCleared: 0,
       totalQuestionsAttempted: 0,
       totalCorrectAnswers: 0,
@@ -490,6 +523,7 @@ describe('Milestone 3.5.2: Match Identity, Metadata & Persistent Progression Sto
         totalMatches: 2,
         wins: 1,
         losses: 1,
+        draws: 0,
         totalGatesCleared: 3,
         totalQuestionsAttempted: 4,
         totalCorrectAnswers: 3,
@@ -546,6 +580,7 @@ describe('Milestone 3.5.2: Match Identity, Metadata & Persistent Progression Sto
       totalMatches: 105,
       wins: 52,
       losses: 53,
+      draws: 0,
       totalGatesCleared: 105,
       totalQuestionsAttempted: 210,
       totalCorrectAnswers: 105,
@@ -588,5 +623,92 @@ describe('Milestone 3.5.2: Match Identity, Metadata & Persistent Progression Sto
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('migrates legacy v1 stats without draws safely and records DRAW matches with completion XP', () => {
+    const legacyV1 = JSON.stringify({
+      version: 1,
+      totalXp: 130,
+      rewardedMatchIds: ['old-win'],
+      history: [
+        {
+          matchId: 'old-win',
+          completedAt: '2026-12-19T10:00:00.000Z',
+          mode: 'AUTO_RIVAL',
+          difficulty: 'easy',
+          result: 'WIN',
+          completionTimeSeconds: 21,
+          gatesCleared: 1,
+          checkpointCount: 1,
+          questionsAttempted: 1,
+          correctAnswers: 1,
+          xpAwarded: 90,
+          xpBreakdown: {
+            correctAnswerXp: 10,
+            completionXp: 30,
+            victoryBonusXp: 50,
+            totalXp: 90,
+          },
+        },
+      ],
+      stats: {
+        totalMatches: 1,
+        wins: 1,
+        losses: 0,
+        totalGatesCleared: 1,
+        totalQuestionsAttempted: 1,
+        totalCorrectAnswers: 1,
+      },
+    });
+
+    const storage = createMemoryStorage({
+      [PROGRESSION_STORAGE_KEY]: legacyV1,
+    });
+    const store = createProgressionStore({ storage });
+    expect(store.getState().stats.draws).toBe(0);
+    expect(store.getState().totalXp).toBe(130);
+
+    const drawMatch = createMatchStore({
+      checkpointCount: 1,
+      player2Mode: 'LOCAL_HUMAN',
+      puzzlePool: [TEST_PUZZLE],
+      createMatchId: () => 'draw-1',
+      getTimestamp: () => '2026-12-26T10:00:00.000Z',
+    });
+
+    for (let i = 0; i < 100; i += 1) {
+      if (
+        drawMatch.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT' &&
+        drawMatch.getUiSnapshot().players.player2.status === 'AT_CHECKPOINT'
+      ) {
+        break;
+      }
+      drawMatch.step(0.05, {
+        player1: buildCleanObstacleInput(drawMatch, 'player1'),
+        player2: buildCleanObstacleInput(drawMatch, 'player2'),
+      });
+    }
+
+    drawMatch.submitTickAnswers({ player1: 1, player2: 1 });
+    for (let i = 0; i < 16; i += 1) drawMatch.step(0.05);
+    drawMatch.submitTickAnswers({ player1: 2, player2: 2 });
+    for (let i = 0; i < 16; i += 1) drawMatch.step(0.05);
+    drawMatch.submitTickAnswers({ player1: 3, player2: 3 });
+
+    const finishedDraw = drawMatch.getUiSnapshot();
+    expect(finishedDraw.finishReason).toBe('DRAW');
+    expect(finishedDraw.winnerId).toBeNull();
+
+    const drawRes = store.recordMatchSnapshot(finishedDraw);
+    expect(drawRes.rewarded).toBe(true);
+    expect(drawRes.record?.result).toBe('DRAW');
+    expect(drawRes.xpBreakdown).toEqual({
+      correctAnswerXp: 0,
+      completionXp: 30,
+      victoryBonusXp: 0,
+      totalXp: 30,
+    });
+    expect(store.getState().stats.draws).toBe(1);
+    expect(store.getState().totalXp).toBe(160);
   });
 });

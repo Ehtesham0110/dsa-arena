@@ -191,12 +191,18 @@ export function LobbyUI({ onPlay, onOpenGarage, matchConfig }: LobbyUIProps) {
             </strong>
           </div>
           <div className="lobby-stat-item">
+            <span className="lobby-stat-label">DRAWS</span>
+            <strong className="lobby-stat-value" data-testid="lobby-stat-draws">
+              {stats.draws}
+            </strong>
+          </div>
+          <div className="lobby-stat-item">
             <span className="lobby-stat-label">DSA ACC</span>
             <strong className="lobby-stat-value" data-testid="lobby-stat-accuracy">
               {accuracyDisplay}
             </strong>
           </div>
-          <div className="lobby-stat-item lobby-stat-item--wide">
+          <div className="lobby-stat-item">
             <span className="lobby-stat-label">TOTAL XP</span>
             <strong className="lobby-stat-value" data-testid="lobby-stat-xp">
               {levelProgress.totalXp}

@@ -103,7 +103,8 @@ export function GarageScreen({
             <span className="garage-top-name">{savedProfile.username}</span>
             <span className="garage-top-stats">
               {stats.totalMatches} {stats.totalMatches === 1 ? 'match' : 'matches'} ·{' '}
-              {stats.wins}W / {stats.losses}L · Accuracy:{' '}
+              {stats.wins}W / {stats.losses}L
+              {stats.draws > 0 ? ` / ${stats.draws}D` : ''} · Accuracy:{' '}
               {stats.accuracyPercent === null ? '—' : `${stats.accuracyPercent}%`}
             </span>
           </div>

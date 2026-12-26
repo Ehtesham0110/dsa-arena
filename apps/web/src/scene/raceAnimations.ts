@@ -1,5 +1,24 @@
 import type { CheckpointGateStatus, MatchStatus, PlayerId, PlayerStatus, TrackConfig } from '@dsa-arena/shared';
 
+/**
+ * Stable structural fingerprint for a TrackConfig covering track bounds, lane geometry,
+ * checkpoint stops, and every seed-derived obstacle configuration field so ArenaCanvas
+ * refreshes TrackObstacles on rematches without triggering re-renders during racing frames.
+ */
+export function getTrackRenderKey(track: TrackConfig): string {
+  const checkpointsKey = track.checkpoints
+    .map((c) => `${c.index}@${c.z}`)
+    .join(',');
+  const obstaclesKey = track.obstacles
+    .map(
+      (o) =>
+        `${o.id}:${o.segmentIndex}:${o.kind}:${o.z}:${o.laneOffsetX}:${o.width}:${o.minY ?? 0}:${o.height}:${o.depth}:${o.moveRangeX ?? 0}:${o.movePeriodSeconds ?? 0}:${o.movePhaseOffset !== undefined ? o.movePhaseOffset.toFixed(6) : '0'}`,
+    )
+    .join('|');
+
+  return `${track.startZ}:${track.finishZ}:${track.laneCenters.player1}:${track.laneCenters.player2}:${track.laneHalfWidth}|${checkpointsKey}|${obstaclesKey}`;
+}
+
 export const GATE_CRYSTAL_COUNT = 5;
 export const GATE_CRYSTAL_CASCADE_STEP_SECONDS = 0.085;
 export const GATE_BURST_DURATION_SECONDS = 0.85;

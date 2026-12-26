@@ -28,9 +28,18 @@ function PlayerPuzzleCard({
 
   const activePuzzleId = player.activePuzzle?.id ?? null;
   const optionCount = player.activePuzzle?.options.length ?? 0;
+  const isCooldown = player.cooldownRemainingSeconds > 0;
+  const isExpired = player.timeRemainingSeconds <= 0 && !isCooldown;
+  const submissionsLocked = !isAtCheckpoint || isCooldown || isExpired;
 
   useEffect(() => {
-    if (!enableNumberHotkeys || !isAtCheckpoint || !activePuzzleId || optionCount <= 0) {
+    if (
+      !enableNumberHotkeys ||
+      !isAtCheckpoint ||
+      !activePuzzleId ||
+      optionCount <= 0 ||
+      submissionsLocked
+    ) {
       return undefined;
     }
 
@@ -44,7 +53,14 @@ function PlayerPuzzleCard({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [enableNumberHotkeys, isAtCheckpoint, activePuzzleId, optionCount, playerId]);
+  }, [
+    enableNumberHotkeys,
+    isAtCheckpoint,
+    activePuzzleId,
+    optionCount,
+    submissionsLocked,
+    playerId,
+  ]);
 
   if (!isAtCheckpoint && !isUnlockedBanner) {
     return null;
@@ -74,13 +90,10 @@ function PlayerPuzzleCard({
   }
 
   const puzzle = player.activePuzzle!;
-  const isCooldown = player.cooldownRemainingSeconds > 0;
-  const isExpired = player.timeRemainingSeconds <= 0 && !isCooldown;
   const isUrgent = !isCooldown && player.timeRemainingSeconds <= 5;
   const displayTimer = isCooldown
     ? player.cooldownRemainingSeconds
     : player.timeRemainingSeconds;
-  const submissionsLocked = isCooldown || isExpired;
 
   const isWrongFeedback = player.feedback.kind === 'INCORRECT';
 
@@ -111,6 +124,21 @@ function PlayerPuzzleCard({
         </div>
 
         <div className="puzzle-meta-right">
+          <span
+            className={`puzzle-hearts puzzle-hearts--${variant}`}
+            data-testid={`puzzle-hearts-${playerId}`}
+            title={`${player.hearts} of ${player.maxHearts} hearts remaining`}
+          >
+            {Array.from({ length: player.maxHearts }, (_, idx) => (
+              <span
+                key={idx}
+                className={idx < player.hearts ? 'puzzle-heart is-full' : 'puzzle-heart is-lost'}
+                aria-hidden="true"
+              >
+                ♥
+              </span>
+            ))}
+          </span>
           <span className="puzzle-attempts" data-testid={`attempts-${playerId}`}>
             Attempts: {player.attempts}
           </span>

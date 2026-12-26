@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MILESTONE_PUZZLES } from './data/milestonePuzzles';
 import {
+  AUTO_RIVAL_ACCURACY_BY_DIFFICULTY,
   CHECKPOINT_CATEGORY_ORDER,
   DEFAULT_CHECKPOINT_COUNT,
   DEFAULT_LANE_CENTERS,
@@ -8,7 +9,12 @@ import {
   DIFFICULTY_PROGRESSION,
   IDLE_INPUT,
   MAX_SIMULATION_DT,
+  OBSTACLE_INVULN_SECONDS,
+  OBSTACLE_STAGGER_SECONDS,
+  STARTING_HEARTS,
+  WRONG_ANSWER_COOLDOWN_SECONDS,
   createInitialMatchState,
+  getObstacleLaneOffsetX,
   getPlayerActivePuzzlePrompt,
   getPlayerTrackProgress,
   resetMatch,
@@ -16,6 +22,7 @@ import {
   setPlayer2Mode,
   stepSimulation,
   submitPuzzleAnswer,
+  submitTickAnswers,
 } from './index';
 import type {
   Difficulty,
@@ -27,16 +34,60 @@ import type {
 
 const FORWARD_INPUT: PlayerInput = {
   forward: true,
-  backward: false,
+  slide: false,
   left: false,
   right: false,
   jump: false,
 };
 
+function buildClearInput(state: MatchState, id: PlayerId): PlayerInput {
+  const p = state.players[id];
+  const cpIndex = p.currentCheckpointIndex;
+  const laneCenter = state.config.track.laneCenters[id];
+  let jump = false;
+  let slide = false;
+  let left = false;
+  let right = false;
+
+  for (const obs of state.config.track.obstacles) {
+    if (obs.segmentIndex !== cpIndex) continue;
+    const dist = p.position.z - obs.z;
+    if (dist < -(obs.depth / 2 + 0.35)) continue;
+
+    if (obs.kind === 'STATIC_HURDLE' && dist >= 1.1 && dist <= 3.4 && p.isGrounded) {
+      jump = true;
+    } else if (
+      obs.kind === 'OVERHEAD_BARRIER' &&
+      dist >= -0.4 &&
+      dist <= 4.2 &&
+      p.isGrounded &&
+      p.slideRemainingSeconds <= 0
+    ) {
+      slide = true;
+    } else if (obs.kind === 'MOVING_BARRIER' && dist <= 6.5) {
+      const obsX = laneCenter + getObstacleLaneOffsetX(obs, state.elapsedSeconds + 0.25);
+      const targetX =
+        obsX >= laneCenter
+          ? laneCenter - state.config.track.laneHalfWidth + 0.35
+          : laneCenter + state.config.track.laneHalfWidth - 0.35;
+      if (p.position.x > targetX + 0.08) left = true;
+      else if (p.position.x < targetX - 0.08) right = true;
+    }
+  }
+
+  return {
+    forward: true,
+    slide,
+    left,
+    right,
+    jump: slide ? false : jump,
+  };
+}
+
 function driveToCheckpoint(
   initialState: MatchState,
   playerIds: readonly PlayerId[] = ['player1'],
-  maxSeconds = 6.0,
+  maxSeconds = 8.0,
 ): MatchState {
   let state = initialState;
   const steps = Math.round(maxSeconds / MAX_SIMULATION_DT);
@@ -49,17 +100,27 @@ function driveToCheckpoint(
     }
     const inputs: Partial<Record<PlayerId, PlayerInput>> = {};
     for (const id of playerIds) {
-      const p = state.players[id];
-      const cpIndex = p.currentCheckpointIndex;
-      const shouldJump = state.config.track.obstacles.some(
-        (obs) =>
-          obs.segmentIndex === cpIndex &&
-          obs.kind === 'STATIC_HURDLE' &&
-          p.position.z - obs.z >= 1.2 &&
-          p.position.z - obs.z <= 3.6 &&
-          p.isGrounded,
-      );
-      inputs[id] = { ...FORWARD_INPUT, jump: shouldJump };
+      inputs[id] = buildClearInput(state, id);
+    }
+    state = stepSimulation(state, inputs, MAX_SIMULATION_DT);
+  }
+  return state;
+}
+
+function driveToFinish(
+  initialState: MatchState,
+  playerIds: readonly PlayerId[] = ['player1'],
+  maxSeconds = 8.0,
+): MatchState {
+  let state = initialState;
+  const steps = Math.round(maxSeconds / MAX_SIMULATION_DT);
+  for (let i = 0; i < steps; i += 1) {
+    if (state.status === 'FINISHED') {
+      break;
+    }
+    const inputs: Partial<Record<PlayerId, PlayerInput>> = {};
+    for (const id of playerIds) {
+      inputs[id] = buildClearInput(state, id);
     }
     state = stepSimulation(state, inputs, MAX_SIMULATION_DT);
   }
@@ -179,16 +240,24 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
   });
 
   describe('Independent progression, lane clamping, and puzzle gating', () => {
-    it('clamps lateral movement to each player lane and prevents backing past startZ', () => {
+    it('clamps lateral movement to each player lane and prevents backward movement past startZ on S slide', () => {
       let state = createInitialMatchState({ player2Mode: 'LOCAL_HUMAN', seed: 1 });
 
-      state = advanceSeconds(state, 2.0, () => ({
-        player1: { forward: false, backward: true, left: true, right: false },
-        player2: { forward: false, backward: true, left: false, right: true },
+      state = advanceSeconds(state, 0.5, () => ({
+        player1: { forward: false, slide: true, left: true, right: false },
+        player2: { forward: false, slide: true, left: false, right: true },
       }));
 
-      expect(state.players.player1.position.z).toBe(0);
-      expect(state.players.player2.position.z).toBe(0);
+      // Sliding glides forward (never walks backward > startZ) and clamps laterally
+      expect(state.players.player1.position.z).toBeLessThanOrEqual(0);
+      expect(state.players.player2.position.z).toBeLessThanOrEqual(0);
+      expect(state.players.player1.slideRemainingSeconds).toBeGreaterThan(0);
+
+      state = advanceSeconds(state, 1.5, () => ({
+        player1: { forward: false, slide: false, left: true, right: false },
+        player2: { forward: false, slide: false, left: false, right: true },
+      }));
+
       expect(state.players.player1.position.x).toBeCloseTo(
         DEFAULT_LANE_CENTERS.player1 - DEFAULT_LANE_HALF_WIDTH,
       );
@@ -197,7 +266,7 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       );
     });
 
-    it('blocks at checkpoint, keeps gate locked on wrong answer, and unlocks only the solver lane', () => {
+    it('blocks at checkpoint, keeps gate locked + deducts 1 heart on wrong answer, and unlocks only the solver lane after cooldown', () => {
       let state = createInitialMatchState({
         checkpointCount: DEFAULT_CHECKPOINT_COUNT,
         player2Mode: 'LOCAL_HUMAN',
@@ -216,7 +285,7 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       state = advanceSeconds(state, 0.5, () => ({ player1: FORWARD_INPUT }));
       expect(state.players.player1.position.z).toBe(-30);
 
-      // Player 1 submits wrong answer -> stays locked at checkpoint
+      // Player 1 submits wrong answer -> loses 1 heart, enters 0.75s cooldown, stays locked
       const puzzle = state.puzzles[0];
       const wrongIdx = getWrongOptionIndex(puzzle);
       const wrongRes = submitPuzzleAnswer(state, 'player1', wrongIdx);
@@ -225,16 +294,29 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       expect(wrongRes.unlockedCheckpointIndex).toBeNull();
       state = wrongRes.state;
 
+      expect(state.players.player1.hearts).toBe(2);
       expect(state.players.player1.status).toBe('AT_CHECKPOINT');
       expect(state.players.player1.checkpoints[0].status).toBe('LOCKED');
       expect(state.players.player1.checkpoints[0].attempts).toBe(1);
       expect(state.players.player1.checkpoints[0].feedback.kind).toBe('INCORRECT');
+      expect(state.players.player1.checkpoints[0].cooldownRemainingSeconds).toBeCloseTo(
+        WRONG_ANSWER_COOLDOWN_SECONDS,
+      );
 
-      // Forward movement still blocked
-      state = advanceSeconds(state, 0.5, () => ({ player1: FORWARD_INPUT }));
-      expect(state.players.player1.position.z).toBe(-30);
+      // Immediate different option is blocked by wrong-answer cooldown without deducting another heart
+      const otherWrong = (wrongIdx + 1) % puzzle.options.length;
+      const lockedRes = submitPuzzleAnswer(state, 'player1', otherWrong);
+      expect(lockedRes.accepted).toBe(false);
+      expect(lockedRes.reason).toBe('COOLDOWN_ACTIVE');
+      expect(lockedRes.state.players.player1.hearts).toBe(2);
 
-      // Player 1 submits correct answer -> only Player 1 unlocks and resumes racing
+      // Advance past 0.75s wrong-answer cooldown; puzzle clock still ticked normally
+      const timerBefore = state.players.player1.checkpoints[0].timeRemainingSeconds;
+      state = advanceSeconds(state, 0.8);
+      expect(state.players.player1.checkpoints[0].cooldownRemainingSeconds).toBe(0);
+      expect(state.players.player1.checkpoints[0].timeRemainingSeconds).toBeLessThan(timerBefore);
+
+      // Player 1 submits correct answer -> only Player 1 unlocks and resumes racing with 2 hearts preserved
       const rightRes = submitPuzzleAnswer(state, 'player1', puzzle.correctOptionIndex);
       expect(rightRes.accepted).toBe(true);
       expect(rightRes.correct).toBe(true);
@@ -242,6 +324,7 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       state = rightRes.state;
 
       expect(state.players.player1.status).toBe('RACING');
+      expect(state.players.player1.hearts).toBe(2);
       expect(state.players.player1.checkpoints[0].status).toBe('UNLOCKED');
       expect(state.players.player1.checkpoints[0].attempts).toBe(2);
       expect(state.players.player1.checkpoints[0].feedback.kind).toBe('UNLOCKED');
@@ -249,8 +332,9 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
         puzzle.explanation,
       );
 
-      // Player 2 remains completely locked at checkpoint 0
+      // Player 2 remains completely locked at checkpoint 0 with full 3 hearts
       expect(state.players.player2.status).toBe('AT_CHECKPOINT');
+      expect(state.players.player2.hearts).toBe(3);
       expect(state.players.player2.checkpoints[0].status).toBe('LOCKED');
       expect(state.players.player2.checkpoints[0].attempts).toBe(0);
 
@@ -446,18 +530,20 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       state = advanceSeconds(state, 2.8);
       expect(state.players.player2.status).toBe('AT_CHECKPOINT');
 
-      // Think 1.0s -> submits wrong answer, stays locked
+      // Think 1.0s -> submits wrong answer #1, enters 0.75s cooldown, stays locked with 2 hearts
       state = advanceSeconds(state, 1.1);
       expect(state.players.player2.checkpoints[0].attempts).toBe(1);
       expect(state.players.player2.checkpoints[0].status).toBe('LOCKED');
+      expect(state.players.player2.hearts).toBe(2);
 
-      // Think 1.0s -> submits second wrong answer, stays locked
-      state = advanceSeconds(state, 1.0);
+      // Wait out 0.75s wrong-answer cooldown + 1.0s think time -> submits wrong answer #2
+      state = advanceSeconds(state, 1.8);
       expect(state.players.player2.checkpoints[0].attempts).toBe(2);
       expect(state.players.player2.checkpoints[0].status).toBe('LOCKED');
+      expect(state.players.player2.hearts).toBe(1);
 
       // Remaining time expires under HARD_EXPIRE -> Auto-Rival cannot proceed
-      state = advanceSeconds(state, 1.5);
+      state = advanceSeconds(state, 0.8);
       expect(state.players.player2.checkpoints[0].timeRemainingSeconds).toBe(0);
       expect(state.players.player2.checkpoints[0].timedOutCount).toBe(1);
       expect(state.players.player2.status).toBe('AT_CHECKPOINT');
@@ -546,8 +632,8 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
         expect(state.players.player1.status).toBe('RACING');
       }
 
-      // Race final 35 units to finishZ = -185
-      state = advanceSeconds(state, 6.0, () => ({ player1: FORWARD_INPUT }));
+      // Race final 35 units to finishZ = -185 clearing final obstacles cleanly
+      state = driveToFinish(state, ['player1']);
       expect(state.status).toBe('FINISHED');
       expect(state.winnerId).toBe('player1');
       expect(state.players.player1.status).toBe('FINISHED');
@@ -582,16 +668,19 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       expect(submitPuzzleAnswer(state, 'player1', 99).reason).toBe('INVALID_OPTION');
       expect(submitPuzzleAnswer(state, 'player1', 0.5).reason).toBe('INVALID_OPTION');
 
-      // First wrong submission accepted; immediate duplicate rejected
+      // First wrong submission accepted; immediate duplicate rejected without losing another heart
       const firstWrong = submitPuzzleAnswer(state, 'player1', wrongIdx);
       expect(firstWrong.accepted).toBe(true);
       state = firstWrong.state;
+      expect(state.players.player1.hearts).toBe(2);
 
       const dupWrong = submitPuzzleAnswer(state, 'player1', wrongIdx);
       expect(dupWrong.accepted).toBe(false);
       expect(dupWrong.reason).toBe('DUPLICATE_SUBMISSION');
+      expect(dupWrong.state.players.player1.hearts).toBe(2);
 
-      // Unlock and verify repeated correct submission cannot double-unlock or increment attempts
+      // Advance past 0.75s cooldown, unlock and verify repeated correct submission cannot double-unlock
+      state = advanceSeconds(state, 0.8);
       state = submitPuzzleAnswer(state, 'player1', puzzle.correctOptionIndex).state;
       const dupRight = submitPuzzleAnswer(state, 'player1', puzzle.correctOptionIndex);
       expect(dupRight.accepted).toBe(false);
@@ -609,7 +698,7 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
         ).state;
       }
 
-      state = advanceSeconds(state, 6.0, () => ({ player1: FORWARD_INPUT }));
+      state = driveToFinish(state, ['player1']);
       expect(state.status).toBe('FINISHED');
 
       // Further stepSimulation does not mutate finished match
@@ -650,11 +739,8 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       state = submitPuzzleAnswer(state, 'player1', correct).state;
       state = submitPuzzleAnswer(state, 'player2', correct).state;
 
-      // Race both to finish; player1 had a 0.02s head start
-      state = advanceSeconds(state, 5.0, () => ({
-        player1: FORWARD_INPUT,
-        player2: FORWARD_INPUT,
-      }));
+      // Race both to finish clearing any final obstacles; player1 had a 0.02s head start
+      state = driveToFinish(state, ['player1', 'player2'], 7.0);
 
       expect(state.status).toBe('FINISHED');
       expect(state.winnerId).toBe('player1');
@@ -683,7 +769,7 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
     it('has zero React, Three.js, or DOM imports in pure engine modules', () => {
       expect(IDLE_INPUT).toEqual({
         forward: false,
-        backward: false,
+        slide: false,
         left: false,
         right: false,
         jump: false,
@@ -721,26 +807,36 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       expect(state.players.player1.lastLandedAtSeconds).not.toBeNull();
     });
 
-    it('collides with static hurdle when not jumping, triggers stagger + invulnerability, and clears when jumping', () => {
+    it('blocks walking through solid hurdles even while invulnerable, and clears cleanly when jumping', () => {
       let noJumpState = createInitialMatchState({ player2Mode: 'LOCAL_HUMAN', seed: 2 });
       // Run straight into hurdle at z = -15 (~1.36s)
       noJumpState = advanceSeconds(noJumpState, 1.45, () => ({
         player1: FORWARD_INPUT,
       }));
-      expect(noJumpState.players.player1.staggerRemainingSeconds).toBeGreaterThan(0);
+      expect(noJumpState.players.player1.staggerRemainingSeconds).toBeGreaterThan(
+        OBSTACLE_STAGGER_SECONDS - 0.2,
+      );
       expect(noJumpState.players.player1.invulnerableRemainingSeconds).toBeGreaterThan(0);
       expect(noJumpState.players.player1.lastHitAtSeconds).not.toBeNull();
       expect(noJumpState.players.player1.position.z).toBeGreaterThan(-15);
 
-      // During invulnerability window, no second hit is recorded while clearing the hurdle
-      const hitAt = noJumpState.players.player1.lastHitAtSeconds;
-      noJumpState = advanceSeconds(noJumpState, 0.85, () => ({
+      // Even after stagger ends while still invulnerable, holding W alone CANNOT walk through the solid hurdle
+      const hitAt = noJumpState.players.player1.lastHitAtSeconds!;
+      const duringInvulnDt = OBSTACLE_INVULN_SECONDS - (noJumpState.elapsedSeconds - hitAt) - 0.1;
+      noJumpState = advanceSeconds(noJumpState, duringInvulnDt, () => ({
         player1: FORWARD_INPUT,
       }));
+      expect(noJumpState.players.player1.invulnerableRemainingSeconds).toBeGreaterThan(0);
       expect(noJumpState.players.player1.lastHitAtSeconds).toBe(hitAt);
-      expect(noJumpState.players.player1.position.z).toBeLessThan(-15);
+      expect(noJumpState.players.player1.position.z).toBeGreaterThan(-15);
 
-      // Jumping player clears the hurdle with zero stagger/hits
+      // Even after invulnerability expires, continuing to walk without jumping still cannot pass -15
+      noJumpState = advanceSeconds(noJumpState, 0.4, () => ({
+        player1: FORWARD_INPUT,
+      }));
+      expect(noJumpState.players.player1.position.z).toBeGreaterThan(-15);
+
+      // Jumping player clears the hurdle cleanly with zero hits
       let jumpState = createInitialMatchState({ player2Mode: 'LOCAL_HUMAN', seed: 2 });
       jumpState = driveToCheckpoint(jumpState, ['player1']);
       expect(jumpState.players.player1.status).toBe('AT_CHECKPOINT');
@@ -793,10 +889,16 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       expect(p1.isGrounded).toBe(true);
       expect(p1.checkpoints[0].status).toBe('LOCKED');
 
-      // Hitting an obstacle earlier in Segment 0 never altered Gate 0 timer or attempts
+      // Hitting an obstacle earlier in Segment 0 then jumping cleanly past it never alters Gate 0 attempts or timer
       let hitFirst = createInitialMatchState({ player2Mode: 'LOCAL_HUMAN', seed: 4 });
-      hitFirst = advanceSeconds(hitFirst, 4.0, () => ({ player1: FORWARD_INPUT }));
+      hitFirst = advanceSeconds(hitFirst, 1.6, () => ({ player1: FORWARD_INPUT }));
       expect(hitFirst.players.player1.lastHitAtSeconds).not.toBeNull();
+      expect(hitFirst.players.player1.position.z).toBeGreaterThan(-15);
+      // Finish stagger and invulnerability, then jump past hurdle using driveToCheckpoint
+      hitFirst = advanceSeconds(hitFirst, OBSTACLE_INVULN_SECONDS + 0.1, () => ({
+        player1: IDLE_INPUT,
+      }));
+      hitFirst = driveToCheckpoint(hitFirst, ['player1'], 5.0);
       expect(hitFirst.players.player1.status).toBe('AT_CHECKPOINT');
       expect(hitFirst.players.player1.checkpoints[0].attempts).toBe(0);
       expect(hitFirst.players.player1.checkpoints[0].timeRemainingSeconds).toBeGreaterThan(
@@ -870,61 +972,443 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       }
     });
 
-    it('recovers forward collisions to +Z and backward collisions to -Z without clipping through obstacles', () => {
-      const base = createInitialMatchState({ player2Mode: 'LOCAL_HUMAN', seed: 1 });
-      const hurdle = base.config.track.obstacles.find((o) => o.id === 'obs-0-hurdle')!;
-      expect(hurdle.z).toBe(-15);
+    it('blocks standing/jumping into overhead barriers, clears overhead barriers only by sliding, and blocks sliding into ground hurdles', () => {
+      let state = createInitialMatchState({ player2Mode: 'LOCAL_HUMAN', seed: 1 });
+      // Reach Gate 0, unlock cleanly to enter Segment 1 (overhead barrier at z = -45)
+      state = driveToCheckpoint(state, ['player1', 'player2']);
+      const correct = state.puzzles[0].correctOptionIndex;
+      state = submitPuzzleAnswer(state, 'player1', correct).state;
+      state = submitPuzzleAnswer(state, 'player2', correct).state;
 
-      // Forward collision from +Z side (prevZ = -14.4) recovers to +Z front side (> -15)
-      const frontStart: MatchState = {
-        ...base,
-        players: {
-          ...base.players,
-          player1: {
-            ...base.players.player1,
-            position: { x: -3.5, y: 0, z: -14.4 },
-          },
-        },
-      };
-      const afterFront = stepSimulation(
-        frontStart,
-        { player1: FORWARD_INPUT },
+      const overhead = state.config.track.obstacles.find((o) => o.kind === 'OVERHEAD_BARRIER')!;
+      expect(overhead.z).toBe(-45);
+
+      // 1. Player 1 walks/runs without sliding -> collides with OVERHEAD_BARRIER and stops in front of -45
+      state = advanceSeconds(state, 1.8, () => ({ player1: FORWARD_INPUT }));
+      expect(state.players.player1.lastHitAtSeconds).not.toBeNull();
+      expect(state.players.player1.staggerRemainingSeconds).toBeGreaterThan(0);
+      expect(state.players.player1.position.z).toBeGreaterThan(overhead.z);
+
+      // 2. Player 2 approaches -45 and slides (S) cleanly underneath with zero collision
+      state = advanceSeconds(state, 1.0, () => ({ player2: FORWARD_INPUT }));
+      state = advanceSeconds(state, 0.85, () => ({
+        player2: { ...FORWARD_INPUT, slide: true },
+      }));
+      expect(state.players.player2.position.z).toBeLessThan(overhead.z);
+      expect(state.players.player2.lastHitAtSeconds).toBeNull();
+
+      // 3. Sliding does NOT bypass ground STATIC_HURDLE (z = -15)
+      let hurdleSlideState = createInitialMatchState({ player2Mode: 'LOCAL_HUMAN', seed: 2 });
+      hurdleSlideState = advanceSeconds(hurdleSlideState, 1.5, () => ({
+        player1: { ...FORWARD_INPUT, slide: true },
+      }));
+      expect(hurdleSlideState.players.player1.lastHitAtSeconds).not.toBeNull();
+      expect(hurdleSlideState.players.player1.position.z).toBeGreaterThan(-15);
+
+      // 4. Jumping cancels active slide immediately
+      let cancelState = createInitialMatchState({ player2Mode: 'LOCAL_HUMAN', seed: 3 });
+      cancelState = stepSimulation(
+        cancelState,
+        { player1: { ...FORWARD_INPUT, slide: true } },
         MAX_SIMULATION_DT,
       );
-      expect(afterFront.players.player1.lastHitAtSeconds).not.toBeNull();
-      expect(afterFront.players.player1.staggerRemainingSeconds).toBeGreaterThan(0);
-      expect(afterFront.players.player1.position.z).toBeGreaterThan(hurdle.z);
-
-      // Backward collision from -Z side (prevZ = -15.6) recovers to -Z back side (< -15)
-      const backStart: MatchState = {
-        ...base,
-        players: {
-          ...base.players,
-          player1: {
-            ...base.players.player1,
-            position: { x: -3.5, y: 0, z: -15.6 },
-          },
-        },
-      };
-      const afterBack = stepSimulation(
-        backStart,
-        {
-          player1: {
-            forward: false,
-            backward: true,
-            left: false,
-            right: false,
-            jump: false,
-          },
-        },
+      expect(cancelState.players.player1.slideRemainingSeconds).toBeGreaterThan(0);
+      cancelState = stepSimulation(
+        cancelState,
+        { player1: { ...FORWARD_INPUT, slide: true, jump: true } },
         MAX_SIMULATION_DT,
       );
-      expect(afterBack.players.player1.lastHitAtSeconds).not.toBeNull();
-      expect(afterBack.players.player1.staggerRemainingSeconds).toBeGreaterThan(0);
-      expect(afterBack.players.player1.position.z).toBeLessThan(hurdle.z);
-      expect(afterBack.players.player1.position.z).toBeGreaterThan(
-        base.config.track.checkpoints[0].z,
+      expect(cancelState.players.player1.slideRemainingSeconds).toBe(0);
+      expect(cancelState.players.player1.isGrounded).toBe(false);
+    });
+  });
+
+  describe('Milestone 4.5: Three-Heart Elimination, Draw Resolution, Question Randomization & Seeded Obstacles', () => {
+    const gatePool: PuzzleDefinition[] = CHECKPOINT_CATEGORY_ORDER.map((category, idx) => ({
+      id: `m45-pool-${idx}`,
+      category,
+      topic: 'Arrays',
+      difficulty: 'easy',
+      question: `Question ${idx}?`,
+      options: ['A', 'B', 'C', 'D'],
+      correctOptionIndex: 0,
+      explanation: `Option A is correct for Q${idx}.`,
+      timeLimitSeconds: 20,
+    }));
+
+    it('starts both players with 3 hearts, preserves hearts on correct answers and across checkpoints, and immediately eliminates on 3rd wrong answer', () => {
+      let state = createInitialMatchState({
+        player2Mode: 'LOCAL_HUMAN',
+        puzzlePool: gatePool,
+        seed: 101,
+      });
+
+      expect(state.players.player1.hearts).toBe(STARTING_HEARTS);
+      expect(state.players.player2.hearts).toBe(STARTING_HEARTS);
+      expect(state.finishReason).toBeNull();
+
+      state = driveToCheckpoint(state, ['player1']);
+
+      // Wrong answer #1 at Gate 0 -> 2 hearts
+      state = submitPuzzleAnswer(state, 'player1', 1).state;
+      expect(state.players.player1.hearts).toBe(2);
+      expect(state.status).toBe('RACING');
+
+      // Unlock Gate 0 cleanly -> hearts persist at 2 across checkpoints
+      state = advanceSeconds(state, 0.8);
+      state = submitPuzzleAnswer(state, 'player1', 0).state;
+      expect(state.players.player1.currentCheckpointIndex).toBe(1);
+      expect(state.players.player1.hearts).toBe(2);
+
+      // Wrong answer #2 at Gate 1 -> 1 heart remaining
+      state = driveToCheckpoint(state, ['player1']);
+      state = submitPuzzleAnswer(state, 'player1', 2).state;
+      expect(state.players.player1.hearts).toBe(1);
+      expect(state.players.player1.status).toBe('AT_CHECKPOINT');
+      expect(state.status).toBe('RACING');
+
+      // Advance past cooldown -> 3rd wrong answer immediately eliminates Player 1 & ends match with zero delay
+      state = advanceSeconds(state, 0.8);
+      const elimRes = submitPuzzleAnswer(state, 'player1', 3);
+      expect(elimRes.accepted).toBe(true);
+      expect(elimRes.correct).toBe(false);
+      expect(elimRes.eliminated).toBe(true);
+      state = elimRes.state;
+
+      expect(state.players.player1.hearts).toBe(0);
+      expect(state.players.player1.status).toBe('ELIMINATED');
+      expect(state.players.player1.checkpoints[1].cooldownRemainingSeconds).toBe(0);
+      expect(state.status).toBe('FINISHED');
+      expect(state.finishReason).toBe('ELIMINATION');
+      expect(state.winnerId).toBe('player2');
+
+      // Match is frozen immediately: eliminated player & survivor cannot move or submit further answers
+      const frozenStep = stepSimulation(
+        state,
+        { player1: FORWARD_INPUT, player2: FORWARD_INPUT },
+        0.05,
       );
+      expect(frozenStep).toBe(state);
+      expect(submitPuzzleAnswer(state, 'player1', 0).accepted).toBe(false);
+      expect(submitPuzzleAnswer(state, 'player2', 0).accepted).toBe(false);
+    });
+
+    it('resolves simultaneous 3rd wrong answers in the same authoritative tick as a DRAW', () => {
+      let state = createInitialMatchState({
+        player2Mode: 'LOCAL_HUMAN',
+        puzzlePool: gatePool,
+        seed: 202,
+      });
+
+      state = driveToCheckpoint(state, ['player1', 'player2']);
+
+      // Bring both players down to 1 heart via 2 wrong answers each
+      state = submitPuzzleAnswer(state, 'player1', 1).state;
+      state = submitPuzzleAnswer(state, 'player2', 1).state;
+      state = advanceSeconds(state, 0.8);
+      state = submitPuzzleAnswer(state, 'player1', 2).state;
+      state = submitPuzzleAnswer(state, 'player2', 2).state;
+      expect(state.players.player1.hearts).toBe(1);
+      expect(state.players.player2.hearts).toBe(1);
+      expect(state.status).toBe('RACING');
+
+      // Advance past cooldown and submit both final wrong answers inside the SAME tick
+      state = advanceSeconds(state, 0.8);
+      const tickRes = submitTickAnswers(state, { player1: 3, player2: 3 });
+      expect(tickRes.results.player1?.accepted).toBe(true);
+      expect(tickRes.results.player1?.eliminated).toBe(true);
+      expect(tickRes.results.player2?.accepted).toBe(true);
+      expect(tickRes.results.player2?.eliminated).toBe(true);
+
+      const finalState = tickRes.state;
+      expect(finalState.players.player1.status).toBe('ELIMINATED');
+      expect(finalState.players.player2.status).toBe('ELIMINATED');
+      expect(finalState.status).toBe('FINISHED');
+      expect(finalState.finishReason).toBe('DRAW');
+      expect(finalState.winnerId).toBeNull();
+    });
+
+    it('applies exact 3-heart elimination and difficulty-scaled accuracy to Auto-Rival without immunity', () => {
+      expect(
+        createInitialMatchState({ adaptiveDifficulty: { explicitDifficulty: 'easy' } }).config
+          .autoRival.accuracy,
+      ).toBe(AUTO_RIVAL_ACCURACY_BY_DIFFICULTY.easy);
+      expect(
+        createInitialMatchState({ adaptiveDifficulty: { explicitDifficulty: 'medium' } }).config
+          .autoRival.accuracy,
+      ).toBe(AUTO_RIVAL_ACCURACY_BY_DIFFICULTY.medium);
+      expect(
+        createInitialMatchState({ adaptiveDifficulty: { explicitDifficulty: 'hard' } }).config
+          .autoRival.accuracy,
+      ).toBe(AUTO_RIVAL_ACCURACY_BY_DIFFICULTY.hard);
+
+      let state = createInitialMatchState({
+        player2Mode: 'AUTO_RIVAL',
+        autoRival: { accuracy: 0, minThinkSeconds: 0.4, maxThinkSeconds: 0.4, speedFactor: 1 },
+        seed: 77,
+      });
+
+      state = advanceSeconds(state, 10.0);
+      expect(state.players.player2.hearts).toBe(0);
+      expect(state.players.player2.status).toBe('ELIMINATED');
+      expect(state.status).toBe('FINISHED');
+      expect(state.finishReason).toBe('ELIMINATION');
+      expect(state.winnerId).toBe('player1');
+    });
+
+    it('generates fresh question sequences across matches/rematches while keeping both players aligned and avoiding repeats', () => {
+      const m1 = createInitialMatchState({
+        adaptiveDifficulty: { explicitDifficulty: 'medium' },
+        player2Mode: 'LOCAL_HUMAN',
+      });
+      const m2 = createInitialMatchState({
+        adaptiveDifficulty: { explicitDifficulty: 'medium' },
+        player2Mode: 'LOCAL_HUMAN',
+      });
+      const rematch = resetMatch(m1);
+
+      expect(m1.seed).not.toBe(m2.seed);
+      expect(rematch.seed).not.toBe(m1.seed);
+
+      // Zero immediate repeats on rematch when all 15 category/difficulty slots have >= 2 questions
+      const m1Ids = new Set(m1.puzzles.map((p) => p.id));
+      for (const puzzle of rematch.puzzles) {
+        expect(m1Ids.has(puzzle.id)).toBe(false);
+      }
+
+      // Within a few fresh matches, question IDs vary across launches
+      const seenFirstSequences = new Set<string>();
+      for (let i = 0; i < 8; i += 1) {
+        const sample = createInitialMatchState({
+          adaptiveDifficulty: { explicitDifficulty: 'medium' },
+        });
+        seenFirstSequences.add(sample.puzzles.map((p) => p.id).join(','));
+      }
+      expect(seenFirstSequences.size).toBeGreaterThan(1);
+
+      // Both players inside any match share identical puzzles & obstacle configurations
+      const p1Ids = m1.players.player1.checkpoints.map((_, idx) => m1.puzzles[idx].id);
+      const p2Ids = m1.players.player2.checkpoints.map((_, idx) => m1.puzzles[idx].id);
+      expect(p1Ids).toEqual(p2Ids);
+    });
+
+    it('reproduces identical moving obstacle state strictly from match seed and simulation time regardless of player arrival', () => {
+      const baseA = createInitialMatchState({ seed: 5150, player2Mode: 'LOCAL_HUMAN' });
+      const baseB = createInitialMatchState({ seed: 5150, player2Mode: 'LOCAL_HUMAN' });
+      const movingObsA = baseA.config.track.obstacles.find((o) => o.kind === 'MOVING_BARRIER')!;
+      const movingObsB = baseB.config.track.obstacles.find((o) => o.kind === 'MOVING_BARRIER')!;
+
+      expect(movingObsA).toEqual(movingObsB);
+
+      // Advance match A with idle player 2, and match B while player 1 reaches checkpoint early:
+      // Moving barrier offset at elapsedSeconds = 5.0 depends solely on simulation time & seed.
+      const advancedA = advanceSeconds(baseA, 5.0);
+      const advancedB = advanceSeconds(baseB, 5.0, () => ({ player1: FORWARD_INPUT }));
+      expect(advancedA.elapsedSeconds).toBeCloseTo(5.0);
+      expect(advancedB.elapsedSeconds).toBeCloseTo(5.0);
+      expect(
+        getObstacleLaneOffsetX(movingObsA, advancedA.elapsedSeconds),
+      ).toBeCloseTo(getObstacleLaneOffsetX(movingObsB, advancedB.elapsedSeconds));
+
+      // Different explicit seeds produce genuinely distinct obstacle configurations (phases/kinds/order)
+      const seedVariations = new Set<string>();
+      for (const s of [1, 7, 19, 42, 99, 5150]) {
+        const variant = createInitialMatchState({ seed: s, player2Mode: 'LOCAL_HUMAN' });
+        seedVariations.add(
+          variant.config.track.obstacles
+            .map((o) => `${o.id}:${o.kind}:${o.z}:${(o.movePhaseOffset ?? 0).toFixed(4)}`)
+            .join('|'),
+        );
+      }
+      expect(seedVariations.size).toBeGreaterThan(3);
+    });
+
+    it('produces deterministic sequences for explicit seeds in createInitialMatchState and resetMatch while preserving unseeded repeat avoidance', () => {
+      const a1 = createInitialMatchState({
+        adaptiveDifficulty: { explicitDifficulty: 'hard' },
+        player2Mode: 'LOCAL_HUMAN',
+        seed: 4242,
+      });
+      const a2 = createInitialMatchState({
+        adaptiveDifficulty: { explicitDifficulty: 'hard' },
+        player2Mode: 'LOCAL_HUMAN',
+        seed: 4242,
+      });
+      expect(a1.puzzles.map((p) => p.id)).toEqual(a2.puzzles.map((p) => p.id));
+      expect(a1.config.track.obstacles).toEqual(a2.config.track.obstacles);
+
+      const distinctSeeds = new Set<string>();
+      for (const s of [4242, 9001, 777, 123456, 31415]) {
+        const m = createInitialMatchState({
+          adaptiveDifficulty: { explicitDifficulty: 'hard' },
+          seed: s,
+        });
+        distinctSeeds.add(m.puzzles.map((p) => p.id).join(','));
+      }
+      expect(distinctSeeds.size).toBeGreaterThan(1);
+
+      // Resetting from ANY prior match state with an explicit seed deterministically
+      // reproduces createInitialMatchState({ seed: 4242 }) instead of carrying stale exclusions
+      const unrelatedFirstMatch = createInitialMatchState({
+        adaptiveDifficulty: { explicitDifficulty: 'hard' },
+        player2Mode: 'LOCAL_HUMAN',
+        seed: 4242,
+      });
+      const explicitReset = resetMatch(unrelatedFirstMatch, { seed: 4242 });
+      expect(explicitReset.seed).toBe(4242);
+      expect(explicitReset.puzzles.map((p) => p.id)).toEqual(a1.puzzles.map((p) => p.id));
+      expect(explicitReset.config.track.obstacles).toEqual(a1.config.track.obstacles);
+
+      // Meanwhile, unseeded resetMatch still avoids immediate repeats from previous match
+      const unseededReset = resetMatch(unrelatedFirstMatch);
+      const prevIds = new Set(unrelatedFirstMatch.puzzles.map((p) => p.id));
+      for (const p of unseededReset.puzzles) {
+        expect(prevIds.has(p.id)).toBe(false);
+      }
+    });
+
+    it('handles two-option puzzles in Auto-Rival without forcing correct answers or entering duplicate-submission retry loops', () => {
+      const twoOptionPuzzle: PuzzleDefinition = {
+        id: 'two-opt-binary',
+        category: 'DATA_STRUCTURES',
+        topic: 'Stacks and Queues',
+        difficulty: 'easy',
+        question: 'Is a Stack LIFO?',
+        options: ['No', 'Yes'],
+        correctOptionIndex: 1,
+        explanation: 'A stack is LIFO.',
+        timeLimitSeconds: 4,
+      };
+
+      // With accuracy: 0 on a 2-option puzzle, Auto-Rival tries option 0 first,
+      // never forces option 1, never spins duplicate attempts while locked,
+      // and gets eliminated after timeout retries clear lastSelectedOptionIndex.
+      let state = createInitialMatchState({
+        player2Mode: 'AUTO_RIVAL',
+        puzzlePool: [twoOptionPuzzle],
+        timeoutPolicy: { mode: 'COOLDOWN_RETRY', cooldownSeconds: 0.4 },
+        autoRival: {
+          accuracy: 0,
+          minThinkSeconds: 0.3,
+          maxThinkSeconds: 0.3,
+          speedFactor: 1,
+        },
+        seed: 15,
+      });
+
+      // Reach checkpoint (~2.73s) + first think (0.3s) -> guesses wrong option 0 once
+      state = advanceSeconds(state, 3.2);
+      expect(state.players.player2.status).toBe('AT_CHECKPOINT');
+      expect(state.players.player2.hearts).toBe(2);
+      expect(state.players.player2.checkpoints[0].attempts).toBe(1);
+      expect(state.players.player2.checkpoints[0].status).toBe('LOCKED');
+
+      // Advance through wrong cooldown (0.75s) + multiple think cycles before timeout:
+      // must NOT silently force correct option 1 and must NOT increment attempts via duplicate spam
+      state = advanceSeconds(state, 2.5);
+      expect(state.players.player2.checkpoints[0].status).toBe('LOCKED');
+      expect(state.players.player2.checkpoints[0].attempts).toBe(1);
+      expect(state.players.player2.hearts).toBe(2);
+
+      // Continuing across timer resets lets accuracy: 0 exhaust remaining hearts cleanly to ELIMINATED
+      state = advanceSeconds(state, 12.0);
+      expect(state.players.player2.hearts).toBe(0);
+      expect(state.players.player2.status).toBe('ELIMINATED');
+      expect(state.status).toBe('FINISHED');
+      expect(state.finishReason).toBe('ELIMINATION');
+      expect(state.winnerId).toBe('player1');
+
+      // Calibration check: with Easy accuracy (0.90) on a 2-option puzzle, retries after a miss
+      // solve cleanly when subsequent accuracy rolls succeed without infinite loops
+      let easyWins = 0;
+      const trials = 40;
+      for (let s = 1; s <= trials; s += 1) {
+        let trial = createInitialMatchState({
+          checkpointCount: 1,
+          player2Mode: 'AUTO_RIVAL',
+          adaptiveDifficulty: { explicitDifficulty: 'easy' },
+          puzzlePool: [twoOptionPuzzle],
+          autoRival: { minThinkSeconds: 0.2, maxThinkSeconds: 0.2, speedFactor: 1 },
+          seed: s,
+        });
+        trial = advanceSeconds(trial, 14.0);
+        if (trial.winnerId === 'player2') {
+          easyWins += 1;
+        }
+      }
+      expect(easyWins).toBeGreaterThanOrEqual(35);
+    });
+
+    it('resolves simultaneous 3rd incorrect answers in normal stepSimulation ticks as DRAW across LOCAL_HUMAN and AUTO_RIVAL', () => {
+      // 1. LOCAL_HUMAN same-tick answerSubmissions inside stepSimulation
+      let state = createInitialMatchState({
+        player2Mode: 'LOCAL_HUMAN',
+        puzzlePool: gatePool,
+        seed: 303,
+      });
+      state = driveToCheckpoint(state, ['player1', 'player2']);
+
+      state = stepSimulation(state, {}, MAX_SIMULATION_DT, { player1: 1, player2: 1 });
+      state = advanceSeconds(state, 0.8);
+      state = stepSimulation(state, {}, MAX_SIMULATION_DT, { player1: 2, player2: 2 });
+      state = advanceSeconds(state, 0.8);
+
+      const drawTick = stepSimulation(state, {}, MAX_SIMULATION_DT, {
+        player1: 3,
+        player2: 3,
+      });
+      expect(drawTick.status).toBe('FINISHED');
+      expect(drawTick.finishReason).toBe('DRAW');
+      expect(drawTick.winnerId).toBeNull();
+      expect(drawTick.players.player1.status).toBe('ELIMINATED');
+      expect(drawTick.players.player2.status).toBe('ELIMINATED');
+      expect(drawTick.players.player1.hearts).toBe(0);
+      expect(drawTick.players.player2.hearts).toBe(0);
+
+      // 2. AUTO_RIVAL simultaneous 3rd wrong answer on the same stepSimulation tick as Player 1
+      let syncAi = createInitialMatchState({
+        player2Mode: 'AUTO_RIVAL',
+        puzzlePool: gatePool,
+        autoRival: {
+          accuracy: 0,
+          speedFactor: 1,
+          minThinkSeconds: 0.8,
+          maxThinkSeconds: 0.8,
+        },
+        seed: 505,
+      });
+      // Player 1 clears Hurdle 1 -> reaches Gate 0 at the same time as Auto-Rival (~2.85s)
+      syncAi = driveToCheckpoint(syncAi, ['player1']);
+      expect(syncAi.players.player1.status).toBe('AT_CHECKPOINT');
+      syncAi = stepSimulation(syncAi, {}, MAX_SIMULATION_DT, { player1: 1 });
+      syncAi = advanceSeconds(syncAi, 0.8);
+      syncAi = stepSimulation(syncAi, {}, MAX_SIMULATION_DT, { player1: 2 });
+      syncAi = advanceSeconds(syncAi, 0.8);
+
+      // Step cleanly until Auto-Rival is 1 tick away from its 3rd wrong attempt while both are at 1 heart
+      for (let i = 0; i < 200; i += 1) {
+        if (
+          syncAi.players.player2.hearts === 1 &&
+          syncAi.players.player2.checkpoints[0].cooldownRemainingSeconds === 0 &&
+          syncAi.autoRivalState.targetThinkSeconds > 0 &&
+          syncAi.autoRivalState.thinkTimerSeconds + MAX_SIMULATION_DT >=
+            syncAi.autoRivalState.targetThinkSeconds
+        ) {
+          break;
+        }
+        syncAi = stepSimulation(syncAi, {}, MAX_SIMULATION_DT);
+      }
+      expect(syncAi.players.player1.hearts).toBe(1);
+      expect(syncAi.players.player2.hearts).toBe(1);
+
+      const simultaneousAiDraw = stepSimulation(syncAi, {}, MAX_SIMULATION_DT, {
+        player1: 3,
+      });
+      expect(simultaneousAiDraw.status).toBe('FINISHED');
+      expect(simultaneousAiDraw.finishReason).toBe('DRAW');
+      expect(simultaneousAiDraw.winnerId).toBeNull();
+      expect(simultaneousAiDraw.players.player1.status).toBe('ELIMINATED');
+      expect(simultaneousAiDraw.players.player2.status).toBe('ELIMINATED');
     });
   });
 });

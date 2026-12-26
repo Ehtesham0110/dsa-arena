@@ -90,7 +90,7 @@ function isValidDifficulty(value: unknown): value is Difficulty {
 }
 
 function isValidOutcome(value: unknown): value is MatchOutcome {
-  return value === 'WIN' || value === 'LOSS';
+  return value === 'WIN' || value === 'LOSS' || value === 'DRAW';
 }
 
 function parseQuestionOutcomes(raw: unknown): readonly MatchQuestionOutcome[] | undefined {
@@ -340,6 +340,8 @@ function parseStats(raw: unknown): ProgressionStats | null {
     return null;
   }
   const obj = raw as Partial<Record<keyof ProgressionStats, unknown>>;
+  // Backward-compatible v1 migration: older saved v1 stats lack `draws`, default to 0 if wins + losses === totalMatches
+  const draws = obj.draws === undefined ? 0 : obj.draws;
   if (
     typeof obj.totalMatches !== 'number' ||
     !isNonNegativeInteger(obj.totalMatches) ||
@@ -347,7 +349,9 @@ function parseStats(raw: unknown): ProgressionStats | null {
     !isNonNegativeInteger(obj.wins) ||
     typeof obj.losses !== 'number' ||
     !isNonNegativeInteger(obj.losses) ||
-    obj.wins + obj.losses !== obj.totalMatches ||
+    typeof draws !== 'number' ||
+    !isNonNegativeInteger(draws) ||
+    obj.wins + obj.losses + draws !== obj.totalMatches ||
     typeof obj.totalGatesCleared !== 'number' ||
     !isNonNegativeInteger(obj.totalGatesCleared) ||
     typeof obj.totalQuestionsAttempted !== 'number' ||
@@ -363,6 +367,7 @@ function parseStats(raw: unknown): ProgressionStats | null {
     totalMatches: obj.totalMatches,
     wins: obj.wins,
     losses: obj.losses,
+    draws,
     totalGatesCleared: obj.totalGatesCleared,
     totalQuestionsAttempted: obj.totalQuestionsAttempted,
     totalCorrectAnswers: obj.totalCorrectAnswers,
@@ -381,12 +386,14 @@ function deriveStatsFromHistory(
   }
   let wins = 0;
   let losses = 0;
+  let draws = 0;
   let totalGatesCleared = 0;
   let totalQuestionsAttempted = 0;
   let totalCorrectAnswers = 0;
 
   for (const rec of history) {
     if (rec.result === 'WIN') wins += 1;
+    else if (rec.result === 'DRAW') draws += 1;
     else losses += 1;
     totalGatesCleared += rec.gatesCleared;
     totalQuestionsAttempted += rec.questionsAttempted;
@@ -397,6 +404,7 @@ function deriveStatsFromHistory(
     totalMatches: history.length,
     wins,
     losses,
+    draws,
     totalGatesCleared,
     totalQuestionsAttempted,
     totalCorrectAnswers,
@@ -617,6 +625,7 @@ export function buildCompletedMatchInput(
     matchId: snapshot.matchId,
     completedAt: snapshot.completedAt ?? fallbackCompletedAt,
     matchStatus: snapshot.status,
+    finishReason: snapshot.finishReason,
     winnerId: snapshot.winnerId,
     localPlayerId,
     mode: snapshot.initialPlayer2Mode,

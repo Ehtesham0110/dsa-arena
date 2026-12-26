@@ -51,25 +51,55 @@ function createMemoryStorage(initial: Record<string, string> = {}): StorageLike 
   };
 }
 
+function cleanInputForPlayer(
+  store: ReturnType<typeof createMatchStore>,
+  playerId: 'player1' | 'player2',
+) {
+  const r = store.getRenderSnapshot();
+  const p = r.players[playerId];
+  const staticObs = r.track.obstacles.find(
+    (o) =>
+      o.kind !== 'MOVING_BARRIER' &&
+      o.z < p.position.z &&
+      p.position.z - o.z < 3.6,
+  );
+  const movingObs = r.track.obstacles.find(
+    (o) =>
+      o.kind === 'MOVING_BARRIER' &&
+      o.z < p.position.z &&
+      p.position.z - o.z < 3.6,
+  );
+  return {
+    forward: true,
+    slide: staticObs?.kind === 'OVERHEAD_BARRIER',
+    left: movingObs !== undefined,
+    right: false,
+    jump: p.isGrounded && staticObs?.kind === 'STATIC_HURDLE',
+  };
+}
+
 function advancePlayerToCheckpoint(
   store: ReturnType<typeof createMatchStore>,
   playerId: 'player1' | 'player2',
 ): void {
-  for (let i = 0; i < 120; i += 1) {
+  for (let i = 0; i < 140; i += 1) {
     const snap = store.getUiSnapshot();
     if (snap.status === 'FINISHED' || snap.players[playerId].status === 'AT_CHECKPOINT') {
       return;
     }
-    store.step(0.05);
+    store.step(0.05, { [playerId]: cleanInputForPlayer(store, playerId) });
   }
 }
 
-function advanceUntilFinished(store: ReturnType<typeof createMatchStore>): void {
-  for (let i = 0; i < 160; i += 1) {
+function advanceUntilFinished(
+  store: ReturnType<typeof createMatchStore>,
+  driverPlayerId: 'player1' | 'player2' = 'player1',
+): void {
+  for (let i = 0; i < 180; i += 1) {
     if (store.getUiSnapshot().status === 'FINISHED') {
       return;
     }
-    store.step(0.05);
+    store.step(0.05, { [driverPlayerId]: cleanInputForPlayer(store, driverPlayerId) });
   }
 }
 
@@ -129,6 +159,7 @@ describe('Milestone 3.6: Topic-Wise Learning Analytics & Post-Race Feedback', ()
         : PUZZLE_ARRAYS.correctOptionIndex;
     const p1G2Wrong = p1G2Correct === 0 ? 1 : 0;
     match.submitAnswer('player1', p1G2Wrong);
+    for (let i = 0; i < 16; i += 1) match.step(0.05);
     match.submitAnswer('player1', p1G2Correct);
 
     advanceUntilFinished(match);
@@ -224,7 +255,7 @@ describe('Milestone 3.6: Topic-Wise Learning Analytics & Post-Race Feedback', ()
         ? PUZZLE_ARRAYS.correctOptionIndex
         : PUZZLE_TREES.correctOptionIndex,
     );
-    advanceUntilFinished(match);
+    advanceUntilFinished(match, 'player2');
 
     const finished = match.getUiSnapshot();
     const res = progStore.recordMatchSnapshot(finished);
@@ -416,35 +447,27 @@ describe('Milestone 3.6: Topic-Wise Learning Analytics & Post-Race Feedback', ()
       seed: 55,
     });
 
-    matchStore.setPlayerInput('player1', { forward: true });
-    for (let i = 0; i < 120; i += 1) {
-      if (matchStore.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT') break;
-      matchStore.step(0.05);
-    }
+    advancePlayerToCheckpoint(matchStore, 'player1');
     const g1 = matchStore.getUiSnapshot().players.player1.activePuzzle!;
     if (g1.id === PUZZLE_TREES.id) {
       matchStore.submitAnswer('player1', 0); // wrong on Trees
+      for (let i = 0; i < 16; i += 1) matchStore.step(0.05);
       matchStore.submitAnswer('player1', PUZZLE_TREES.correctOptionIndex);
     } else {
       matchStore.submitAnswer('player1', PUZZLE_ARRAYS.correctOptionIndex);
     }
 
-    for (let i = 0; i < 120; i += 1) {
-      if (matchStore.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT') break;
-      matchStore.step(0.05);
-    }
+    advancePlayerToCheckpoint(matchStore, 'player1');
     const g2 = matchStore.getUiSnapshot().players.player1.activePuzzle!;
     if (g2.id === PUZZLE_TREES.id) {
       matchStore.submitAnswer('player1', 0); // wrong on Trees
+      for (let i = 0; i < 16; i += 1) matchStore.step(0.05);
       matchStore.submitAnswer('player1', PUZZLE_TREES.correctOptionIndex);
     } else {
       matchStore.submitAnswer('player1', PUZZLE_ARRAYS.correctOptionIndex);
     }
 
-    for (let i = 0; i < 120; i += 1) {
-      if (matchStore.getUiSnapshot().status === 'FINISHED') break;
-      matchStore.step(0.05);
-    }
+    advanceUntilFinished(matchStore, 'player1');
 
     const finishedSnap = matchStore.getUiSnapshot();
     expect(finishedSnap.status).toBe('FINISHED');

@@ -151,7 +151,9 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
 
     const speed = Math.abs(player.velocityZ);
     const isAirborne = !player.isGrounded;
-    const isMoving = player.status === 'RACING' && speed > 0.1 && !isAirborne;
+    const isEliminated = player.status === 'ELIMINATED';
+    const isSliding = !isEliminated && player.status === 'RACING' && player.slideRemainingSeconds > 0;
+    const isMoving = !isEliminated && !isSliding && player.status === 'RACING' && speed > 0.1 && !isAirborne;
     const isFinished = player.status === 'FINISHED';
 
     if (isMoving) {
@@ -160,27 +162,43 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
 
     const damp = 1 - Math.exp(-14 * Math.min(delta, 0.05));
 
-    // Leg & arm poses: jumping tuck vs running stride vs idle
-    const targetLeftLeg = isAirborne
-      ? 0.42
-      : isMoving
-        ? Math.sin(stridePhaseRef.current) * 0.65
-        : 0;
-    const targetRightLeg = isAirborne
-      ? -0.35
-      : isMoving
-        ? -Math.sin(stridePhaseRef.current) * 0.65
-        : 0;
-    const targetLeftArm = isAirborne
-      ? -0.85
-      : isMoving
-        ? -Math.sin(stridePhaseRef.current) * 0.55
-        : 0;
-    const targetRightArm = isAirborne
-      ? -0.85
-      : isMoving
-        ? Math.sin(stridePhaseRef.current) * 0.55
-        : 0;
+    // Leg & arm poses: eliminated sprawl vs low slide vs jumping tuck vs running stride
+    const targetLeftLeg = isEliminated
+      ? 0.25
+      : isSliding
+        ? 0.72
+        : isAirborne
+          ? 0.42
+          : isMoving
+            ? Math.sin(stridePhaseRef.current) * 0.65
+            : 0;
+    const targetRightLeg = isEliminated
+      ? -0.2
+      : isSliding
+        ? 0.35
+        : isAirborne
+          ? -0.35
+          : isMoving
+            ? -Math.sin(stridePhaseRef.current) * 0.65
+            : 0;
+    const targetLeftArm = isEliminated
+      ? -0.4
+      : isSliding
+        ? -0.68
+        : isAirborne
+          ? -0.85
+          : isMoving
+            ? -Math.sin(stridePhaseRef.current) * 0.55
+            : 0;
+    const targetRightArm = isEliminated
+      ? 0.35
+      : isSliding
+        ? -0.48
+        : isAirborne
+          ? -0.85
+          : isMoving
+            ? Math.sin(stridePhaseRef.current) * 0.55
+            : 0;
 
     if (leftLegRef.current && rightLegRef.current) {
       leftLegRef.current.rotation.x = THREE.MathUtils.lerp(
@@ -210,7 +228,11 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
 
     if (bodyGroupRef.current) {
       let targetBob = 0;
-      if (isMoving) {
+      if (isEliminated) {
+        targetBob = 0.28;
+      } else if (isSliding) {
+        targetBob = 0.04;
+      } else if (isMoving) {
         targetBob = Math.abs(Math.sin(stridePhaseRef.current)) * 0.08;
       } else if (isFinished) {
         targetBob = Math.abs(Math.sin(state.clock.elapsedTime * 7)) * 0.28;
@@ -221,7 +243,7 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
         damp,
       );
 
-      // Brief landing squash + stagger tilt
+      // Brief landing squash + crouch slide compression + stagger tilt + elimination topple
       const timeSinceLand =
         player.lastLandedAtSeconds !== null
           ? render.elapsedSeconds - player.lastLandedAtSeconds
@@ -231,12 +253,17 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
           ? (1 - timeSinceLand / 0.22) * 0.16
           : 0;
 
-      const targetScaleY = isAirborne ? 1.07 : 1 - squashAmount;
-      const targetScaleXZ = isAirborne ? 0.95 : 1 + squashAmount * 0.6;
+      const targetScaleY = isSliding ? 0.56 : isAirborne ? 1.07 : 1 - squashAmount;
+      const targetScaleXZ = isSliding ? 1.04 : isAirborne ? 0.95 : 1 + squashAmount * 0.6;
       bodyGroupRef.current.scale.set(targetScaleXZ, targetScaleY, targetScaleXZ);
       bodyGroupRef.current.rotation.x = THREE.MathUtils.lerp(
         bodyGroupRef.current.rotation.x,
-        isStaggered ? 0.22 : isAirborne ? -0.1 : 0,
+        isEliminated ? 0.2 : isSliding ? 0.78 : isStaggered ? 0.22 : isAirborne ? -0.1 : 0,
+        damp,
+      );
+      bodyGroupRef.current.rotation.z = THREE.MathUtils.lerp(
+        bodyGroupRef.current.rotation.z,
+        isEliminated ? (isPlayer1 ? 1.48 : -1.48) : 0,
         damp,
       );
     }
@@ -315,6 +342,7 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
     }
 
     if (markerRef.current) {
+      markerRef.current.visible = !isEliminated;
       markerRef.current.rotation.y += delta * 1.8;
       markerRef.current.position.y =
         2.65 + Math.sin(state.clock.elapsedTime * 3.5 + (isPlayer1 ? 0 : 1.5)) * 0.08;

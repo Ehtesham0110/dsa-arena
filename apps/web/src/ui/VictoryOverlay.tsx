@@ -21,14 +21,22 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
   const snapshot = useMatchSnapshot();
   const progression = useProgressionSnapshot();
 
-  if (snapshot.status !== 'FINISHED' || !snapshot.winnerId) {
+  if (snapshot.status !== 'FINISHED') {
     return null;
   }
 
+  const isDraw = snapshot.finishReason === 'DRAW';
+  if (!isDraw && !snapshot.winnerId) {
+    return null;
+  }
+
+  const isElimination = snapshot.finishReason === 'ELIMINATION';
   const localPlayerId = snapshot.localPlayerId;
-  const winner = snapshot.players[snapshot.winnerId];
-  const isP1Winner = snapshot.winnerId === 'player1';
-  const isLocalWinner = snapshot.winnerId === localPlayerId;
+  const winnerId = snapshot.winnerId;
+  const winner = winnerId ? snapshot.players[winnerId] : null;
+  const loser = winnerId ? snapshot.players[getOpponentPlayerId(winnerId)] : null;
+  const isP1Winner = winnerId === 'player1';
+  const isLocalWinner = winnerId !== null && winnerId === localPlayerId;
 
   // Use the persisted record when App has already recorded this match, or derive
   // deterministically via the pure progression processor if rendered standalone.
@@ -45,7 +53,7 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
   const outcome =
     recordedMatch?.result ??
     derivedPreview?.record?.result ??
-    (isLocalWinner ? 'WIN' : 'LOSS');
+    (isDraw ? 'DRAW' : isLocalWinner ? 'WIN' : 'LOSS');
   const xpBreakdown = recordedMatch?.xpBreakdown ?? derivedPreview?.xpBreakdown ?? null;
   const levelProgress = recordedMatch
     ? progression.levelProgress
@@ -91,25 +99,51 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
     matchStore.reset();
   };
 
+  const cardThemeClass = isDraw
+    ? 'victory-card--draw'
+    : isP1Winner
+      ? 'victory-card--p1'
+      : 'victory-card--p2';
+  const outcomePillClass =
+    outcome === 'WIN' ? 'is-win' : outcome === 'DRAW' ? 'is-draw' : 'is-loss';
+  const kickerText = isDraw
+    ? 'MUTUAL ELIMINATION'
+    : isElimination
+      ? 'KNOCKOUT ELIMINATION'
+      : 'MATCH COMPLETE';
+  const titleText = isDraw
+    ? 'Mutual Elimination — Draw!'
+    : `${winner!.label} Wins!`;
+  const difficultyBadge = <strong>{snapshot.difficulty.toUpperCase()}</strong>;
+
   return (
     <div className="victory-backdrop" role="dialog" aria-modal="true" data-testid="victory-overlay">
-      <div className={`victory-card victory-card--${isP1Winner ? 'p1' : 'p2'}`}>
+      <div className={`victory-card ${cardThemeClass}`}>
         <div className="victory-top-badges">
-          <div className="victory-kicker">MATCH COMPLETE</div>
+          <div className="victory-kicker">{kickerText}</div>
           <span
-            className={`victory-outcome-pill ${
-              outcome === 'WIN' ? 'is-win' : 'is-loss'
-            }`}
+            className={`victory-outcome-pill ${outcomePillClass}`}
             data-testid="victory-outcome"
           >
             {outcome}
           </span>
         </div>
 
-        <h1 className="victory-title">{winner.label} Wins!</h1>
+        <h1 className="victory-title">{titleText}</h1>
         <p className="victory-subtitle">
-          Finished in {formatFinishTime(winner.finishTimeSeconds)} · Difficulty:{' '}
-          <strong>{snapshot.difficulty.toUpperCase()}</strong>
+          {isDraw ? (
+            <>Both racers lost all 3 hearts · Difficulty: {difficultyBadge}</>
+          ) : isElimination && loser ? (
+            <>
+              {loser.label} eliminated (0/{loser.maxHearts} hearts) · Difficulty:{' '}
+              {difficultyBadge}
+            </>
+          ) : (
+            <>
+              Finished in {formatFinishTime(winner?.finishTimeSeconds ?? null)} · Difficulty:{' '}
+              {difficultyBadge}
+            </>
+          )}
         </p>
 
         {xpBreakdown ? (
@@ -269,7 +303,17 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
             </div>
             <div className="victory-stat-row">
               <span>Finish Time</span>
-              <strong>{formatFinishTime(localPlayer.finishTimeSeconds)}</strong>
+              <strong>
+                {localPlayer.status === 'ELIMINATED'
+                  ? 'Eliminated'
+                  : formatFinishTime(localPlayer.finishTimeSeconds)}
+              </strong>
+            </div>
+            <div className="victory-stat-row">
+              <span>Hearts</span>
+              <strong>
+                {localPlayer.hearts}/{localPlayer.maxHearts}
+              </strong>
             </div>
             <div className="victory-stat-row">
               <span>Gates Cleared</span>
@@ -293,7 +337,17 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
             </div>
             <div className="victory-stat-row">
               <span>Finish Time</span>
-              <strong>{formatFinishTime(opponentPlayer.finishTimeSeconds)}</strong>
+              <strong>
+                {opponentPlayer.status === 'ELIMINATED'
+                  ? 'Eliminated'
+                  : formatFinishTime(opponentPlayer.finishTimeSeconds)}
+              </strong>
+            </div>
+            <div className="victory-stat-row">
+              <span>Hearts</span>
+              <strong>
+                {opponentPlayer.hearts}/{opponentPlayer.maxHearts}
+              </strong>
             </div>
             <div className="victory-stat-row">
               <span>Gates Cleared</span>

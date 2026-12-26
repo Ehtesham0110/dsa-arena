@@ -97,27 +97,53 @@ describe('Milestone 3.5.2: App-level matchStore -> progressionStore wiring', () 
     return { matchStore, progressionStore, PROGRESSION_STORAGE_KEY, cleanup };
   }
 
+  function cleanInputForPlayer(
+    matchStore: Awaited<ReturnType<typeof mountAppEffect>>['matchStore'],
+    playerId: 'player1' | 'player2',
+  ) {
+    const r = matchStore.getRenderSnapshot();
+    const p = r.players[playerId];
+    const staticObs = r.track.obstacles.find(
+      (o) =>
+        o.kind !== 'MOVING_BARRIER' &&
+        o.z < p.position.z &&
+        p.position.z - o.z < 3.6,
+    );
+    const movingObs = r.track.obstacles.find(
+      (o) =>
+        o.kind === 'MOVING_BARRIER' &&
+        o.z < p.position.z &&
+        p.position.z - o.z < 3.6,
+    );
+    return {
+      forward: true,
+      slide: staticObs?.kind === 'OVERHEAD_BARRIER',
+      left: movingObs !== undefined,
+      right: false,
+      jump: p.isGrounded && staticObs?.kind === 'STATIC_HURDLE',
+    };
+  }
+
   function finishSingleCheckpointRace(
     matchStore: Awaited<ReturnType<typeof mountAppEffect>>['matchStore'],
   ): void {
-    matchStore.setPlayerInput('player1', { forward: true });
     for (let i = 0; i < 120; i += 1) {
       const snap = matchStore.getUiSnapshot();
       if (snap.status === 'FINISHED' || snap.players.player1.status === 'AT_CHECKPOINT') {
         break;
       }
-      matchStore.step(0.05);
+      matchStore.step(0.05, { player1: cleanInputForPlayer(matchStore, 'player1') });
     }
     expect(matchStore.getUiSnapshot().players.player1.status).toBe('AT_CHECKPOINT');
     const ans = matchStore.submitAnswer('player1', 0);
     expect(ans.accepted).toBe(true);
     expect(ans.correct).toBe(true);
 
-    for (let i = 0; i < 120; i += 1) {
+    for (let i = 0; i < 140; i += 1) {
       if (matchStore.getUiSnapshot().status === 'FINISHED') {
         break;
       }
-      matchStore.step(0.05);
+      matchStore.step(0.05, { player1: cleanInputForPlayer(matchStore, 'player1') });
     }
     expect(matchStore.getUiSnapshot().status).toBe('FINISHED');
   }
@@ -172,6 +198,69 @@ describe('Milestone 3.5.2: App-level matchStore -> progressionStore wiring', () 
       expect(progListener).toHaveBeenCalledTimes(1);
       expect(progressionStore.getState().totalXp).toBe(90);
       expect(progressionStore.getState().history).toHaveLength(1);
+    } finally {
+      unsubProg();
+    }
+  });
+
+  it('records a single DRAW entry (never two wins or losses) when App subscription observes simultaneous same-tick elimination', async () => {
+    const { matchStore, progressionStore } = await mountAppEffect();
+    matchStore.initialize({
+      checkpointCount: 1,
+      player2Mode: 'LOCAL_HUMAN',
+      adaptiveDifficulty: { explicitDifficulty: 'medium' },
+      puzzlePool: [TEST_PUZZLE],
+      seed: 91,
+    });
+
+    const progListener = vi.fn();
+    const unsubProg = progressionStore.subscribe(progListener);
+
+    try {
+      for (let i = 0; i < 120; i += 1) {
+        const snap = matchStore.getUiSnapshot();
+        if (
+          snap.players.player1.status === 'AT_CHECKPOINT' &&
+          snap.players.player2.status === 'AT_CHECKPOINT'
+        ) {
+          break;
+        }
+        matchStore.step(0.05, {
+          player1: cleanInputForPlayer(matchStore, 'player1'),
+          player2: cleanInputForPlayer(matchStore, 'player2'),
+        });
+      }
+
+      matchStore.step(0.05, undefined, { player1: 1, player2: 1 });
+      for (let i = 0; i < 16; i += 1) matchStore.step(0.05);
+      matchStore.step(0.05, undefined, { player1: 2, player2: 2 });
+      for (let i = 0; i < 16; i += 1) matchStore.step(0.05);
+
+      // Simultaneous 3rd wrong answers inside matchStore.step
+      matchStore.step(0.05, undefined, { player1: 3, player2: 3 });
+
+      const finalSnap = matchStore.getUiSnapshot();
+      expect(finalSnap.status).toBe('FINISHED');
+      expect(finalSnap.finishReason).toBe('DRAW');
+      expect(finalSnap.winnerId).toBeNull();
+
+      expect(progListener).toHaveBeenCalledTimes(1);
+      expect(progressionStore.getState().history).toHaveLength(1);
+      expect(progressionStore.getState().history[0]).toMatchObject({
+        matchId: finalSnap.matchId,
+        result: 'DRAW',
+        xpAwarded: 30,
+      });
+      expect(progressionStore.getState().stats).toEqual({
+        totalMatches: 1,
+        wins: 0,
+        losses: 0,
+        draws: 1,
+        totalGatesCleared: 0,
+        totalQuestionsAttempted: 3,
+        totalCorrectAnswers: 0,
+        accuracyPercent: 0,
+      });
     } finally {
       unsubProg();
     }

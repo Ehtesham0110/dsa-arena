@@ -29,7 +29,9 @@ export interface PuzzleValidationResult {
 
 export type MatchStatus = 'RACING' | 'FINISHED';
 
-export type PlayerStatus = 'RACING' | 'AT_CHECKPOINT' | 'FINISHED';
+export type MatchFinishReason = 'RACE_FINISH' | 'ELIMINATION' | 'DRAW';
+
+export type PlayerStatus = 'RACING' | 'AT_CHECKPOINT' | 'FINISHED' | 'ELIMINATED';
 
 export type CheckpointGateStatus = 'LOCKED' | 'UNLOCKED';
 
@@ -102,13 +104,13 @@ export interface Vec3 {
 
 export interface PlayerInput {
   readonly forward: boolean;
-  readonly backward: boolean;
+  readonly slide: boolean;
   readonly left: boolean;
   readonly right: boolean;
   readonly jump?: boolean;
 }
 
-export type ObstacleKind = 'STATIC_HURDLE' | 'MOVING_BARRIER';
+export type ObstacleKind = 'STATIC_HURDLE' | 'MOVING_BARRIER' | 'OVERHEAD_BARRIER';
 
 export interface TrackObstacle {
   readonly id: string;
@@ -118,6 +120,8 @@ export interface TrackObstacle {
   /** Offset from each player's lane center X so both lanes share identical layouts. */
   readonly laneOffsetX: number;
   readonly width: number;
+  /** Optional bottom clearance height for overhead obstacles (defaults to 0). */
+  readonly minY?: number;
   readonly height: number;
   readonly depth: number;
   /** Optional horizontal oscillation parameters synchronized to match elapsedSeconds. */
@@ -137,7 +141,9 @@ export interface TrackConfig {
   readonly laneCenters: Readonly<Record<PlayerId, number>>;
   readonly laneHalfWidth: number;
   readonly forwardSpeed: number;
-  readonly backwardSpeed: number;
+  readonly slideSpeedMultiplier: number;
+  readonly slideDurationSeconds: number;
+  readonly slideCooldownSeconds: number;
   readonly strafeSpeed: number;
   readonly jumpVelocity: number;
   readonly gravity: number;
@@ -187,10 +193,14 @@ export interface PlayerState {
   readonly velocityY: number;
   readonly velocityZ: number;
   readonly isGrounded: boolean;
+  readonly slideRemainingSeconds: number;
+  readonly slideCooldownRemainingSeconds: number;
   readonly staggerRemainingSeconds: number;
   readonly invulnerableRemainingSeconds: number;
   readonly lastLandedAtSeconds: number | null;
   readonly lastHitAtSeconds: number | null;
+  readonly hearts: number;
+  readonly maxHearts: number;
   readonly status: PlayerStatus;
   readonly currentCheckpointIndex: number;
   readonly checkpoints: readonly PlayerCheckpointState[];
@@ -206,6 +216,8 @@ export interface MatchConfig {
 
 export interface MatchState {
   readonly status: MatchStatus;
+  readonly finishReason: MatchFinishReason | null;
+  readonly seed: number;
   readonly elapsedSeconds: number;
   readonly difficulty: Difficulty;
   readonly player2Mode: Player2Mode;
@@ -219,6 +231,7 @@ export interface MatchState {
 
 export type SubmitAnswerRejectReason =
   | 'MATCH_FINISHED'
+  | 'PLAYER_ELIMINATED'
   | 'NOT_AT_CHECKPOINT'
   | 'ALREADY_UNLOCKED'
   | 'INVALID_OPTION'
@@ -231,8 +244,11 @@ export interface SubmitAnswerResult {
   readonly accepted: boolean;
   readonly correct: boolean;
   readonly unlockedCheckpointIndex: number | null;
+  readonly eliminated?: boolean;
   readonly reason?: SubmitAnswerRejectReason;
 }
+
+export type TickAnswerSubmissions = Partial<Record<PlayerId, number>>;
 
 export interface CreateMatchOptions {
   readonly checkpointCount?: number;
@@ -241,5 +257,6 @@ export interface CreateMatchOptions {
   readonly timeoutPolicy?: TimeoutPolicy;
   readonly autoRival?: Partial<AutoRivalConfig>;
   readonly puzzlePool?: readonly PuzzleDefinition[];
+  readonly excludePuzzleIds?: readonly string[];
   readonly seed?: number;
 }

@@ -72,10 +72,18 @@ describe('Milestone 4.4C: Cinematic Camera & Competitive Feedback', () => {
     // Start symmetrical between P1 (-3.5) and P2 (+3.5) -> near center X = 0
     expect(Math.abs(startRes.targets.cameraPosition.x)).toBeLessThan(0.25);
 
-    // Advance ONLY Player 1 ~22m down the bridge while Player 2 waits near start
-    store.setPlayerInput('player1', { forward: true });
+    // Advance ONLY Player 1 ~22m down the bridge (jumping Hurdle 1) while Player 2 waits near start
     for (let i = 0; i < 40; i++) {
-      store.step(0.05);
+      const p1 = store.getRenderSnapshot().players.player1;
+      store.step(0.05, {
+        player1: {
+          forward: true,
+          slide: false,
+          left: false,
+          right: false,
+          jump: p1.isGrounded && p1.position.z <= -13 && p1.position.z >= -16,
+        },
+      });
       const stepRes = stepCinematicCameraState(camState, store.renderRef.current, 0.05, (i + 1) * 0.05);
       camState = stepRes.nextState;
     }
@@ -125,14 +133,20 @@ describe('Milestone 4.4C: Cinematic Camera & Competitive Feedback', () => {
     // Settled cleanly before recovery finishes
     expect(camState.collisionImpulseRemaining).toBe(0);
 
-    // 2. Continue to Gate 1 (AT_CHECKPOINT) and verify checkpoint focus rises
+    // 2. Continue to Gate 1 (AT_CHECKPOINT) by jumping over Hurdle 1 and verify checkpoint focus rises
     for (let i = 0; i < 120; i++) {
+      const p1 = store.getRenderSnapshot().players.player1;
+      store.setPlayerInput('player1', {
+        forward: true,
+        jump: p1.isGrounded && p1.staggerRemainingSeconds <= 0 && p1.position.z <= -13 && p1.position.z >= -17,
+      });
       store.step(0.05);
       camState = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 3 + i * 0.05).nextState;
       if (store.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT' && i > 40) {
         break;
       }
     }
+    store.setPlayerInput('player1', { forward: false, jump: false });
     // Pump a few frames at checkpoint to measure smooth checkpoint focus blend
     for (let i = 0; i < 20; i++) {
       camState = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 10 + i * 0.05).nextState;
@@ -150,8 +164,28 @@ describe('Milestone 4.4C: Cinematic Camera & Competitive Feedback', () => {
 
     // 4. Finish celebration camera response & clean rematch reset
     for (let i = 0; i < 600; i++) {
+      const p1Render = store.getRenderSnapshot().players.player1;
+      const obstacles = store.getRenderSnapshot().track.obstacles;
+      const upcoming = obstacles.find(
+        (o) =>
+          o.z < p1Render.position.z &&
+          p1Render.position.z - o.z < 3.6 &&
+          o.kind !== 'MOVING_BARRIER',
+      );
+      const moving = obstacles.find(
+        (o) =>
+          o.kind === 'MOVING_BARRIER' &&
+          o.z < p1Render.position.z &&
+          p1Render.position.z - o.z < 3.6,
+      );
       store.step(0.05, {
-        player1: { forward: true, backward: false, left: false, right: false, jump: false },
+        player1: {
+          forward: true,
+          slide: upcoming?.kind === 'OVERHEAD_BARRIER',
+          left: moving !== undefined,
+          right: false,
+          jump: p1Render.isGrounded && upcoming?.kind === 'STATIC_HURDLE',
+        },
       });
       if (store.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT') {
         const pid = store.getUiSnapshot().players.player1.activePuzzle!.id;

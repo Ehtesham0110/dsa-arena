@@ -1,20 +1,23 @@
-import { submitPuzzleAnswer } from './commands';
+import { applyPlayerAnswerSubmission, resolveMatchOutcomeState } from './commands';
 import {
+  AUTO_RIVAL_ACCURACY_BY_DIFFICULTY,
   DEFAULT_AUTO_RIVAL_CONFIG,
   DEFAULT_CHECKPOINT_COUNT,
   DEFAULT_TIMEOUT_POLICY,
   IDLE_INPUT,
   MAX_SIMULATION_DT,
   OBSTACLE_INVULN_SECONDS,
+  OBSTACLE_KNOCKBACK_Z,
   OBSTACLE_STAGGER_SECONDS,
   PLAYER_HITBOX,
+  STARTING_HEARTS,
   createTrackConfig,
   getObstacleLaneOffsetX,
 } from './constants';
 import {
   nextRandom,
-  normalizeSeed,
   randomRange,
+  resolveMatchSeed,
   selectMatchDifficulty,
   selectMatchPuzzles,
 } from './puzzles';
@@ -22,6 +25,7 @@ import type {
   AutoRivalConfig,
   AutoRivalState,
   CreateMatchOptions,
+  Difficulty,
   MatchConfig,
   MatchState,
   Player2Mode,
@@ -30,6 +34,7 @@ import type {
   PlayerInput,
   PlayerState,
   PuzzleDefinition,
+  TickAnswerSubmissions,
   TimeoutPolicy,
 } from './types';
 
@@ -37,17 +42,18 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function resolveAutoRivalConfig(partial?: Partial<AutoRivalConfig>): AutoRivalConfig {
+function resolveAutoRivalConfig(
+  difficulty: Difficulty,
+  partial?: Partial<AutoRivalConfig>,
+): AutoRivalConfig {
   const speedFactor = clamp(
     partial?.speedFactor ?? DEFAULT_AUTO_RIVAL_CONFIG.speedFactor,
     0.1,
     1,
   );
-  const accuracy = clamp(
-    partial?.accuracy ?? DEFAULT_AUTO_RIVAL_CONFIG.accuracy,
-    0,
-    1,
-  );
+  const defaultAccuracy =
+    AUTO_RIVAL_ACCURACY_BY_DIFFICULTY[difficulty] ?? DEFAULT_AUTO_RIVAL_CONFIG.accuracy;
+  const accuracy = clamp(partial?.accuracy ?? defaultAccuracy, 0, 1);
   const minThinkSeconds = Math.max(
     0,
     partial?.minThinkSeconds ?? DEFAULT_AUTO_RIVAL_CONFIG.minThinkSeconds,
@@ -97,10 +103,14 @@ function createInitialPlayerState(
     velocityY: 0,
     velocityZ: 0,
     isGrounded: true,
+    slideRemainingSeconds: 0,
+    slideCooldownRemainingSeconds: 0,
     staggerRemainingSeconds: 0,
     invulnerableRemainingSeconds: 0,
     lastLandedAtSeconds: null,
     lastHitAtSeconds: null,
+    hearts: STARTING_HEARTS,
+    maxHearts: STARTING_HEARTS,
     status: 'RACING',
     currentCheckpointIndex: 0,
     checkpoints: createInitialCheckpoints(puzzles),
@@ -189,6 +199,8 @@ function applyTimeoutPolicy(
       velocityY: 0,
       velocityZ: 0,
       isGrounded: true,
+      slideRemainingSeconds: 0,
+      slideCooldownRemainingSeconds: 0,
       staggerRemainingSeconds: 0,
       invulnerableRemainingSeconds: 0,
       status: 'RACING',
@@ -229,33 +241,61 @@ function stepCheckpointTimer(
     return player;
   }
 
-  // Tick active cooldown first (COOLDOWN_RETRY policy)
+  // Tick active cooldowns:
+  // - TIMED_OUT under COOLDOWN_RETRY pauses the timer briefly, then resets the full clock.
+  // - Wrong-answer debounce cooldown locks rapid retries for 0.75s while keeping the puzzle timer ticking.
   if (cpState.cooldownRemainingSeconds > 0) {
     const nextCooldown = Math.max(0, cpState.cooldownRemainingSeconds - dt);
-    if (nextCooldown === 0 && state.config.timeoutPolicy.mode === 'COOLDOWN_RETRY') {
-      const resetCheckpoint: PlayerCheckpointState = {
+    const isTimeoutCooldown = cpState.feedback.kind === 'TIMED_OUT';
+
+    if (isTimeoutCooldown) {
+      if (nextCooldown === 0 && state.config.timeoutPolicy.mode === 'COOLDOWN_RETRY') {
+        const resetCheckpoint: PlayerCheckpointState = {
+          ...cpState,
+          cooldownRemainingSeconds: 0,
+          timeRemainingSeconds: puzzle.timeLimitSeconds,
+          lastSelectedOptionIndex: null,
+          feedback: {
+            kind: 'NONE',
+            message: '',
+          },
+        };
+        return {
+          ...player,
+          checkpoints: replaceCheckpointAt(player.checkpoints, cpIndex, resetCheckpoint),
+        };
+      }
+
+      const tickingCooldown: PlayerCheckpointState = {
         ...cpState,
-        cooldownRemainingSeconds: 0,
-        timeRemainingSeconds: puzzle.timeLimitSeconds,
-        lastSelectedOptionIndex: null,
-        feedback: {
-          kind: 'NONE',
-          message: '',
-        },
+        cooldownRemainingSeconds: nextCooldown,
       };
       return {
         ...player,
-        checkpoints: replaceCheckpointAt(player.checkpoints, cpIndex, resetCheckpoint),
+        checkpoints: replaceCheckpointAt(player.checkpoints, cpIndex, tickingCooldown),
       };
     }
 
-    const tickingCooldown: PlayerCheckpointState = {
+    const nextTime = Math.max(0, cpState.timeRemainingSeconds - dt);
+    const updatedBase: PlayerCheckpointState = {
       ...cpState,
       cooldownRemainingSeconds: nextCooldown,
+      timeRemainingSeconds: nextTime,
     };
+    if (nextTime === 0) {
+      return applyTimeoutPolicy(
+        state,
+        player,
+        cpIndex,
+        updatedBase,
+        puzzle,
+        state.config.timeoutPolicy,
+      );
+    }
+
     return {
       ...player,
-      checkpoints: replaceCheckpointAt(player.checkpoints, cpIndex, tickingCooldown),
+      checkpoints: replaceCheckpointAt(player.checkpoints, cpIndex, updatedBase),
     };
   }
 
@@ -307,20 +347,41 @@ function stepRacingPlayer(
   const invulnRemaining = Math.max(0, player.invulnerableRemainingSeconds - dt);
   const isStaggered = staggerRemaining > 0;
 
-  // 1. Vertical jump & gravity integration (grounded jump only; no double jump)
+  let slideCooldown = Math.max(0, player.slideCooldownRemainingSeconds - dt);
+  let slideRemaining = Math.max(0, player.slideRemainingSeconds - dt);
+  if (player.slideRemainingSeconds > 0 && slideRemaining === 0) {
+    slideCooldown = Math.max(slideCooldown, track.slideCooldownSeconds);
+  }
+
+  // 1. Vertical jump, timed slide & gravity integration (Jump cancels active slide immediately)
   let nextVelocityY = player.velocityY;
   let nextIsGrounded = player.isGrounded;
   let nextLastLandedAt = player.lastLandedAtSeconds;
 
-  if (Boolean(input.jump) && player.isGrounded && !isStaggered) {
+  if (isStaggered) {
+    if (slideRemaining > 0) {
+      slideCooldown = Math.max(slideCooldown, track.slideCooldownSeconds);
+    }
+    slideRemaining = 0;
+  } else if (Boolean(input.jump) && player.isGrounded) {
+    slideRemaining = 0;
+    slideCooldown = 0;
     nextVelocityY = track.jumpVelocity;
     nextIsGrounded = false;
+  } else if (
+    Boolean(input.slide) &&
+    player.isGrounded &&
+    slideRemaining <= 0 &&
+    slideCooldown <= 0
+  ) {
+    slideRemaining = track.slideDurationSeconds;
   }
 
   let nextY = player.position.y;
   if (!nextIsGrounded || nextVelocityY !== 0) {
+    const prevVy = nextVelocityY;
     nextVelocityY -= track.gravity * dt;
-    nextY = player.position.y + nextVelocityY * dt;
+    nextY = player.position.y + 0.5 * (prevVy + nextVelocityY) * dt;
     if (nextY <= 0) {
       nextY = 0;
       nextVelocityY = 0;
@@ -333,23 +394,24 @@ function stepRacingPlayer(
     }
   }
 
-  // 2. Planar movement (frozen during obstacle hit stagger)
-  const netStrafe = isStaggered ? 0 : (input.right ? 1 : 0) - (input.left ? 1 : 0);
-  const netForward = isStaggered ? 0 : (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
+  let nextSlideRemaining = nextIsGrounded && !isStaggered ? slideRemaining : 0;
+  let nextSlideCooldown = slideCooldown;
+  const isSliding = nextSlideRemaining > 0;
 
-  const effectiveForwardSpeed = track.forwardSpeed * forwardSpeedMultiplier;
-  let velocityZ =
-    netForward > 0
-      ? -effectiveForwardSpeed
-      : netForward < 0
-        ? track.backwardSpeed
-        : 0;
+  // 2. Planar movement (no backward walking; sliding maintains forward glide momentum)
+  const netStrafe = isStaggered ? 0 : (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  const movingForward = !isStaggered && (Boolean(input.forward) || isSliding);
+  const effectiveForwardSpeed =
+    track.forwardSpeed *
+    forwardSpeedMultiplier *
+    (isSliding ? track.slideSpeedMultiplier : 1);
+  let velocityZ = movingForward ? -effectiveForwardSpeed : 0;
 
   const nextX = clamp(player.position.x + netStrafe * track.strafeSpeed * dt, minX, maxX);
   const prevZ = player.position.z;
   let rawNextZ = Math.min(track.startZ, prevZ + velocityZ * dt);
 
-  // 3. Checkpoint gate check (runs BEFORE obstacle recovery; jumping never bypasses locked gates)
+  // 3. Checkpoint gate check (runs BEFORE obstacle recovery; jumping/sliding never bypasses locked gates)
   const cpIndex = player.currentCheckpointIndex;
   if (cpIndex < track.checkpoints.length) {
     const targetCheckpoint = track.checkpoints[cpIndex];
@@ -364,6 +426,8 @@ function stepRacingPlayer(
           velocityY: 0,
           velocityZ: 0,
           isGrounded: true,
+          slideRemainingSeconds: 0,
+          slideCooldownRemainingSeconds: 0,
           staggerRemainingSeconds: 0,
           invulnerableRemainingSeconds: invulnRemaining,
           lastLandedAtSeconds: nextLastLandedAt,
@@ -373,17 +437,25 @@ function stepRacingPlayer(
     }
   }
 
-  // 4. Deterministic swept AABB collision check against obstacles in current segment
+  // 4. Deterministic solid AABB obstacle resolution in current segment:
+  // Solid blocking runs unconditionally (even during invulnerability) so players can never walk through obstacles.
   let nextStagger = staggerRemaining;
   let nextInvuln = invulnRemaining;
   let nextLastHitAt = player.lastHitAtSeconds;
 
-  if (!isStaggered && nextInvuln <= 0 && track.obstacles.length > 0) {
+  if (track.obstacles.length > 0) {
     const sweptMinZ = Math.min(prevZ, rawNextZ) - PLAYER_HITBOX.halfDepth;
     const sweptMaxZ = Math.max(prevZ, rawNextZ) + PLAYER_HITBOX.halfDepth;
     const playerMinX = nextX - PLAYER_HITBOX.halfWidth;
     const playerMaxX = nextX + PLAYER_HITBOX.halfWidth;
+    const playerMinY = nextY;
+    const playerMaxY =
+      nextY + (isSliding ? PLAYER_HITBOX.slideHeight : PLAYER_HITBOX.height);
     const segmentStartZ = resolveSegmentStartZ(state, cpIndex);
+    const segmentEndZ =
+      cpIndex < track.checkpoints.length
+        ? track.checkpoints[cpIndex].z
+        : track.finishZ;
 
     for (const obs of track.obstacles) {
       if (obs.segmentIndex !== cpIndex) {
@@ -403,33 +475,40 @@ function stepRacingPlayer(
         continue;
       }
 
-      if (nextY >= obs.height) {
+      const obsMinY = obs.minY ?? 0;
+      const obsMaxY = obs.height;
+      if (playerMaxY <= obsMinY || playerMinY >= obsMaxY) {
         continue;
       }
 
-      // Collision confirmed: recover safely on the side the player approached from, bounded to segment
-      const segmentEndZ =
-        cpIndex < track.checkpoints.length
-          ? track.checkpoints[cpIndex].z
-          : track.finishZ;
-      const approachingFromBehind = prevZ < obs.z;
+      const approachingFromBehind = prevZ < obs.z - 1e-6;
+      const canTriggerPenalty = !isStaggered && nextInvuln <= 0;
+      const knockbackOffset = canTriggerPenalty ? OBSTACLE_KNOCKBACK_Z : 0;
+
       if (approachingFromBehind) {
         const safeBackRecoveryZ = Math.max(
           segmentEndZ,
-          obs.z - obs.depth / 2 - PLAYER_HITBOX.halfDepth - 0.08,
+          obs.z - obs.depth / 2 - PLAYER_HITBOX.halfDepth - 0.08 - knockbackOffset,
         );
         rawNextZ = Math.min(rawNextZ, safeBackRecoveryZ);
       } else {
         const safeFrontRecoveryZ = Math.min(
           segmentStartZ,
-          obs.z + obs.depth / 2 + PLAYER_HITBOX.halfDepth + 0.08,
+          obs.z + obs.depth / 2 + PLAYER_HITBOX.halfDepth + 0.08 + knockbackOffset,
         );
         rawNextZ = Math.max(rawNextZ, safeFrontRecoveryZ);
       }
+
       velocityZ = 0;
-      nextStagger = OBSTACLE_STAGGER_SECONDS;
-      nextInvuln = OBSTACLE_INVULN_SECONDS;
-      nextLastHitAt = nextElapsedSeconds;
+      if (canTriggerPenalty) {
+        nextStagger = OBSTACLE_STAGGER_SECONDS;
+        nextInvuln = OBSTACLE_INVULN_SECONDS;
+        if (nextSlideRemaining > 0) {
+          nextSlideRemaining = 0;
+          nextSlideCooldown = Math.max(nextSlideCooldown, track.slideCooldownSeconds);
+        }
+        nextLastHitAt = nextElapsedSeconds;
+      }
       break;
     }
   }
@@ -450,6 +529,8 @@ function stepRacingPlayer(
         velocityY: 0,
         velocityZ: 0,
         isGrounded: true,
+        slideRemainingSeconds: 0,
+        slideCooldownRemainingSeconds: 0,
         staggerRemainingSeconds: 0,
         invulnerableRemainingSeconds: nextInvuln,
         lastLandedAtSeconds: nextLastLandedAt,
@@ -468,6 +549,8 @@ function stepRacingPlayer(
       velocityY: nextVelocityY,
       velocityZ,
       isGrounded: nextIsGrounded,
+      slideRemainingSeconds: nextSlideRemaining,
+      slideCooldownRemainingSeconds: nextSlideCooldown,
       staggerRemainingSeconds: nextStagger,
       invulnerableRemainingSeconds: nextInvuln,
       lastLandedAtSeconds: nextLastLandedAt,
@@ -585,8 +668,10 @@ function computeAutoRivalInput(
   const cpIndex = player.currentCheckpointIndex;
 
   let jump = false;
+  let slide = false;
   let left = false;
   let right = false;
+  let underOverhead = false;
   let committedObstacleId = state.autoRivalState.committedObstacleId ?? null;
   let committedTargetOffsetX = state.autoRivalState.committedTargetOffsetX ?? null;
   let activeMovingBarrier:
@@ -612,9 +697,25 @@ function computeAutoRivalInput(
     }
 
     if (
+      obs.kind === 'OVERHEAD_BARRIER' &&
+      distanceAhead >= clearBackThreshold &&
+      distanceAhead <= 4.3 &&
+      player.staggerRemainingSeconds <= 0
+    ) {
+      underOverhead = true;
+      if (
+        player.isGrounded &&
+        player.slideRemainingSeconds <= 0 &&
+        player.slideCooldownRemainingSeconds <= 0
+      ) {
+        slide = true;
+      }
+    }
+
+    if (
       obs.kind === 'STATIC_HURDLE' &&
-      distanceAhead >= 1.5 &&
-      distanceAhead <= 3.6 &&
+      distanceAhead >= 1.2 &&
+      distanceAhead <= 3.3 &&
       player.isGrounded &&
       player.staggerRemainingSeconds <= 0
     ) {
@@ -628,6 +729,10 @@ function computeAutoRivalInput(
     ) {
       activeMovingBarrier = { obs, distanceAhead };
     }
+  }
+
+  if (underOverhead && slide) {
+    jump = false;
   }
 
   if (activeMovingBarrier && player.staggerRemainingSeconds <= 0) {
@@ -666,7 +771,7 @@ function computeAutoRivalInput(
   return {
     input: {
       forward: true,
-      backward: false,
+      slide,
       left,
       right,
       jump,
@@ -680,35 +785,43 @@ function chooseAutoRivalOption(
   puzzle: PuzzleDefinition,
   autoRival: AutoRivalConfig,
   triedOptionIndices: readonly number[],
+  lastSelectedOptionIndex: number | null,
   rngState: number,
-): { readonly optionIndex: number; readonly rngState: number } {
-  const untriedIndices: number[] = [];
+): { readonly optionIndex: number | null; readonly rngState: number } {
+  const allWrongIndices: number[] = [];
   for (let i = 0; i < puzzle.options.length; i += 1) {
-    if (!triedOptionIndices.includes(i)) {
-      untriedIndices.push(i);
+    if (i !== puzzle.correctOptionIndex) {
+      allWrongIndices.push(i);
     }
   }
 
-  // Fallback if every option was somehow exhausted
-  if (untriedIndices.length === 0) {
-    return { optionIndex: puzzle.correctOptionIndex, rngState };
-  }
+  const untriedWrong = allWrongIndices.filter(
+    (idx) => !triedOptionIndices.includes(idx) && idx !== lastSelectedOptionIndex,
+  );
+  const retryableWrong = allWrongIndices.filter(
+    (idx) => idx !== lastSelectedOptionIndex,
+  );
 
   const accuracyRoll = nextRandom(rngState);
   let nextRng = accuracyRoll.rngState;
+  const wantsCorrect = accuracyRoll.value < autoRival.accuracy;
 
-  const wrongUntried = untriedIndices.filter((idx) => idx !== puzzle.correctOptionIndex);
-  const shouldAnswerCorrectly =
-    accuracyRoll.value < autoRival.accuracy || wrongUntried.length === 0;
-
-  if (shouldAnswerCorrectly && untriedIndices.includes(puzzle.correctOptionIndex)) {
+  if (wantsCorrect && puzzle.options[puzzle.correctOptionIndex] !== undefined) {
     return { optionIndex: puzzle.correctOptionIndex, rngState: nextRng };
   }
 
-  const pickRoll = nextRandom(nextRng);
-  nextRng = pickRoll.rngState;
-  const picked = wrongUntried[Math.floor(pickRoll.value * wrongUntried.length)];
-  return { optionIndex: picked, rngState: nextRng };
+  const wrongPool = untriedWrong.length > 0 ? untriedWrong : retryableWrong;
+  if (wrongPool.length > 0) {
+    const pickRoll = nextRandom(nextRng);
+    nextRng = pickRoll.rngState;
+    const picked = wrongPool[Math.floor(pickRoll.value * wrongPool.length)];
+    return { optionIndex: picked, rngState: nextRng };
+  }
+
+  // No non-duplicate wrong option exists (e.g., 2-option puzzle right after guessing
+  // the sole wrong option); defer submission cleanly rather than forcing a correct answer
+  // or triggering an infinite DUPLICATE_SUBMISSION loop.
+  return { optionIndex: null, rngState: nextRng };
 }
 
 function scheduleAutoRivalThink(
@@ -781,9 +894,27 @@ function stepAutoRivalPuzzleAttempt(
     puzzle,
     state.config.autoRival,
     autoState.triedOptionIndices,
+    cpState.lastSelectedOptionIndex,
     nextRng,
   );
   nextRng = choice.rngState;
+
+  if (choice.optionIndex === null) {
+    const rescheduled = scheduleAutoRivalThink(
+      nextRng,
+      {
+        ...state.config.autoRival,
+        minThinkSeconds: Math.max(0.5, state.config.autoRival.minThinkSeconds),
+        maxThinkSeconds: Math.max(0.5, state.config.autoRival.maxThinkSeconds),
+      },
+      autoState.triedOptionIndices,
+    );
+    return {
+      ...state,
+      rngState: rescheduled.rngState,
+      autoRivalState: rescheduled.autoRivalState,
+    };
+  }
 
   const stateWithRng: MatchState = {
     ...state,
@@ -794,8 +925,16 @@ function stepAutoRivalPuzzleAttempt(
     },
   };
 
-  const result = submitPuzzleAnswer(stateWithRng, 'player2', choice.optionIndex);
+  const result = applyPlayerAnswerSubmission(
+    stateWithRng,
+    'player2',
+    choice.optionIndex,
+    { ignoreMatchFinished: true },
+  );
   if (result.accepted && result.correct) {
+    return result.state;
+  }
+  if (result.eliminated) {
     return result.state;
   }
 
@@ -816,32 +955,16 @@ function stepAutoRivalPuzzleAttempt(
   };
 }
 
-function resolveWinner(
-  p1: PlayerState,
-  p2: PlayerState,
-): PlayerId | null {
-  if (p1.status !== 'FINISHED' && p2.status !== 'FINISHED') {
-    return null;
-  }
-  if (p1.status === 'FINISHED' && p2.status !== 'FINISHED') {
-    return 'player1';
-  }
-  if (p2.status === 'FINISHED' && p1.status !== 'FINISHED') {
-    return 'player2';
-  }
-  const t1 = p1.finishTimeSeconds ?? Number.POSITIVE_INFINITY;
-  const t2 = p2.finishTimeSeconds ?? Number.POSITIVE_INFINITY;
-  return t1 <= t2 ? 'player1' : 'player2';
-}
-
 /**
- * Creates a fresh MatchState with match-level adaptive difficulty and shared puzzles.
+ * Creates a fresh MatchState with match-level adaptive difficulty, seeded obstacles, and shared puzzles.
  */
 export function createInitialMatchState(options: CreateMatchOptions = {}): MatchState {
   const checkpointCount = options.checkpointCount ?? DEFAULT_CHECKPOINT_COUNT;
-  const track = createTrackConfig(checkpointCount);
+  const seed = resolveMatchSeed(options.seed);
+  const track = createTrackConfig(checkpointCount, seed);
   const timeoutPolicy = options.timeoutPolicy ?? DEFAULT_TIMEOUT_POLICY;
-  const autoRival = resolveAutoRivalConfig(options.autoRival);
+  const difficulty = selectMatchDifficulty(options.adaptiveDifficulty);
+  const autoRival = resolveAutoRivalConfig(difficulty, options.autoRival);
   const player2Mode: Player2Mode = options.player2Mode ?? 'AUTO_RIVAL';
 
   const config: MatchConfig = {
@@ -851,13 +974,12 @@ export function createInitialMatchState(options: CreateMatchOptions = {}): Match
     track,
   };
 
-  const difficulty = selectMatchDifficulty(options.adaptiveDifficulty);
-  const initialSeed = normalizeSeed(options.seed);
   const puzzleSelection = selectMatchPuzzles(
     difficulty,
     checkpointCount,
     options.puzzlePool,
-    initialSeed,
+    seed,
+    options.excludePuzzleIds,
   );
 
   const players: Record<PlayerId, PlayerState> = {
@@ -879,6 +1001,8 @@ export function createInitialMatchState(options: CreateMatchOptions = {}): Match
 
   return {
     status: 'RACING',
+    finishReason: null,
+    seed,
     elapsedSeconds: 0,
     difficulty,
     player2Mode,
@@ -897,11 +1021,14 @@ export function createInitialMatchState(options: CreateMatchOptions = {}): Match
 
 /**
  * Advances the pure match simulation by `dt` seconds (clamped to MAX_SIMULATION_DT).
+ * Evaluates movement, collisions, checkpoint timers, same-tick submissions, Auto-Rival,
+ * and end-of-tick match outcome resolution (including simultaneous-elimination draws).
  */
 export function stepSimulation(
   state: MatchState,
   inputs: Partial<Record<PlayerId, PlayerInput>>,
   dt: number,
+  answerSubmissions?: TickAnswerSubmissions,
 ): MatchState {
   if (state.status === 'FINISHED' || !Number.isFinite(dt) || dt <= 0) {
     return state;
@@ -973,23 +1100,30 @@ export function stepSimulation(
     },
   };
 
-  // 3. Process Auto-Rival puzzle thinking and submissions through the same answer rules
+  // 3. Apply explicit same-tick submissions without prematurely terminating before AI/other player
+  if (answerSubmissions) {
+    for (const playerId of ['player1', 'player2'] as const) {
+      const optionIndex = answerSubmissions[playerId];
+      if (optionIndex === undefined) {
+        continue;
+      }
+      const res = applyPlayerAnswerSubmission(nextState, playerId, optionIndex, {
+        ignoreMatchFinished: true,
+      });
+      if (res.accepted) {
+        nextState = res.state;
+      }
+    }
+  }
+
+  // 4. Process Auto-Rival puzzle thinking and submissions through the same answer rules
   // Skip on the exact arrival frame so think time stays synchronized with checkpoint timer ticks.
-  if (!p2Move.enteredCheckpoint) {
+  if (!p2Move.enteredCheckpoint && answerSubmissions?.player2 === undefined) {
     nextState = stepAutoRivalPuzzleAttempt(nextState, clampedDt);
   }
 
-  // 4. Resolve match completion if any player crossed the finish line
-  const winnerId = resolveWinner(nextState.players.player1, nextState.players.player2);
-  if (winnerId !== null) {
-    return {
-      ...nextState,
-      status: 'FINISHED',
-      winnerId,
-    };
-  }
-
-  return nextState;
+  // 5. Resolve match outcome once for all events in this tick
+  return resolveMatchOutcomeState(nextState);
 }
 
 /**
@@ -1029,12 +1163,40 @@ export function setPlayer2Mode(state: MatchState, mode: Player2Mode): MatchState
 }
 
 /**
- * Resets a match while preserving current configuration unless overridden.
+ * Resets a match for a rematch with a fresh seed (unless explicitly overridden)
+ * while preserving configuration.
+ *
+ * Determinism vs repeat-avoidance rule:
+ * - Unseeded rematches (`overrides.seed === undefined`) inherit the previous match's puzzle IDs
+ *   as `excludePuzzleIds` (unless overridden) to avoid immediate back-to-back repeats.
+ * - Explicit-seed resets (`overrides.seed` supplied without `overrides.excludePuzzleIds`) omit
+ *   previous-match exclusions so resetting to an explicit seed deterministically reproduces
+ *   `createInitialMatchState({ seed })` regardless of prior match history.
  */
 export function resetMatch(
   state: MatchState,
   overrides: CreateMatchOptions = {},
 ): MatchState {
+  const previousDefaultAcc =
+    AUTO_RIVAL_ACCURACY_BY_DIFFICULTY[state.difficulty] ?? DEFAULT_AUTO_RIVAL_CONFIG.accuracy;
+  const hasCustomAccuracy = state.config.autoRival.accuracy !== previousDefaultAcc;
+  const preservedAutoRival: Partial<AutoRivalConfig> = hasCustomAccuracy
+    ? state.config.autoRival
+    : {
+        speedFactor: state.config.autoRival.speedFactor,
+        minThinkSeconds: state.config.autoRival.minThinkSeconds,
+        maxThinkSeconds: state.config.autoRival.maxThinkSeconds,
+      };
+
+  const hasExplicitSeed =
+    overrides.seed !== undefined && Number.isFinite(overrides.seed);
+  const excludePuzzleIds =
+    overrides.excludePuzzleIds !== undefined
+      ? overrides.excludePuzzleIds
+      : hasExplicitSeed
+        ? undefined
+        : state.puzzles.map((puzzle) => puzzle.id);
+
   return createInitialMatchState({
     checkpointCount: overrides.checkpointCount ?? state.config.checkpointCount,
     player2Mode: overrides.player2Mode ?? state.player2Mode,
@@ -1042,8 +1204,9 @@ export function resetMatch(
       explicitDifficulty: state.difficulty,
     },
     timeoutPolicy: overrides.timeoutPolicy ?? state.config.timeoutPolicy,
-    autoRival: overrides.autoRival ?? state.config.autoRival,
+    autoRival: overrides.autoRival ?? preservedAutoRival,
     puzzlePool: overrides.puzzlePool,
-    seed: overrides.seed ?? state.rngState,
+    excludePuzzleIds,
+    seed: overrides.seed,
   });
 }

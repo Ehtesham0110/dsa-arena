@@ -1,12 +1,13 @@
 import type {
   Difficulty,
+  MatchFinishReason,
   MatchStatus,
   Player2Mode,
   PlayerId,
   PuzzleCategory,
 } from '@dsa-arena/shared';
 
-export type MatchOutcome = 'WIN' | 'LOSS';
+export type MatchOutcome = 'WIN' | 'LOSS' | 'DRAW';
 
 export type EligibleGameMode = Player2Mode;
 
@@ -92,6 +93,7 @@ export interface CompletedMatchInput {
   readonly matchId: string;
   readonly completedAt: string;
   readonly matchStatus: MatchStatus;
+  readonly finishReason?: MatchFinishReason | null;
   readonly winnerId: PlayerId | null;
   readonly localPlayerId?: PlayerId;
   readonly mode: Player2Mode;
@@ -131,6 +133,7 @@ export interface ProgressionStats {
   readonly totalMatches: number;
   readonly wins: number;
   readonly losses: number;
+  readonly draws: number;
   readonly totalGatesCleared: number;
   readonly totalQuestionsAttempted: number;
   readonly totalCorrectAnswers: number;

@@ -9,6 +9,7 @@ import {
   createFinishCelebrationState,
   createLanePathwayState,
   evaluatePathwayGlowAtZ,
+  getTrackRenderKey,
   stepFinishCelebrationState,
   stepLanePathwayState,
 } from './raceAnimations';
@@ -69,6 +70,8 @@ export function RaceTrack({ track }: RaceTrackProps) {
     }
     return items;
   }, [track.finishZ, track.startZ]);
+
+  const obstacleLayoutKey = useMemo(() => getTrackRenderKey(track), [track]);
 
   const archPositionsZ = useMemo(() => {
     const items: number[] = [];
@@ -874,7 +877,7 @@ export function RaceTrack({ track }: RaceTrackProps) {
       </instancedMesh>
 
       {/* Obstacles along both lanes */}
-      <TrackObstacles track={track} />
+      <TrackObstacles key={obstacleLayoutKey} track={track} />
 
       {/* 5 Independent Checkpoint Gates per lane */}
       {track.checkpoints.map((checkpoint) => (

@@ -283,11 +283,6 @@
   text-align: center;
 }
 
-.lobby-stat-item--wide,
-.lobby-stats-grid > .lobby-stat-item:nth-child(4) {
-  grid-column: span 3;
-}
-
 .lobby-stat-label {
   display: block;
   font-size: 9px;
@@ -1318,6 +1313,7 @@
 
 .history-item.is-win { border-left: 3px solid #22c55e; }
 .history-item.is-loss { border-left: 3px solid #f97316; }
+.history-item.is-draw { border-left: 3px solid #38bdf8; }
 
 .history-item-top,
 .history-item-meta,
@@ -1350,6 +1346,11 @@
 .history-result-badge.is-loss {
   background: rgba(249, 115, 22, 0.22);
   color: #fdba74;
+}
+
+.history-result-badge.is-draw {
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
 }
 
 .history-mode-tag,

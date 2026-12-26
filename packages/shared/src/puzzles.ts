@@ -15,6 +15,7 @@ import type {
 } from './types';
 
 const DEFAULT_SEED = 0x5f3759df;
+let nonDeterministicSeedSeq = 0;
 
 /**
  * Pure, deterministic 32-bit PRNG (Mulberry32 step).
@@ -25,6 +26,39 @@ export function normalizeSeed(seed?: number): number {
     return DEFAULT_SEED;
   }
   return Math.trunc(seed) >>> 0;
+}
+
+interface CryptoRandomSource {
+  readonly getRandomValues?: (array: Uint32Array) => Uint32Array;
+}
+
+/**
+ * Produces a fresh non-fixed 32-bit seed for new matches and rematches
+ * when an explicit deterministic seed is not supplied.
+ */
+export function generateFreshSeed(): number {
+  nonDeterministicSeedSeq = (nonDeterministicSeedSeq + 1) >>> 0;
+  let randomBits = 0;
+  const cryptoObj = (globalThis as { readonly crypto?: CryptoRandomSource }).crypto;
+
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    cryptoObj.getRandomValues(buf);
+    randomBits = buf[0] ?? 0;
+  } else {
+    randomBits = Math.floor(Math.random() * 0xffffffff) >>> 0;
+  }
+
+  const timeBits = Math.imul(Date.now() >>> 0, 0x9e3779b1) >>> 0;
+  const mixed = (randomBits ^ timeBits ^ Math.imul(nonDeterministicSeedSeq, 0x85ebca6b)) >>> 0;
+  return mixed === 0 ? DEFAULT_SEED : mixed;
+}
+
+export function resolveMatchSeed(seed?: number): number {
+  if (seed !== undefined && Number.isFinite(seed)) {
+    return normalizeSeed(seed);
+  }
+  return generateFreshSeed();
 }
 
 export function nextRandom(rngState: number): {
@@ -327,6 +361,7 @@ export function selectMatchPuzzles(
   checkpointCount: number,
   puzzlePool: readonly PuzzleDefinition[] = MILESTONE_PUZZLES,
   initialRngState = DEFAULT_SEED,
+  excludePuzzleIds: readonly string[] = [],
 ): { readonly puzzles: readonly PuzzleDefinition[]; readonly rngState: number } {
   if (!Number.isInteger(checkpointCount) || checkpointCount < 1) {
     throw new Error(`checkpointCount must be an integer >= 1, received ${checkpointCount}`);
@@ -336,6 +371,7 @@ export function selectMatchPuzzles(
   const shuffled = shuffleWithRng(puzzlePool, initialRngState);
   const candidates = shuffled.items;
   const usedIds = new Set<string>();
+  const recentIds = new Set<string>(excludePuzzleIds);
   const progression = DIFFICULTY_PROGRESSION[difficulty];
   const selected: PuzzleDefinition[] = [];
 
@@ -349,11 +385,31 @@ export function selectMatchPuzzles(
       candidates.find(
         (p) =>
           !usedIds.has(p.id) &&
+          !recentIds.has(p.id) &&
           p.category === targetCategory &&
           p.difficulty === targetDifficulty,
       ) ??
+      candidates.find(
+        (p) =>
+          !usedIds.has(p.id) &&
+          p.category === targetCategory &&
+          p.difficulty === targetDifficulty,
+      ) ??
+      candidates.find(
+        (p) =>
+          !usedIds.has(p.id) &&
+          !recentIds.has(p.id) &&
+          p.category === targetCategory,
+      ) ??
       candidates.find((p) => !usedIds.has(p.id) && p.category === targetCategory) ??
+      candidates.find(
+        (p) =>
+          !usedIds.has(p.id) &&
+          !recentIds.has(p.id) &&
+          p.difficulty === targetDifficulty,
+      ) ??
       candidates.find((p) => !usedIds.has(p.id) && p.difficulty === targetDifficulty) ??
+      candidates.find((p) => !usedIds.has(p.id) && !recentIds.has(p.id)) ??
       candidates.find((p) => !usedIds.has(p.id)) ??
       candidates[i % candidates.length];
 

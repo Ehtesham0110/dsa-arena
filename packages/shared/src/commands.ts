@@ -1,3 +1,4 @@
+import { WRONG_ANSWER_COOLDOWN_SECONDS } from './constants';
 import { toPublicPuzzlePrompt } from './puzzles';
 import type {
   MatchState,
@@ -7,6 +8,7 @@ import type {
   PublicPuzzlePrompt,
   SubmitAnswerRejectReason,
   SubmitAnswerResult,
+  TickAnswerSubmissions,
 } from './types';
 
 function rejectSubmission(
@@ -18,6 +20,7 @@ function rejectSubmission(
     accepted: false,
     correct: false,
     unlockedCheckpointIndex: null,
+    eliminated: false,
     reason,
   };
 }
@@ -41,18 +44,119 @@ function replacePlayerState(
   };
 }
 
+function freezePlayerOnMatchEnd(player: PlayerState): PlayerState {
+  if (
+    player.velocityY === 0 &&
+    player.velocityZ === 0 &&
+    player.slideRemainingSeconds === 0 &&
+    player.slideCooldownRemainingSeconds === 0 &&
+    player.staggerRemainingSeconds === 0
+  ) {
+    return player;
+  }
+  return {
+    ...player,
+    velocityY: 0,
+    velocityZ: 0,
+    slideRemainingSeconds: 0,
+    slideCooldownRemainingSeconds: 0,
+    staggerRemainingSeconds: 0,
+  };
+}
+
+function resolveFinishLineWinner(
+  p1: PlayerState,
+  p2: PlayerState,
+): PlayerId | null {
+  if (p1.status !== 'FINISHED' && p2.status !== 'FINISHED') {
+    return null;
+  }
+  if (p1.status === 'FINISHED' && p2.status !== 'FINISHED') {
+    return 'player1';
+  }
+  if (p2.status === 'FINISHED' && p1.status !== 'FINISHED') {
+    return 'player2';
+  }
+  const t1 = p1.finishTimeSeconds ?? Number.POSITIVE_INFINITY;
+  const t2 = p2.finishTimeSeconds ?? Number.POSITIVE_INFINITY;
+  return t1 <= t2 ? 'player1' : 'player2';
+}
+
 /**
- * Validates and applies a puzzle answer submission for one player.
- * Unlocks only the answering player's current checkpoint when correct.
+ * Authoritative match-end resolver evaluated once at the end of a submission or tick:
+ * - Simultaneous elimination of both players in the same tick yields a DRAW.
+ * - Single-player elimination immediately awards victory to the surviving player.
+ * - Course completion awards victory to the finisher (exact crossing-time tiebreak).
  */
-export function submitPuzzleAnswer(
+export function resolveMatchOutcomeState(state: MatchState): MatchState {
+  const p1 = state.players.player1;
+  const p2 = state.players.player2;
+  const p1Eliminated = p1.status === 'ELIMINATED';
+  const p2Eliminated = p2.status === 'ELIMINATED';
+
+  if (p1Eliminated && p2Eliminated) {
+    return {
+      ...state,
+      status: 'FINISHED',
+      winnerId: null,
+      finishReason: 'DRAW',
+      players: {
+        player1: freezePlayerOnMatchEnd(p1),
+        player2: freezePlayerOnMatchEnd(p2),
+      },
+    };
+  }
+
+  const finishWinner = resolveFinishLineWinner(p1, p2);
+  if (finishWinner !== null) {
+    return {
+      ...state,
+      status: 'FINISHED',
+      winnerId: finishWinner,
+      finishReason: 'RACE_FINISH',
+      players: {
+        player1: freezePlayerOnMatchEnd(p1),
+        player2: freezePlayerOnMatchEnd(p2),
+      },
+    };
+  }
+
+  if (p1Eliminated || p2Eliminated) {
+    return {
+      ...state,
+      status: 'FINISHED',
+      winnerId: p1Eliminated ? 'player2' : 'player1',
+      finishReason: 'ELIMINATION',
+      players: {
+        player1: freezePlayerOnMatchEnd(p1),
+        player2: freezePlayerOnMatchEnd(p2),
+      },
+    };
+  }
+
+  return state;
+}
+
+/**
+ * Applies a single player's puzzle answer attempt without yet terminating the global match
+ * unless requested (allowing same-tick multi-player submissions to resolve simultaneous draws fairly).
+ */
+export function applyPlayerAnswerSubmission(
   state: MatchState,
   playerId: PlayerId,
   selectedOptionIndex: number,
+  options?: { readonly ignoreMatchFinished?: boolean },
 ): SubmitAnswerResult {
   const player = state.players[playerId];
 
-  if (state.status === 'FINISHED' || player.status === 'FINISHED') {
+  if (player.status === 'ELIMINATED') {
+    return rejectSubmission(state, 'PLAYER_ELIMINATED');
+  }
+
+  if (
+    (!options?.ignoreMatchFinished && state.status === 'FINISHED') ||
+    player.status === 'FINISHED'
+  ) {
     return rejectSubmission(state, 'MATCH_FINISHED');
   }
 
@@ -79,19 +183,19 @@ export function submitPuzzleAnswer(
     return rejectSubmission(state, 'INVALID_OPTION');
   }
 
+  if (
+    cpState.lastSelectedOptionIndex === selectedOptionIndex &&
+    cpState.feedback.kind === 'INCORRECT'
+  ) {
+    return rejectSubmission(state, 'DUPLICATE_SUBMISSION');
+  }
+
   if (cpState.cooldownRemainingSeconds > 0) {
     return rejectSubmission(state, 'COOLDOWN_ACTIVE');
   }
 
   if (cpState.timeRemainingSeconds <= 0) {
     return rejectSubmission(state, 'TIMER_EXPIRED');
-  }
-
-  if (
-    cpState.lastSelectedOptionIndex === selectedOptionIndex &&
-    cpState.feedback.kind === 'INCORRECT'
-  ) {
-    return rejectSubmission(state, 'DUPLICATE_SUBMISSION');
   }
 
   const attempts = cpState.attempts + 1;
@@ -101,6 +205,7 @@ export function submitPuzzleAnswer(
     const updatedCheckpoint: PlayerCheckpointState = {
       ...cpState,
       status: 'UNLOCKED',
+      cooldownRemainingSeconds: 0,
       attempts,
       lastSelectedOptionIndex: selectedOptionIndex,
       feedback: {
@@ -135,22 +240,36 @@ export function submitPuzzleAnswer(
       accepted: true,
       correct: true,
       unlockedCheckpointIndex: cpIndex,
+      eliminated: false,
     };
   }
+
+  const nextHearts = Math.max(0, player.hearts - 1);
+  const eliminated = nextHearts === 0;
 
   const updatedCheckpoint: PlayerCheckpointState = {
     ...cpState,
     status: 'LOCKED',
     attempts,
+    cooldownRemainingSeconds: eliminated ? 0 : WRONG_ANSWER_COOLDOWN_SECONDS,
     lastSelectedOptionIndex: selectedOptionIndex,
     feedback: {
       kind: 'INCORRECT',
-      message: 'Incorrect answer — try again!',
+      message: eliminated
+        ? 'Eliminated! Out of hearts.'
+        : `Incorrect! ${nextHearts} ${nextHearts === 1 ? 'heart' : 'hearts'} left — wait briefly before retrying.`,
     },
   };
 
   const updatedPlayer: PlayerState = {
     ...player,
+    hearts: nextHearts,
+    status: eliminated ? 'ELIMINATED' : player.status,
+    velocityY: eliminated ? 0 : player.velocityY,
+    velocityZ: eliminated ? 0 : player.velocityZ,
+    slideRemainingSeconds: eliminated ? 0 : player.slideRemainingSeconds,
+    slideCooldownRemainingSeconds: eliminated ? 0 : player.slideCooldownRemainingSeconds,
+    staggerRemainingSeconds: eliminated ? 0 : player.staggerRemainingSeconds,
     checkpoints: replaceCheckpointState(player.checkpoints, cpIndex, updatedCheckpoint),
   };
 
@@ -164,6 +283,78 @@ export function submitPuzzleAnswer(
     accepted: true,
     correct: false,
     unlockedCheckpointIndex: null,
+    eliminated,
+  };
+}
+
+/**
+ * Validates and applies a puzzle answer submission for one player.
+ * Unlocks only the answering player's current checkpoint when correct,
+ * deducts 1 heart on wrong answers, and terminates the match on elimination.
+ */
+export function submitPuzzleAnswer(
+  state: MatchState,
+  playerId: PlayerId,
+  selectedOptionIndex: number,
+): SubmitAnswerResult {
+  const applied = applyPlayerAnswerSubmission(state, playerId, selectedOptionIndex);
+  if (!applied.accepted) {
+    return applied;
+  }
+
+  return {
+    ...applied,
+    state: resolveMatchOutcomeState(applied.state),
+  };
+}
+
+/**
+ * Evaluates all player submissions belonging to the same authoritative simulation tick
+ * before resolving elimination, ensuring simultaneous 3rd-wrong answers yield a DRAW.
+ */
+export function submitTickAnswers(
+  state: MatchState,
+  submissions: TickAnswerSubmissions,
+): {
+  readonly state: MatchState;
+  readonly results: Readonly<Partial<Record<PlayerId, SubmitAnswerResult>>>;
+} {
+  if (state.status === 'FINISHED') {
+    const results: Partial<Record<PlayerId, SubmitAnswerResult>> = {};
+    for (const playerId of ['player1', 'player2'] as const) {
+      if (submissions[playerId] !== undefined) {
+        results[playerId] = rejectSubmission(state, 'MATCH_FINISHED');
+      }
+    }
+    return { state, results };
+  }
+
+  let currentState = state;
+  let anyAccepted = false;
+  const results: Partial<Record<PlayerId, SubmitAnswerResult>> = {};
+
+  for (const playerId of ['player1', 'player2'] as const) {
+    const optionIndex = submissions[playerId];
+    if (optionIndex === undefined) {
+      continue;
+    }
+    const res = applyPlayerAnswerSubmission(currentState, playerId, optionIndex, {
+      ignoreMatchFinished: true,
+    });
+    results[playerId] = res;
+    if (res.accepted) {
+      currentState = res.state;
+      anyAccepted = true;
+    }
+  }
+
+  if (!anyAccepted) {
+    return { state, results };
+  }
+
+  return {
+    state: resolveMatchOutcomeState(currentState),
+    results,
   };
 }
 

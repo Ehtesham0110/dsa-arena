@@ -159,12 +159,27 @@ describe('Step 3: Simulation-to-UI Bridge (matchStore)', () => {
     expect(early.reason).toBe('NOT_AT_CHECKPOINT');
     expect(listener).not.toHaveBeenCalled();
 
-    // Drive both players to checkpoint (includes hurdle stagger if not jumping)
+    // Drive both players to checkpoint (jumping over solid Hurdle 1 at z = -15)
     store.setKeyState('w', true);
     store.setKeyState('ArrowUp', true);
     for (let i = 0; i < 80; i += 1) {
+      const snapRender = store.getRenderSnapshot();
+      store.setKeyState(
+        'Space',
+        snapRender.players.player1.isGrounded &&
+          snapRender.players.player1.position.z <= -13 &&
+          snapRender.players.player1.position.z >= -16,
+      );
+      store.setKeyState(
+        'ShiftRight',
+        snapRender.players.player2.isGrounded &&
+          snapRender.players.player2.position.z <= -13 &&
+          snapRender.players.player2.position.z >= -16,
+      );
       store.step(0.05);
     }
+    store.setKeyState('Space', false);
+    store.setKeyState('ShiftRight', false);
 
     const atCheckpointUi = store.getUiSnapshot();
     expect(atCheckpointUi.players.player1.status).toBe('AT_CHECKPOINT');
@@ -179,20 +194,32 @@ describe('Step 3: Simulation-to-UI Bridge (matchStore)', () => {
 
     listener.mockClear();
 
-    // Wrong answer for Player 1 keeps Player 1 locked and notifies immediately
+    // Wrong answer for Player 1 deducts 1 heart, starts 0.75s cooldown, keeps Player 1 locked, notifies immediately
     const wrong = store.submitAnswer('player1', 2);
     expect(wrong.accepted).toBe(true);
     expect(wrong.correct).toBe(false);
     expect(wrong.snapshot.players.player1.status).toBe('AT_CHECKPOINT');
     expect(wrong.snapshot.players.player1.attempts).toBe(1);
+    expect(wrong.snapshot.players.player1.hearts).toBe(2);
     expect(wrong.snapshot.players.player1.feedback.kind).toBe('INCORRECT');
     expect(listener).toHaveBeenCalledTimes(1);
 
-    // Duplicate wrong answer is rejected without notifying
+    // Duplicate wrong answer is rejected without notifying or deducting extra hearts
     const dupWrong = store.submitAnswer('player1', 2);
     expect(dupWrong.accepted).toBe(false);
     expect(dupWrong.reason).toBe('DUPLICATE_SUBMISSION');
+    expect(dupWrong.snapshot.players.player1.hearts).toBe(2);
     expect(listener).toHaveBeenCalledTimes(1);
+
+    // Submitting another option during 0.75s cooldown is rejected safely
+    const duringCooldown = store.submitAnswer('player1', 0);
+    expect(duringCooldown.accepted).toBe(false);
+    expect(duringCooldown.reason).toBe('COOLDOWN_ACTIVE');
+
+    // Wait out 0.75s cooldown, then submit correct answer
+    for (let i = 0; i < 16; i += 1) {
+      store.step(0.05);
+    }
 
     // Correct answer unlocks ONLY Player 1; Player 2 stays locked independently
     const right = store.submitAnswer('player1', 0);
@@ -204,7 +231,7 @@ describe('Step 3: Simulation-to-UI Bridge (matchStore)', () => {
     expect(right.snapshot.players.player2.status).toBe('AT_CHECKPOINT');
     expect(right.snapshot.players.player2.checkpoints[0].status).toBe('LOCKED');
     expect(right.snapshot.players.player2.attempts).toBe(0);
-    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenCalled();
   });
 
   it('prevents keyboard input from bypassing locked checkpoints', () => {
@@ -224,8 +251,21 @@ describe('Step 3: Simulation-to-UI Bridge (matchStore)', () => {
     target.emit('keydown', { code: 'ArrowUp', key: 'ArrowUp', preventDefault });
     expect(preventDefault).toHaveBeenCalledTimes(1);
 
-    // Advance to checkpoint z = -30 while holding W and ArrowUp
+    // Advance to checkpoint z = -30 while holding W and ArrowUp (and clearing Hurdle 1)
     for (let i = 0; i < 100; i += 1) {
+      const r = store.getRenderSnapshot();
+      store.setKeyState(
+        'Space',
+        r.players.player1.isGrounded &&
+          r.players.player1.position.z <= -13 &&
+          r.players.player1.position.z >= -16,
+      );
+      store.setKeyState(
+        'ShiftRight',
+        r.players.player2.isGrounded &&
+          r.players.player2.position.z <= -13 &&
+          r.players.player2.position.z >= -16,
+      );
       store.step(0.05);
     }
 
@@ -235,11 +275,18 @@ describe('Step 3: Simulation-to-UI Bridge (matchStore)', () => {
     expect(snap.players.player2.status).toBe('AT_CHECKPOINT');
     expect(snap.players.player2.position.z).toBe(-30);
 
+    // S / ArrowDown activate slide (not backward motion)
+    target.emit('keydown', { code: 'KeyS', key: 's' });
+    target.emit('keydown', { code: 'ArrowDown', key: 'ArrowDown', preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(2);
+    expect(store.getInputs().player1.slide).toBe(true);
+    expect(store.getInputs().player2.slide).toBe(true);
+
     // Window blur releases held keys cleanly
     target.emit('blur');
     expect(store.getInputs()).toEqual({
-      player1: { forward: false, backward: false, left: false, right: false, jump: false },
-      player2: { forward: false, backward: false, left: false, right: false, jump: false },
+      player1: { forward: false, slide: false, left: false, right: false, jump: false },
+      player2: { forward: false, slide: false, left: false, right: false, jump: false },
     });
 
     detach();
@@ -282,12 +329,41 @@ describe('Step 3: Simulation-to-UI Bridge (matchStore)', () => {
     });
 
     store.setKeyState('KeyW', true);
-    for (let i = 0; i < 80; i += 1) {
+    for (let i = 0; i < 120; i += 1) {
+      const p1 = store.getRenderSnapshot().players.player1;
+      store.setKeyState(
+        'Space',
+        p1.isGrounded && p1.position.z <= -13 && p1.position.z >= -16,
+      );
       store.step(0.05);
     }
+    store.setKeyState('Space', false);
     store.submitAnswer('player1', 0);
-    for (let i = 0; i < 100; i += 1) {
-      store.step(0.05);
+    for (let i = 0; i < 140; i += 1) {
+      const r = store.getRenderSnapshot();
+      const p1 = r.players.player1;
+      const staticObs = r.track.obstacles.find(
+        (o) =>
+          o.kind !== 'MOVING_BARRIER' &&
+          o.z < p1.position.z &&
+          p1.position.z - o.z < 3.6,
+      );
+      const movingObs = r.track.obstacles.find(
+        (o) =>
+          o.kind === 'MOVING_BARRIER' &&
+          o.z < p1.position.z &&
+          p1.position.z - o.z < 3.6,
+      );
+      store.step(0.05, {
+        player1: {
+          forward: true,
+          slide: staticObs?.kind === 'OVERHEAD_BARRIER',
+          left: movingObs !== undefined,
+          right: false,
+          jump: p1.isGrounded && staticObs?.kind === 'STATIC_HURDLE',
+        },
+      });
+      if (store.getUiSnapshot().status === 'FINISHED') break;
     }
 
     const finished = store.getUiSnapshot();
@@ -340,13 +416,39 @@ describe('Step 3: Simulation-to-UI Bridge (matchStore)', () => {
       puzzlePool: [TEST_PUZZLE],
     });
 
-    store.setKeyState('KeyW', true);
+    const stepPlayer1Cleanly = () => {
+      const r = store.getRenderSnapshot();
+      const p1 = r.players.player1;
+      const obstacles = r.track.obstacles;
+      const staticObs = obstacles.find(
+        (o) =>
+          o.kind !== 'MOVING_BARRIER' &&
+          o.z < p1.position.z &&
+          p1.position.z - o.z < 3.6,
+      );
+      const movingObs = obstacles.find(
+        (o) =>
+          o.kind === 'MOVING_BARRIER' &&
+          o.z < p1.position.z &&
+          p1.position.z - o.z < 3.6,
+      );
+      store.step(0.05, {
+        player1: {
+          forward: true,
+          slide: staticObs?.kind === 'OVERHEAD_BARRIER',
+          left: movingObs !== undefined,
+          right: false,
+          jump: p1.isGrounded && staticObs?.kind === 'STATIC_HURDLE',
+        },
+      });
+    };
+
     for (let gate = 0; gate < 5; gate += 1) {
-      for (let i = 0; i < 110; i += 1) {
+      for (let i = 0; i < 120; i += 1) {
         if (store.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT') {
           break;
         }
-        store.step(0.05);
+        stepPlayer1Cleanly();
       }
       expect(store.getUiSnapshot().players.player1.status).toBe('AT_CHECKPOINT');
       expect(store.getUiSnapshot().players.player1.currentCheckpointIndex).toBe(gate);
@@ -361,8 +463,9 @@ describe('Step 3: Simulation-to-UI Bridge (matchStore)', () => {
       });
     }
 
-    for (let i = 0; i < 120; i += 1) {
-      store.step(0.05);
+    for (let i = 0; i < 140; i += 1) {
+      if (store.getUiSnapshot().status === 'FINISHED') break;
+      stepPlayer1Cleanly();
     }
     expect(store.getUiSnapshot().status).toBe('FINISHED');
 
@@ -404,5 +507,116 @@ describe('Step 3: Simulation-to-UI Bridge (matchStore)', () => {
     expect(store.getInputs().player2.jump).toBe(false);
 
     detach();
+  });
+
+  it('finalizes completedAt immediately on 3-heart elimination in submitAnswer and supports same-tick DRAW via submitTickAnswers', () => {
+    let clockMs = 10_000;
+    const store = createMatchStore({
+      player2Mode: 'LOCAL_HUMAN',
+      puzzlePool: [TEST_PUZZLE],
+      getTimestamp: () => {
+        clockMs += 1000;
+        return new Date(clockMs).toISOString();
+      },
+    });
+
+    // Advance both players to Gate 1
+    for (let i = 0; i < 80; i += 1) {
+      const r = store.getRenderSnapshot();
+      store.step(0.05, {
+        player1: {
+          forward: true,
+          slide: false,
+          left: false,
+          right: false,
+          jump: r.players.player1.isGrounded && r.players.player1.position.z <= -13 && r.players.player1.position.z >= -16,
+        },
+        player2: {
+          forward: true,
+          slide: false,
+          left: false,
+          right: false,
+          jump: r.players.player2.isGrounded && r.players.player2.position.z <= -13 && r.players.player2.position.z >= -16,
+        },
+      });
+      if (
+        store.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT' &&
+        store.getUiSnapshot().players.player2.status === 'AT_CHECKPOINT'
+      ) {
+        break;
+      }
+    }
+
+    // 3 wrong answers on different options -> 3rd eliminates player1 immediately inside submitAnswer
+    store.submitAnswer('player1', 1);
+    for (let i = 0; i < 16; i += 1) store.step(0.05);
+    store.submitAnswer('player1', 2);
+    for (let i = 0; i < 16; i += 1) store.step(0.05);
+    const elim = store.submitAnswer('player1', 3);
+
+    expect(elim.accepted).toBe(true);
+    expect(elim.eliminated).toBe(true);
+    expect(elim.snapshot.status).toBe('FINISHED');
+    expect(elim.snapshot.finishReason).toBe('ELIMINATION');
+    expect(elim.snapshot.winnerId).toBe('player2');
+    expect(elim.snapshot.completedAt).not.toBeNull();
+    expect(elim.snapshot.players.player1.hearts).toBe(0);
+    expect(elim.snapshot.players.player1.status).toBe('ELIMINATED');
+
+    // Reset generates fresh seed and supports simultaneous same-tick DRAW via submitTickAnswers
+    const resetUi = store.reset();
+    expect(resetUi.players.player1.hearts).toBe(3);
+    expect(resetUi.completedAt).toBeNull();
+
+    for (let i = 0; i < 80; i += 1) {
+      const r = store.getRenderSnapshot();
+      store.step(0.05, {
+        player1: {
+          forward: true,
+          slide: false,
+          left: false,
+          right: false,
+          jump: r.players.player1.isGrounded && r.players.player1.position.z <= -13 && r.players.player1.position.z >= -16,
+        },
+        player2: {
+          forward: true,
+          slide: false,
+          left: false,
+          right: false,
+          jump: r.players.player2.isGrounded && r.players.player2.position.z <= -13 && r.players.player2.position.z >= -16,
+        },
+      });
+      if (
+        store.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT' &&
+        store.getUiSnapshot().players.player2.status === 'AT_CHECKPOINT'
+      ) {
+        break;
+      }
+    }
+
+    store.submitTickAnswers({ player1: 1, player2: 1 });
+    for (let i = 0; i < 16; i += 1) store.step(0.05);
+    store.submitTickAnswers({ player1: 2, player2: 2 });
+    for (let i = 0; i < 16; i += 1) store.step(0.05);
+    const drawRes = store.submitTickAnswers({ player1: 3, player2: 3 });
+
+    expect(drawRes.snapshot.status).toBe('FINISHED');
+    expect(drawRes.snapshot.finishReason).toBe('DRAW');
+    expect(drawRes.snapshot.winnerId).toBeNull();
+    expect(drawRes.snapshot.completedAt).not.toBeNull();
+    expect(drawRes.snapshot.players.player1.hearts).toBe(0);
+    expect(drawRes.snapshot.players.player2.hearts).toBe(0);
+  });
+
+  it('avoids repeating puzzles across consecutive initialize() calls without explicit seed', () => {
+    const store = createMatchStore();
+    const first = store.initialize({ checkpointCount: 5, adaptiveDifficulty: { explicitDifficulty: 'easy' } });
+    const firstIds = first.checkpointPuzzles.map((p) => p.id);
+
+    const second = store.initialize({ checkpointCount: 5, adaptiveDifficulty: { explicitDifficulty: 'easy' } });
+    const secondIds = second.checkpointPuzzles.map((p) => p.id);
+
+    expect(second.seed).not.toBe(first.seed);
+    expect(secondIds.some((id) => firstIds.includes(id))).toBe(false);
   });
 });

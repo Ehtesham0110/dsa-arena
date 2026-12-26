@@ -8,12 +8,14 @@ import {
   setPlayer2Mode as engineSetPlayer2Mode,
   stepSimulation,
   submitPuzzleAnswer,
+  submitTickAnswers as engineSubmitTickAnswers,
 } from '@dsa-arena/shared';
 import type {
   AnswerFeedback,
   CheckpointGateStatus,
   CreateMatchOptions,
   Difficulty,
+  MatchFinishReason,
   MatchState,
   MatchStatus,
   Player2Mode,
@@ -24,6 +26,7 @@ import type {
   PublicPuzzlePrompt,
   PuzzleCategory,
   SubmitAnswerRejectReason,
+  TickAnswerSubmissions,
   TrackConfig,
   Vec3,
 } from '@dsa-arena/shared';
@@ -50,6 +53,9 @@ export interface PlayerUiSnapshot {
   readonly velocityZ: number;
   readonly status: PlayerStatus;
   readonly progress: number;
+  readonly hearts: number;
+  readonly maxHearts: number;
+  readonly slideRemainingSeconds: number;
   readonly currentCheckpointIndex: number;
   readonly timeRemainingSeconds: number;
   readonly cooldownRemainingSeconds: number;
@@ -83,6 +89,8 @@ export interface MatchUiSnapshot {
   readonly localPlayerId: PlayerId;
   readonly playerAppearances: PlayerAppearanceMap;
   readonly status: MatchStatus;
+  readonly finishReason: MatchFinishReason | null;
+  readonly seed: number;
   readonly elapsedSeconds: number;
   readonly difficulty: Difficulty;
   readonly player2Mode: Player2Mode;
@@ -99,6 +107,9 @@ export interface PlayerRenderSnapshot {
   readonly velocityY: number;
   readonly velocityZ: number;
   readonly isGrounded: boolean;
+  readonly slideRemainingSeconds: number;
+  readonly hearts: number;
+  readonly maxHearts: number;
   readonly staggerRemainingSeconds: number;
   readonly invulnerableRemainingSeconds: number;
   readonly lastLandedAtSeconds: number | null;
@@ -110,6 +121,7 @@ export interface PlayerRenderSnapshot {
 
 export interface MatchRenderSnapshot {
   readonly status: MatchStatus;
+  readonly finishReason: MatchFinishReason | null;
   readonly elapsedSeconds: number;
   readonly localPlayerId: PlayerId;
   readonly playerAppearances: PlayerAppearanceMap;
@@ -123,8 +135,14 @@ export interface StoreSubmitAnswerResult {
   readonly accepted: boolean;
   readonly correct: boolean;
   readonly unlockedCheckpointIndex: number | null;
+  readonly eliminated: boolean;
   readonly reason?: SubmitAnswerRejectReason;
   readonly snapshot: MatchUiSnapshot;
+}
+
+export interface StoreTickAnswerResults {
+  readonly snapshot: MatchUiSnapshot;
+  readonly results: Readonly<Partial<Record<PlayerId, StoreSubmitAnswerResult>>>;
 }
 
 export type MatchStoreListener = (snapshot: MatchUiSnapshot) => void;
@@ -184,8 +202,8 @@ const KEY_BINDINGS: Readonly<Record<string, KeyBinding>> = {
   // Primary controls: WASD + Space (controls localPlayerId in single-player/online, or player1 in 2P Local)
   KeyW: { slot: 'primary', direction: 'forward', token: 'w' },
   w: { slot: 'primary', direction: 'forward', token: 'w' },
-  KeyS: { slot: 'primary', direction: 'backward', token: 's' },
-  s: { slot: 'primary', direction: 'backward', token: 's' },
+  KeyS: { slot: 'primary', direction: 'slide', token: 's' },
+  s: { slot: 'primary', direction: 'slide', token: 's' },
   KeyA: { slot: 'primary', direction: 'left', token: 'a' },
   a: { slot: 'primary', direction: 'left', token: 'a' },
   KeyD: { slot: 'primary', direction: 'right', token: 'd' },
@@ -195,7 +213,7 @@ const KEY_BINDINGS: Readonly<Record<string, KeyBinding>> = {
 
   // Secondary controls (active ONLY in LOCAL_HUMAN 2-Player mode): Arrow keys + Right Shift / Slash / Numpad0
   ArrowUp: { slot: 'secondary', direction: 'forward', token: 'ArrowUp' },
-  ArrowDown: { slot: 'secondary', direction: 'backward', token: 'ArrowDown' },
+  ArrowDown: { slot: 'secondary', direction: 'slide', token: 'ArrowDown' },
   ArrowLeft: { slot: 'secondary', direction: 'left', token: 'ArrowLeft' },
   ArrowRight: { slot: 'secondary', direction: 'right', token: 'ArrowRight' },
   ShiftRight: { slot: 'secondary', direction: 'jump', token: 'ShiftRight' },
@@ -220,7 +238,9 @@ function cloneTrackConfig(track: TrackConfig): TrackConfig {
     laneCenters: { ...track.laneCenters },
     laneHalfWidth: track.laneHalfWidth,
     forwardSpeed: track.forwardSpeed,
-    backwardSpeed: track.backwardSpeed,
+    slideSpeedMultiplier: track.slideSpeedMultiplier,
+    slideDurationSeconds: track.slideDurationSeconds,
+    slideCooldownSeconds: track.slideCooldownSeconds,
     strafeSpeed: track.strafeSpeed,
     jumpVelocity: track.jumpVelocity,
     gravity: track.gravity,
@@ -265,6 +285,9 @@ function buildPlayerUiSnapshot(state: MatchState, playerId: PlayerId): PlayerUiS
     velocityZ: player.velocityZ,
     status: player.status,
     progress: getPlayerTrackProgress(state, playerId),
+    hearts: player.hearts,
+    maxHearts: player.maxHearts,
+    slideRemainingSeconds: player.slideRemainingSeconds,
     currentCheckpointIndex: player.currentCheckpointIndex,
     timeRemainingSeconds: displayCheckpoint?.timeRemainingSeconds ?? 0,
     cooldownRemainingSeconds: displayCheckpoint?.cooldownRemainingSeconds ?? 0,
@@ -323,6 +346,8 @@ function buildUiSnapshot(
     localPlayerId: metadata.localPlayerId,
     playerAppearances: metadata.playerAppearances,
     status: state.status,
+    finishReason: state.finishReason,
+    seed: state.seed,
     elapsedSeconds: state.elapsedSeconds,
     difficulty: state.difficulty,
     player2Mode: state.player2Mode,
@@ -348,6 +373,9 @@ function buildPlayerRenderSnapshot(
     velocityY: player.velocityY,
     velocityZ: player.velocityZ,
     isGrounded: player.isGrounded,
+    slideRemainingSeconds: player.slideRemainingSeconds,
+    hearts: player.hearts,
+    maxHearts: player.maxHearts,
     staggerRemainingSeconds: player.staggerRemainingSeconds,
     invulnerableRemainingSeconds: player.invulnerableRemainingSeconds,
     lastLandedAtSeconds: player.lastLandedAtSeconds,
@@ -364,6 +392,7 @@ function buildRenderSnapshot(
 ): MatchRenderSnapshot {
   return {
     status: state.status,
+    finishReason: state.finishReason,
     elapsedSeconds: state.elapsedSeconds,
     localPlayerId: metadata.localPlayerId,
     playerAppearances: metadata.playerAppearances,
@@ -381,6 +410,8 @@ function hasPlayerDiscreteChange(prev: PlayerUiSnapshot, curr: PlayerUiSnapshot)
   if (
     prev.status !== curr.status ||
     prev.label !== curr.label ||
+    prev.hearts !== curr.hearts ||
+    prev.maxHearts !== curr.maxHearts ||
     prev.currentCheckpointIndex !== curr.currentCheckpointIndex ||
     prev.attempts !== curr.attempts ||
     prev.timedOutCount !== curr.timedOutCount ||
@@ -414,6 +445,7 @@ function hasDiscreteUiChange(prev: MatchUiSnapshot, curr: MatchUiSnapshot): bool
     prev.localPlayerId !== curr.localPlayerId ||
     prev.playerAppearances !== curr.playerAppearances ||
     prev.status !== curr.status ||
+    prev.finishReason !== curr.finishReason ||
     prev.difficulty !== curr.difficulty ||
     prev.player2Mode !== curr.player2Mode ||
     prev.winnerId !== curr.winnerId ||
@@ -456,9 +488,15 @@ export interface MatchStore {
   /** Resets the current match while preserving active configuration unless overridden. */
   reset(overrides?: InitializeMatchOptions): MatchUiSnapshot;
   /** Advances the pure simulation by `dt` seconds without triggering unnecessary UI re-renders. */
-  step(dt: number, inputOverrides?: Partial<Record<PlayerId, PlayerInput>>): void;
+  step(
+    dt: number,
+    inputOverrides?: Partial<Record<PlayerId, PlayerInput>>,
+    answerSubmissions?: TickAnswerSubmissions,
+  ): void;
   /** Submits a checkpoint puzzle answer for a player through the engine. */
   submitAnswer(playerId: PlayerId, selectedOptionIndex: number): StoreSubmitAnswerResult;
+  /** Evaluates simultaneous same-tick puzzle submissions cleanly before resolving draws. */
+  submitTickAnswers(submissions: TickAnswerSubmissions): StoreTickAnswerResults;
   /** Switches Player 2 between Auto-Rival and Local 2-Player keyboard control. */
   setPlayer2Mode(mode: Player2Mode): MatchUiSnapshot;
   /** Updates which player lane the local client represents. */
@@ -536,6 +574,7 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
   }
 
   let activePuzzlePool = matchOptions.puzzlePool;
+  let lastMatchPuzzleIds: readonly string[] = [];
   let state: MatchState = createInitialMatchState(matchOptions);
   let matchMetadata: ActiveMatchMetadata = createMatchMetadata(
     state,
@@ -555,14 +594,14 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
   const pressedKeys: Record<PlayerId, Record<Direction, Set<string>>> = {
     player1: {
       forward: new Set(),
-      backward: new Set(),
+      slide: new Set(),
       left: new Set(),
       right: new Set(),
       jump: new Set(),
     },
     player2: {
       forward: new Set(),
-      backward: new Set(),
+      slide: new Set(),
       left: new Set(),
       right: new Set(),
       jump: new Set(),
@@ -603,7 +642,7 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
   function clearInputs(): void {
     for (const playerId of ['player1', 'player2'] as const) {
       pressedKeys[playerId].forward.clear();
-      pressedKeys[playerId].backward.clear();
+      pressedKeys[playerId].slide.clear();
       pressedKeys[playerId].left.clear();
       pressedKeys[playerId].right.clear();
       pressedKeys[playerId].jump.clear();
@@ -620,7 +659,7 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       ...inputs,
       [playerId]: {
         forward: keys.forward.size > 0,
-        backward: keys.backward.size > 0,
+        slide: keys.slide.size > 0,
         left: keys.left.size > 0,
         right: keys.right.size > 0,
         jump: keys.jump.size > 0,
@@ -686,6 +725,19 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     };
   }
 
+  function finalizeMatchCompletion(prevStatus: MatchStatus): void {
+    if (
+      prevStatus !== 'FINISHED' &&
+      state.status === 'FINISHED' &&
+      matchMetadata.completedAt === null
+    ) {
+      matchMetadata = {
+        ...matchMetadata,
+        completedAt: getTimestamp(),
+      };
+    }
+  }
+
   function initialize(options: InitializeMatchOptions = {}): MatchUiSnapshot {
     const {
       localPlayerId = 'player1',
@@ -693,7 +745,16 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       ...matchCreateOptions
     } = options;
     activePuzzlePool = matchCreateOptions.puzzlePool;
-    state = createInitialMatchState(matchCreateOptions);
+    const excludePuzzleIds =
+      matchCreateOptions.excludePuzzleIds ??
+      (matchCreateOptions.seed === undefined && lastMatchPuzzleIds.length > 0
+        ? lastMatchPuzzleIds
+        : undefined);
+    state = createInitialMatchState({
+      ...matchCreateOptions,
+      excludePuzzleIds,
+    });
+    lastMatchPuzzleIds = state.puzzles.map((puzzle) => puzzle.id);
     matchMetadata = createMatchMetadata(
       state,
       localPlayerId,
@@ -718,6 +779,7 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       ...matchResetOptions,
       puzzlePool: activePuzzlePool,
     });
+    lastMatchPuzzleIds = state.puzzles.map((puzzle) => puzzle.id);
     matchMetadata = createMatchMetadata(state, localPlayerId, playerAppearances);
     clearInputs();
     uiNotifyAccumulatorSeconds = 0;
@@ -728,6 +790,7 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
   function step(
     dt: number,
     inputOverrides?: Partial<Record<PlayerId, PlayerInput>>,
+    answerSubmissions?: TickAnswerSubmissions,
   ): void {
     if (!Number.isFinite(dt) || dt <= 0) {
       return;
@@ -738,23 +801,14 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       player2: inputOverrides?.player2 ?? inputs.player2,
     };
 
-    const nextState = stepSimulation(state, resolvedInputs, dt);
+    const nextState = stepSimulation(state, resolvedInputs, dt, answerSubmissions);
     if (nextState === state) {
       return;
     }
 
     const prevStatus = state.status;
     state = nextState;
-    if (
-      prevStatus !== 'FINISHED' &&
-      state.status === 'FINISHED' &&
-      matchMetadata.completedAt === null
-    ) {
-      matchMetadata = {
-        ...matchMetadata,
-        completedAt: getTimestamp(),
-      };
-    }
+    finalizeMatchCompletion(prevStatus);
     const currentSnapshot = getUiSnapshot();
 
     if (hasDiscreteUiChange(lastNotifiedSnapshot, currentSnapshot)) {
@@ -776,9 +830,11 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     playerId: PlayerId,
     selectedOptionIndex: number,
   ): StoreSubmitAnswerResult {
+    const prevStatus = state.status;
     const result = submitPuzzleAnswer(state, playerId, selectedOptionIndex);
     if (result.state !== state) {
       state = result.state;
+      finalizeMatchCompletion(prevStatus);
       uiNotifyAccumulatorSeconds = 0;
       notify();
     }
@@ -787,8 +843,43 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       accepted: result.accepted,
       correct: result.correct,
       unlockedCheckpointIndex: result.unlockedCheckpointIndex,
+      eliminated: result.eliminated ?? false,
       reason: result.reason,
       snapshot: getUiSnapshot(),
+    };
+  }
+
+  function submitTickAnswers(
+    submissions: TickAnswerSubmissions,
+  ): StoreTickAnswerResults {
+    const prevStatus = state.status;
+    const tickResult = engineSubmitTickAnswers(state, submissions);
+    if (tickResult.state !== state) {
+      state = tickResult.state;
+      finalizeMatchCompletion(prevStatus);
+      uiNotifyAccumulatorSeconds = 0;
+      notify();
+    }
+
+    const snapshot = getUiSnapshot();
+    const mappedResults: Partial<Record<PlayerId, StoreSubmitAnswerResult>> = {};
+    for (const playerId of ['player1', 'player2'] as const) {
+      const res = tickResult.results[playerId];
+      if (res) {
+        mappedResults[playerId] = {
+          accepted: res.accepted,
+          correct: res.correct,
+          unlockedCheckpointIndex: res.unlockedCheckpointIndex,
+          eliminated: res.eliminated ?? false,
+          reason: res.reason,
+          snapshot,
+        };
+      }
+    }
+
+    return {
+      snapshot,
+      results: mappedResults,
     };
   }
 
@@ -886,6 +977,7 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     reset,
     step,
     submitAnswer,
+    submitTickAnswers,
     setPlayer2Mode,
     setLocalPlayerId,
     setPlayerAppearances,

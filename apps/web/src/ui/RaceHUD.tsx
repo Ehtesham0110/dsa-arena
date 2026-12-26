@@ -18,9 +18,51 @@ function formatMatchTime(seconds: number): string {
 }
 
 function formatStatusLabel(player: PlayerUiSnapshot): string {
+  if (player.status === 'ELIMINATED') return 'ELIMINATED';
   if (player.status === 'FINISHED') return 'FINISHED';
   if (player.status === 'AT_CHECKPOINT') return 'AT GATE';
   return 'RACING';
+}
+
+function PlayerHearts({
+  playerId,
+  hearts,
+  maxHearts,
+  variant,
+}: {
+  readonly playerId: PlayerUiSnapshot['id'];
+  readonly hearts: number;
+  readonly maxHearts: number;
+  readonly variant: 'p1' | 'p2';
+}) {
+  return (
+    <div
+      className={`hud-hearts hud-hearts--${variant}`}
+      data-testid={`hearts-${playerId}`}
+      aria-label={`${hearts} of ${maxHearts} hearts remaining`}
+    >
+      {Array.from({ length: maxHearts }, (_, idx) => {
+        const isFull = idx < hearts;
+        return (
+          <span
+            key={idx}
+            className={`hud-heart ${isFull ? 'is-full' : 'is-lost'}`}
+            data-heart-state={isFull ? 'full' : 'lost'}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              width="13"
+              height="13"
+              aria-hidden="true"
+              className="hud-heart-icon"
+            >
+              <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+            </svg>
+          </span>
+        );
+      })}
+    </div>
+  );
 }
 
 function PlayerProgressCard({
@@ -50,7 +92,7 @@ function PlayerProgressCard({
     <div
       className={`hud-player-card hud-player-card--${variant} ${
         alignRight ? 'hud-player-card--right' : ''
-      }`}
+      } ${player.status === 'ELIMINATED' ? 'hud-player-card--eliminated' : ''}`}
       data-perspective-role={isLocal ? 'local' : 'opponent'}
       data-testid={`hud-${player.id}`}
     >
@@ -67,6 +109,12 @@ function PlayerProgressCard({
             {roleLabel} · {laneHint}
           </span>
         ) : null}
+        <PlayerHearts
+          playerId={player.id}
+          hearts={player.hearts}
+          maxHearts={player.maxHearts}
+          variant={variant}
+        />
         <span
           className={`hud-status-pill hud-status-pill--${player.status.toLowerCase()}`}
         >
@@ -112,8 +160,22 @@ interface ControlKeyDockProps {
 function ControlKeyDock({ badge, variant, scheme }: ControlKeyDockProps) {
   const keys =
     scheme === 'wasd'
-      ? { up: 'W', left: 'A', down: 'S', right: 'D', jump: 'Space', label: `${badge} WASD and Space jump controls` }
-      : { up: '↑', left: '←', down: '↓', right: '→', jump: 'R-Shift', label: `${badge} Arrow keys and Right Shift jump controls` };
+      ? {
+          up: 'W',
+          left: 'A',
+          down: 'S',
+          right: 'D',
+          jump: 'Space',
+          label: `${badge} WASD movement, S slide, and Space jump controls`,
+        }
+      : {
+          up: '↑',
+          left: '←',
+          down: '↓',
+          right: '→',
+          jump: 'R-Shift',
+          label: `${badge} Arrow keys movement, Down Arrow slide, and Right Shift jump controls`,
+        };
 
   return (
     <div
@@ -133,7 +195,9 @@ function ControlKeyDock({ badge, variant, scheme }: ControlKeyDockProps) {
         </div>
         <div className="hud-keydock-jump">
           <kbd className="hud-keycap hud-keycap--wide">{keys.jump}</kbd>
-          <span className="hud-keydock-sub">Jump</span>
+          <span className="hud-keydock-sub">
+            Jump · {keys.down} Slide
+          </span>
         </div>
       </div>
     </div>

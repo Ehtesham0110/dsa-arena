@@ -136,17 +136,30 @@ describe('Milestone 4.4C: Procedural Web Audio SFX Engine & Controls', () => {
 
     // Frame cue detects jump
     store.step(0.05, {
-      player1: { forward: true, backward: false, left: false, right: false, jump: true },
+      player1: { forward: true, slide: false, left: false, right: false, jump: true },
     });
     const afterJumpRender = store.getRenderSnapshot();
     expect(collectFrameAudioEvents(initialRender, afterJumpRender)).toContain('jump');
 
+    // Frame cue detects slide on ground
+    for (let i = 0; i < 20 && !store.getRenderSnapshot().players.player1.isGrounded; i++) {
+      store.step(0.05, {
+        player1: { forward: true, slide: false, left: false, right: false, jump: false },
+      });
+    }
+    const beforeSlideRender = store.getRenderSnapshot();
+    store.step(0.05, {
+      player1: { forward: true, slide: true, left: false, right: false, jump: false },
+    });
+    const afterSlideRender = store.getRenderSnapshot();
+    expect(collectFrameAudioEvents(beforeSlideRender, afterSlideRender)).toContain('slide');
+
     // Drive forward into Hurdle 1 to verify collision cue
-    let prevRender = afterJumpRender;
+    let prevRender = afterSlideRender;
     let collisionCues: string[] = [];
     for (let i = 0; i < 60; i++) {
       store.step(0.05, {
-        player1: { forward: true, backward: false, left: false, right: false, jump: false },
+        player1: { forward: true, slide: false, left: false, right: false, jump: false },
       });
       const currRender = store.getRenderSnapshot();
       collisionCues.push(...collectFrameAudioEvents(prevRender, currRender));
@@ -155,10 +168,17 @@ describe('Milestone 4.4C: Procedural Web Audio SFX Engine & Controls', () => {
     }
     expect(collisionCues).toContain('collision');
 
-    // Reach Gate 1 and submit wrong then right answer
+    // Jump over Hurdle 1 and reach Gate 1
     for (let i = 0; i < 160; i++) {
+      const p1 = store.getRenderSnapshot().players.player1;
       store.step(0.05, {
-        player1: { forward: true, backward: false, left: false, right: false, jump: false },
+        player1: {
+          forward: true,
+          slide: false,
+          left: false,
+          right: false,
+          jump: p1.isGrounded && p1.staggerRemainingSeconds <= 0 && p1.position.z <= -13 && p1.position.z >= -16,
+        },
       });
       if (store.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT') break;
     }
@@ -168,6 +188,12 @@ describe('Milestone 4.4C: Procedural Web Audio SFX Engine & Controls', () => {
 
     const afterWrongUi = store.submitAnswer('player1', wrongIdx).snapshot;
     expect(collectUiMatchAudioEvents(atGateUi, afterWrongUi)).toContain('incorrect');
+    expect(collectUiMatchAudioEvents(atGateUi, afterWrongUi)).toContain('heart_loss');
+
+    // Wait out 0.75s wrong-answer cooldown before answering correctly
+    for (let i = 0; i < 16; i++) {
+      store.step(0.05);
+    }
 
     const afterCorrectUi = store.submitAnswer('player1', activePuzzle.correctOptionIndex).snapshot;
     expect(collectUiMatchAudioEvents(afterWrongUi, afterCorrectUi)).toEqual([

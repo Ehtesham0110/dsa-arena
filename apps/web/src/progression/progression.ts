@@ -28,6 +28,7 @@ export function createEmptyProgressionStats(): ProgressionStats {
     totalMatches: 0,
     wins: 0,
     losses: 0,
+    draws: 0,
     totalGatesCleared: 0,
     totalQuestionsAttempted: 0,
     totalCorrectAnswers: 0,
@@ -68,6 +69,9 @@ export function isValidTimestamp(timestamp: string): boolean {
 }
 
 export function resolveMatchOutcome(input: CompletedMatchInput): MatchOutcome | null {
+  if (input.finishReason === 'DRAW') {
+    return input.winnerId === null ? 'DRAW' : null;
+  }
   if (input.winnerId === null) {
     return null;
   }
@@ -91,7 +95,11 @@ export function validateCompletedMatchInput(
   if (input.matchStatus !== 'FINISHED') {
     return 'MATCH_INCOMPLETE';
   }
-  if (input.winnerId !== 'player1' && input.winnerId !== 'player2') {
+  if (input.finishReason === 'DRAW') {
+    if (input.winnerId !== null) {
+      return 'NO_WINNER';
+    }
+  } else if (input.winnerId !== 'player1' && input.winnerId !== 'player2') {
     return 'NO_WINNER';
   }
   if (!isEligibleGameMode(input.mode)) {
@@ -153,6 +161,7 @@ function updateStatsWithRecord(
   const totalMatches = stats.totalMatches + 1;
   const wins = stats.wins + (record.result === 'WIN' ? 1 : 0);
   const losses = stats.losses + (record.result === 'LOSS' ? 1 : 0);
+  const draws = stats.draws + (record.result === 'DRAW' ? 1 : 0);
   const totalGatesCleared = stats.totalGatesCleared + record.gatesCleared;
   const totalQuestionsAttempted =
     stats.totalQuestionsAttempted + record.questionsAttempted;
@@ -166,6 +175,7 @@ function updateStatsWithRecord(
     totalMatches,
     wins,
     losses,
+    draws,
     totalGatesCleared,
     totalQuestionsAttempted,
     totalCorrectAnswers,

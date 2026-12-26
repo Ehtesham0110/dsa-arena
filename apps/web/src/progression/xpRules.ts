@@ -130,7 +130,8 @@ export function calculateMatchXp(
     ? Math.max(0, Math.floor(correctAnswers))
     : 0;
   const correctAnswerXp = safeCorrect * Math.max(0, Math.floor(rules.xpPerCorrectAnswer));
-  const completionXp = Math.max(0, Math.floor(rules.raceCompletionXp));
+  const completionXp =
+    outcome === 'LOSS' ? 0 : Math.max(0, Math.floor(rules.raceCompletionXp));
   const victoryBonusXp =
     outcome === 'WIN' ? Math.max(0, Math.floor(rules.victoryBonusXp)) : 0;
 

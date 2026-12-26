@@ -129,6 +129,63 @@ body,
   border: 1px solid rgba(34, 197, 94, 0.45);
 }
 
+.hud-status-pill--eliminated {
+  background: rgba(239, 68, 68, 0.24);
+  color: #fca5a5;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+}
+
+.hud-player-card--eliminated {
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(30, 20, 34, 0.86);
+}
+
+.hud-hearts {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.hud-heart {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.hud-heart-icon {
+  display: block;
+}
+
+.hud-hearts--p1 .hud-heart.is-full .hud-heart-icon {
+  fill: #38bdf8;
+  stroke: #bae6fd;
+  stroke-width: 1.4;
+}
+
+.hud-hearts--p2 .hud-heart.is-full .hud-heart-icon {
+  fill: #fb923c;
+  stroke: #fed7aa;
+  stroke-width: 1.4;
+}
+
+.hud-heart.is-lost .hud-heart-icon {
+  fill: rgba(51, 65, 85, 0.42);
+  stroke: rgba(248, 113, 113, 0.45);
+  stroke-width: 1.4;
+  animation: heart-lost-pop 340ms ease-out;
+}
+
+@keyframes heart-lost-pop {
+  0% { transform: scale(1.38); opacity: 1; }
+  45% { transform: scale(0.76) rotate(-10deg); opacity: 0.9; }
+  100% { transform: scale(1); opacity: 0.75; }
+}
+
 .hud-progress-track {
   width: 100%;
   height: 8px;
@@ -623,6 +680,30 @@ body,
   gap: 8px;
 }
 
+.puzzle-hearts {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.puzzle-hearts--p1 .puzzle-heart.is-full {
+  color: #38bdf8;
+}
+
+.puzzle-hearts--p2 .puzzle-heart.is-full {
+  color: #fb923c;
+}
+
+.puzzle-heart.is-lost {
+  color: rgba(100, 116, 139, 0.55);
+}
+
 .puzzle-attempts {
   font-size: 12px;
   font-weight: 700;
@@ -807,6 +888,10 @@ body,
   border-top: 5px solid #f97316;
 }
 
+.victory-card--draw {
+  border-top: 5px solid #38bdf8;
+}
+
 .victory-top-badges {
   display: inline-flex;
   align-items: center;
@@ -840,6 +925,12 @@ body,
   background: rgba(249, 115, 22, 0.2);
   border: 1px solid rgba(249, 115, 22, 0.5);
   color: #fdba74;
+}
+
+.victory-outcome-pill.is-draw {
+  background: rgba(56, 189, 248, 0.2);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
 }
 
 .victory-title {

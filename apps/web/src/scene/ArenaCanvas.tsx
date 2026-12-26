@@ -8,6 +8,7 @@ import { FollowCamera } from './FollowCamera';
 import { LowPolyScenery } from './LowPolyScenery';
 import { RaceTrack } from './RaceTrack';
 import { PlayerAvatar } from './PlayerAvatar';
+import { getTrackRenderKey } from './raceAnimations';
 import { WORLD_COLORS } from './worldMaterials';
 
 function SimulationStepper() {
@@ -28,8 +29,11 @@ function SimulationStepper() {
   return null;
 }
 
-function trackKey(track: TrackConfig): string {
-  return `${track.startZ}:${track.finishZ}:${track.checkpoints.map((c) => c.z).join(',')}`;
+export function syncTrackConfigIfChanged(
+  prev: TrackConfig,
+  next: TrackConfig,
+): TrackConfig {
+  return getTrackRenderKey(prev) === getTrackRenderKey(next) ? prev : next;
 }
 
 export function ArenaCanvas() {
@@ -40,9 +44,7 @@ export function ArenaCanvas() {
   useEffect(() => {
     const detachKeyboard = matchStore.attachKeyboardListeners();
     const unsubscribe = matchStore.subscribe((snapshot) => {
-      setTrack((prev) =>
-        trackKey(prev) === trackKey(snapshot.track) ? prev : snapshot.track,
-      );
+      setTrack((prev) => syncTrackConfigIfChanged(prev, snapshot.track));
     });
 
     return () => {

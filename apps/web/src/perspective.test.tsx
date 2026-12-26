@@ -106,8 +106,8 @@ describe('Milestone 4.2: Player Perspective & Dynamic Character Identity', () =>
       target.emit('keydown', { code: 'ArrowUp', key: 'ArrowUp' });
 
       expect(store.getInputs()).toEqual({
-        player1: { forward: true, backward: false, left: false, right: false, jump: true },
-        player2: { forward: false, backward: false, left: false, right: false, jump: false },
+        player1: { forward: true, slide: false, left: false, right: false, jump: true },
+        player2: { forward: false, slide: false, left: false, right: false, jump: false },
       });
 
       const beforeP1Z = store.renderRef.current.players.player1.position.z;
@@ -147,8 +147,8 @@ describe('Milestone 4.2: Player Perspective & Dynamic Character Identity', () =>
       target.emit('keydown', { code: 'ShiftRight', key: 'Shift' });
 
       expect(store.getInputs()).toEqual({
-        player1: { forward: false, backward: false, left: false, right: false, jump: false },
-        player2: { forward: true, backward: false, left: false, right: true, jump: true },
+        player1: { forward: false, slide: false, left: false, right: false, jump: false },
+        player2: { forward: true, slide: false, left: false, right: true, jump: true },
       });
 
       const resetSnap = store.reset();
@@ -232,8 +232,15 @@ describe('Milestone 4.2: Player Perspective & Dynamic Character Identity', () =>
     // Advance player1 (opponent) to Gate 1 while keeping player2 behind? Auto-rival moves player2 too,
     // so reset into step with manual inputOverrides so ONLY opponent (player1) reaches Gate 1 first.
     for (let i = 0; i < 70; i += 1) {
+      const p1 = matchStore.getRenderSnapshot().players.player1;
       matchStore.step(0.05, {
-        player1: { forward: true, backward: false, left: false, right: false, jump: false },
+        player1: {
+          forward: true,
+          slide: false,
+          left: false,
+          right: false,
+          jump: p1.isGrounded && p1.position.z <= -13 && p1.position.z >= -16,
+        },
       });
       if (matchStore.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT') {
         break;
@@ -327,15 +334,29 @@ describe('Milestone 4.2: Player Perspective & Dynamic Character Identity', () =>
     localStore.setKeyState('KeyW', true);
     localStore.setKeyState('ArrowUp', true);
     expect(localStore.getInputs()).toEqual({
-      player1: { forward: true, backward: false, left: false, right: false, jump: false },
-      player2: { forward: true, backward: false, left: false, right: false, jump: false },
+      player1: { forward: true, slide: false, left: false, right: false, jump: false },
+      player2: { forward: true, slide: false, left: false, right: false, jump: false },
     });
 
     matchStore.setPlayer2Mode('LOCAL_HUMAN');
-    matchStore.setPlayerInput('player1', { forward: true });
-    matchStore.setPlayerInput('player2', { forward: true });
     for (let i = 0; i < 80; i += 1) {
-      matchStore.step(0.05);
+      const r = matchStore.getRenderSnapshot();
+      matchStore.step(0.05, {
+        player1: {
+          forward: true,
+          slide: false,
+          left: false,
+          right: false,
+          jump: r.players.player1.isGrounded && r.players.player1.position.z <= -13 && r.players.player1.position.z >= -16,
+        },
+        player2: {
+          forward: true,
+          slide: false,
+          left: false,
+          right: false,
+          jump: r.players.player2.isGrounded && r.players.player2.position.z <= -13 && r.players.player2.position.z >= -16,
+        },
+      });
     }
     const dualPuzzleHtml = decodeHtml(renderToStaticMarkup(<FloatingPuzzlePanel />));
     expect(dualPuzzleHtml).toContain('data-testid="puzzle-panel-player1"');
