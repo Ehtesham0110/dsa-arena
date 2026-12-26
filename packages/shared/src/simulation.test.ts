@@ -7,17 +7,30 @@ import {
   DEFAULT_LANE_CENTERS,
   DEFAULT_LANE_HALF_WIDTH,
   DIFFICULTY_PROGRESSION,
+  FALL_RESPAWN_DELAY_SECONDS,
+  FALL_RESPAWN_INVULN_SECONDS,
+  FALL_THRESHOLD_Y,
+  FULL_COURSE_FINISH_SEGMENT_LENGTH,
+  FULL_COURSE_SEGMENT_LENGTH,
   IDLE_INPUT,
   MAX_SIMULATION_DT,
   OBSTACLE_INVULN_SECONDS,
   OBSTACLE_STAGGER_SECONDS,
+  SAFE_CHECKPOINT_BUFFER_METERS,
+  SAFE_POST_GAP_RUNWAY_METERS,
+  SAFE_PRE_GAP_RUNWAY_METERS,
   STARTING_HEARTS,
   WRONG_ANSWER_COOLDOWN_SECONDS,
+  createFullCourseTrackConfig,
   createInitialMatchState,
+  createTrackConfig,
+  getMaxFlatJumpDistanceMeters,
   getObstacleLaneOffsetX,
   getPlayerActivePuzzlePrompt,
   getPlayerTrackProgress,
   resetMatch,
+  resolveCheckpointRespawnZ,
+  resolvePlatformSurfaceAt,
   selectMatchDifficulty,
   setPlayer2Mode,
   stepSimulation,
@@ -1409,6 +1422,861 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       expect(simultaneousAiDraw.winnerId).toBeNull();
       expect(simultaneousAiDraw.players.player1.status).toBe('ELIMINATED');
       expect(simultaneousAiDraw.players.player2.status).toBe('ELIMINATED');
+    });
+  });
+
+  describe('Milestone 4.6.1: TrackPlatform Data Model, Gap Jumping, Falling & Checkpoint Respawn', () => {
+    it('generates deterministic ~685m full-course platforms while preserving compact defaults and custom overrides', () => {
+      const compactDefault = createTrackConfig(5);
+      expect(compactDefault.courseProfile).toBe('compact');
+      expect(compactDefault.finishZ).toBe(-185);
+      expect(compactDefault.platforms).toHaveLength(1);
+      expect(compactDefault.platforms[0].hasGapAfter).toBe(false);
+
+      const fullA = createFullCourseTrackConfig(5, 777);
+      const fullB = createTrackConfig({ checkpointCount: 5, seed: 777, courseProfile: 'full' });
+      const fullDiffSeed = createFullCourseTrackConfig(5, 999);
+
+      expect(fullA).toEqual(fullB);
+      expect(fullA.courseProfile).toBe('full');
+      expect(fullA.checkpoints.map((cp) => cp.z)).toEqual([-115, -230, -345, -460, -575]);
+      expect(fullA.finishZ).toBe(-(5 * FULL_COURSE_SEGMENT_LENGTH + FULL_COURSE_FINISH_SEGMENT_LENGTH));
+      expect(fullA.startZ - fullA.finishZ).toBe(685);
+      expect(fullA.platforms.length).toBeGreaterThan(10);
+      expect(fullA.platforms).not.toEqual(fullDiffSeed.platforms);
+
+      // Custom segmentLength override remains configurable
+      const customLength = createTrackConfig({
+        checkpointCount: 5,
+        courseProfile: 'full',
+        segmentLength: 80,
+        finishSegmentLength: 60,
+        seed: 12,
+      });
+      expect(customLength.finishZ).toBe(-460);
+    });
+
+    it('enforces safe full-width anchors, jumpable gaps, post-gap recovery distance, and zero blind obstacles across seeds', () => {
+      const maxAiJumpReach = getMaxFlatJumpDistanceMeters(11 * 0.9, 11.2, 36);
+      const maxHumanJumpReach = getMaxFlatJumpDistanceMeters();
+      expect(maxHumanJumpReach).toBeGreaterThan(6.5);
+
+      for (const seed of [1, 7, 42, 99, 5150]) {
+        const track = createFullCourseTrackConfig(5, seed);
+
+        // Start, all 5 checkpoints, and finish have safe full-width topY=0 anchor platforms
+        const anchorZs = [
+          track.startZ,
+          ...track.checkpoints.map((cp) => cp.z),
+          track.finishZ,
+        ];
+        for (const anchorZ of anchorZs) {
+          const p1Anchor = resolvePlatformSurfaceAt(
+            track,
+            anchorZ,
+            track.laneCenters.player1,
+            0,
+            track.laneCenters.player1,
+          );
+          const p2Anchor = resolvePlatformSurfaceAt(
+            track,
+            anchorZ,
+            track.laneCenters.player2,
+            0,
+            track.laneCenters.player2,
+          );
+          expect(p1Anchor).not.toBeNull();
+          expect(p2Anchor).not.toBeNull();
+          expect(p1Anchor?.topY).toBe(0);
+          expect(p1Anchor?.halfWidth ?? track.laneHalfWidth).toBe(track.laneHalfWidth);
+        }
+
+        // Every gap width has comfortable jump margin & adequate landing/recovery runway
+        const sortedPlatforms = [...track.platforms].sort((a, b) => b.startZ - a.startZ);
+        for (let i = 0; i < sortedPlatforms.length - 1; i += 1) {
+          const curr = sortedPlatforms[i];
+          const next = sortedPlatforms[i + 1];
+          const gapWidth = curr.endZ - next.startZ;
+          if (curr.hasGapAfter) {
+            expect(gapWidth).toBeGreaterThanOrEqual(3.8);
+            expect(gapWidth).toBeLessThanOrEqual(4.6);
+            expect(maxAiJumpReach - gapWidth).toBeGreaterThanOrEqual(1.5);
+            expect(next.startZ - next.endZ).toBeGreaterThanOrEqual(20);
+          } else {
+            // Seam across checkpoint boundary has zero open gap
+            expect(Math.abs(gapWidth)).toBeLessThanOrEqual(1e-6);
+          }
+        }
+
+        // Zero blind obstacles near start, checkpoints, finish, respawn locations, or gap edges
+        for (const obs of track.obstacles) {
+          expect(Math.abs(obs.z - track.startZ)).toBeGreaterThanOrEqual(
+            SAFE_CHECKPOINT_BUFFER_METERS,
+          );
+          expect(Math.abs(obs.z - track.finishZ)).toBeGreaterThanOrEqual(
+            SAFE_CHECKPOINT_BUFFER_METERS,
+          );
+          for (const cp of track.checkpoints) {
+            expect(Math.abs(obs.z - cp.z)).toBeGreaterThanOrEqual(
+              SAFE_CHECKPOINT_BUFFER_METERS,
+            );
+          }
+          const hostPlatform = sortedPlatforms.find(
+            (p) => obs.z <= p.startZ && obs.z >= p.endZ,
+          );
+          expect(hostPlatform).toBeDefined();
+          if (hostPlatform?.hasGapBefore) {
+            expect(hostPlatform.startZ - obs.z).toBeGreaterThanOrEqual(
+              SAFE_POST_GAP_RUNWAY_METERS,
+            );
+          }
+          if (hostPlatform?.hasGapAfter) {
+            expect(obs.z - hostPlatform.endZ).toBeGreaterThanOrEqual(
+              SAFE_PRE_GAP_RUNWAY_METERS,
+            );
+          }
+        }
+      }
+    });
+
+    it('lets players jump cleanly over gaps and prevents ghosting onto elevated ledges from below', () => {
+      // Custom dual-platform track with one 4.2m gap at [-20, -24.2] and slight +0.45m step-up
+      const customPlatforms = [
+        {
+          id: 'p-start',
+          segmentIndex: 0,
+          startZ: 0,
+          endZ: -20,
+          topY: 0,
+          style: 'ANCHOR_ISLAND' as const,
+          hasGapBefore: false,
+          hasGapAfter: true,
+        },
+        {
+          id: 'p-step',
+          segmentIndex: 0,
+          startZ: -24.2,
+          endZ: -60,
+          topY: 0.45,
+          style: 'FLOATING_ISLAND' as const,
+          hasGapBefore: true,
+          hasGapAfter: false,
+        },
+      ];
+
+      let jumpState = createInitialMatchState({
+        checkpointCount: 1,
+        player2Mode: 'LOCAL_HUMAN',
+        trackOptions: {
+          segmentLength: 45,
+          finishSegmentLength: 15,
+          platforms: customPlatforms,
+        },
+        seed: 8,
+      });
+
+      // Run forward to ~1.0m before the gap edge (-19.0), then jump across onto +0.45m deck
+      jumpState = advanceSeconds(jumpState, 1.75, () => ({ player1: FORWARD_INPUT }));
+      expect(jumpState.players.player1.isGrounded).toBe(true);
+      expect(jumpState.players.player1.position.z).toBeGreaterThan(-20);
+
+      jumpState = stepSimulation(
+        jumpState,
+        { player1: { ...FORWARD_INPUT, jump: true } },
+        MAX_SIMULATION_DT,
+      );
+      expect(jumpState.players.player1.isGrounded).toBe(false);
+
+      jumpState = advanceSeconds(jumpState, 0.85, () => ({ player1: FORWARD_INPUT }));
+      expect(jumpState.players.player1.isGrounded).toBe(true);
+      expect(jumpState.players.player1.fallPhase).toBe('NONE');
+      expect(jumpState.players.player1.position.z).toBeLessThan(-24.2);
+      expect(jumpState.players.player1.position.y).toBeCloseTo(0.45);
+      expect(jumpState.players.player1.hearts).toBe(STARTING_HEARTS);
+    });
+
+    it('plays visible fall and delayed respawn without losing hearts, restoring grounded state at start or last solved checkpoint', () => {
+      const twoGateGapPlatforms = [
+        {
+          id: 'g0-start',
+          segmentIndex: 0,
+          startZ: 0,
+          endZ: -12,
+          topY: 0,
+          style: 'ANCHOR_ISLAND' as const,
+          hasGapBefore: false,
+          hasGapAfter: true,
+        },
+        {
+          id: 'g0-cp0',
+          segmentIndex: 0,
+          startZ: -16.2,
+          endZ: -35,
+          topY: 0,
+          style: 'ANCHOR_ISLAND' as const,
+          hasGapBefore: true,
+          hasGapAfter: false,
+        },
+        {
+          id: 'g1-start',
+          segmentIndex: 1,
+          startZ: -35,
+          endZ: -47,
+          topY: 0,
+          style: 'ANCHOR_ISLAND' as const,
+          hasGapBefore: false,
+          hasGapAfter: true,
+        },
+        {
+          id: 'g1-end',
+          segmentIndex: 1,
+          startZ: -51.2,
+          endZ: -95,
+          topY: 0,
+          style: 'ANCHOR_ISLAND' as const,
+          hasGapBefore: true,
+          hasGapAfter: false,
+        },
+      ];
+
+      let state = createInitialMatchState({
+        checkpointCount: 2,
+        player2Mode: 'LOCAL_HUMAN',
+        trackOptions: {
+          segmentLength: 35,
+          finishSegmentLength: 20,
+          platforms: twoGateGapPlatforms,
+        },
+        seed: 21,
+      });
+
+      // 1. Walk straight off the first gap while holding Slide -> enters visible FALLING phase (not instant teleport)
+      state = advanceSeconds(state, 1.4, () => ({
+        player1: { ...FORWARD_INPUT, slide: true },
+      }));
+      expect(state.players.player1.isGrounded).toBe(false);
+      expect(state.players.player1.fallPhase).toBe('FALLING');
+      expect(state.players.player1.position.y).toBeLessThan(-0.35);
+      expect(state.players.player1.position.y).toBeGreaterThan(FALL_THRESHOLD_Y);
+      expect(state.players.player1.fallStartedAtSeconds).not.toBeNull();
+      expect(state.players.player1.slideRemainingSeconds).toBe(0);
+      expect(state.players.player1.hearts).toBe(STARTING_HEARTS);
+
+      // 2. Continue falling past fallThresholdY -> enters delayed RESPAWNING hold (zero instant teleport)
+      for (let i = 0; i < 15; i += 1) {
+        state = stepSimulation(state, { player1: FORWARD_INPUT }, MAX_SIMULATION_DT);
+        if (state.players.player1.fallPhase === 'RESPAWNING') {
+          break;
+        }
+      }
+      expect(state.players.player1.fallPhase).toBe('RESPAWNING');
+      expect(state.players.player1.position.y).toBe(FALL_THRESHOLD_Y);
+      expect(state.players.player1.fallRespawnRemainingSeconds).toBeCloseTo(
+        FALL_RESPAWN_DELAY_SECONDS,
+      );
+      // Attempting to jump or move while respawning has zero effect
+      state = stepSimulation(
+        state,
+        { player1: { ...FORWARD_INPUT, jump: true } },
+        MAX_SIMULATION_DT,
+      );
+      expect(state.players.player1.fallPhase).toBe('RESPAWNING');
+      expect(state.players.player1.position.y).toBe(FALL_THRESHOLD_Y);
+
+      // 3. Complete respawn delay -> restored grounded at starting platform (z = 0), 0 hearts lost, brief recovery protection
+      state = advanceSeconds(state, FALL_RESPAWN_DELAY_SECONDS + 0.05);
+      expect(state.players.player1.fallPhase).toBe('NONE');
+      expect(state.players.player1.isGrounded).toBe(true);
+      expect(state.players.player1.position).toEqual({
+        x: DEFAULT_LANE_CENTERS.player1,
+        y: 0,
+        z: 0,
+      });
+      expect(state.players.player1.velocityY).toBe(0);
+      expect(state.players.player1.velocityZ).toBe(0);
+      expect(state.players.player1.slideRemainingSeconds).toBe(0);
+      expect(state.players.player1.lastRespawnedAtSeconds).not.toBeNull();
+      expect(state.players.player1.invulnerableRemainingSeconds).toBeGreaterThan(
+        FALL_RESPAWN_INVULN_SECONDS - 0.15,
+      );
+      expect(state.players.player1.hearts).toBe(STARTING_HEARTS);
+
+      // 4. Now jump across Gap 1 cleanly, solve Checkpoint 0 (z = -35), then fall into Gap 2:
+      // Player must respawn at Checkpoint 0 (z = -35), NOT back at z = 0, still with 3 hearts.
+      for (let i = 0; i < 80; i += 1) {
+        if (state.players.player1.status === 'AT_CHECKPOINT') break;
+        const p1 = state.players.player1;
+        state = stepSimulation(
+          state,
+          {
+            player1: {
+              ...FORWARD_INPUT,
+              jump: p1.isGrounded && p1.position.z <= -10.8 && p1.position.z >= -12.1,
+            },
+          },
+          MAX_SIMULATION_DT,
+        );
+      }
+      expect(state.players.player1.status).toBe('AT_CHECKPOINT');
+      expect(state.players.player1.position.z).toBe(-35);
+
+      state = submitPuzzleAnswer(
+        state,
+        'player1',
+        state.puzzles[0].correctOptionIndex,
+      ).state;
+      expect(state.players.player1.currentCheckpointIndex).toBe(1);
+      expect(resolveCheckpointRespawnZ(state.config.track, 1)).toBe(-35);
+
+      // Walk off Gap 2 (-47) until respawn completes, then stop holding forward to verify exact checkpoint landing
+      const respawnBefore = state.players.player1.lastRespawnedAtSeconds;
+      for (let i = 0; i < 60; i += 1) {
+        state = stepSimulation(state, { player1: FORWARD_INPUT }, MAX_SIMULATION_DT);
+        if (state.players.player1.lastRespawnedAtSeconds !== respawnBefore) {
+          break;
+        }
+      }
+      expect(state.players.player1.lastRespawnedAtSeconds).not.toBe(respawnBefore);
+      expect(state.players.player1.fallPhase).toBe('NONE');
+      expect(state.players.player1.isGrounded).toBe(true);
+      expect(state.players.player1.position.z).toBe(-35);
+      expect(state.players.player1.position.y).toBe(0);
+      expect(state.players.player1.hearts).toBe(STARTING_HEARTS);
+    });
+
+    it('lets Auto-Rival navigate full ~685m floating-island course across seeds without falling and preserves profile on resetMatch', () => {
+      for (const seed of [1, 14, 42]) {
+        let state = createInitialMatchState({
+          courseProfile: 'full',
+          player2Mode: 'AUTO_RIVAL',
+          autoRival: {
+            speedFactor: 0.94,
+            accuracy: 1,
+            minThinkSeconds: 1.0,
+            maxThinkSeconds: 1.0,
+          },
+          seed,
+        });
+
+        expect(state.config.courseProfile).toBe('full');
+        expect(state.config.track.finishZ).toBe(-685);
+
+        const reset = resetMatch(state);
+        expect(reset.config.courseProfile).toBe('full');
+        expect(reset.config.track.finishZ).toBe(-685);
+
+        let fallCount = 0;
+        let lastRespawnAt: number | null = null;
+
+        // 685m / (11 * 0.94) ≈ 66.2s running + 5 * 1.0s thinking + obstacles < 90s
+        const steps = Math.round(95 / MAX_SIMULATION_DT);
+        for (let i = 0; i < steps; i += 1) {
+          if (state.status === 'FINISHED') {
+            break;
+          }
+          state = stepSimulation(state, {}, MAX_SIMULATION_DT);
+          const p2 = state.players.player2;
+          if (p2.lastRespawnedAtSeconds !== lastRespawnAt && p2.lastRespawnedAtSeconds !== null) {
+            lastRespawnAt = p2.lastRespawnedAtSeconds;
+            fallCount += 1;
+          }
+        }
+
+        expect(state.status).toBe('FINISHED');
+        expect(state.winnerId).toBe('player2');
+        expect(state.players.player2.status).toBe('FINISHED');
+        expect(state.players.player2.position.z).toBe(-685);
+        expect(state.players.player2.checkpoints.every((c) => c.status === 'UNLOCKED')).toBe(
+          true,
+        );
+        expect(fallCount).toBe(0);
+      }
+    });
+
+    it('preserves profile switching (compact <-> full), custom lengths, custom platforms, explicit seeds, and repeat avoidance in resetMatch', () => {
+      // 1. Switching compact -> full produces exact 685m layout matching fresh full match
+      const compactMatch = createInitialMatchState({
+        courseProfile: 'compact',
+        player2Mode: 'LOCAL_HUMAN',
+        seed: 101,
+      });
+      expect(compactMatch.config.track.finishZ).toBe(-185);
+
+      const switchedToFull = resetMatch(compactMatch, {
+        courseProfile: 'full',
+        seed: 42,
+      });
+      const freshFull = createInitialMatchState({
+        courseProfile: 'full',
+        player2Mode: 'LOCAL_HUMAN',
+        seed: 42,
+      });
+      expect(switchedToFull.config.courseProfile).toBe('full');
+      expect(switchedToFull.config.track.finishZ).toBe(-685);
+      expect(switchedToFull.config.track.platforms).toEqual(freshFull.config.track.platforms);
+      expect(switchedToFull.config.track.obstacles).toEqual(freshFull.config.track.obstacles);
+      expect(switchedToFull.puzzles.map((p) => p.id)).toEqual(
+        freshFull.puzzles.map((p) => p.id),
+      );
+
+      // 2. Switching full -> compact restores exact 185m layout matching fresh compact match
+      const switchedBackCompact = resetMatch(switchedToFull, {
+        courseProfile: 'compact',
+        seed: 77,
+      });
+      const freshCompact = createInitialMatchState({
+        courseProfile: 'compact',
+        player2Mode: 'LOCAL_HUMAN',
+        seed: 77,
+      });
+      expect(switchedBackCompact.config.courseProfile).toBe('compact');
+      expect(switchedBackCompact.config.track.finishZ).toBe(-185);
+      expect(switchedBackCompact.config.track.platforms).toEqual(
+        freshCompact.config.track.platforms,
+      );
+
+      // 3. Explicit custom segmentLength & finishSegmentLength survive unseeded rematch + avoid repeats
+      const customDimensions = createInitialMatchState({
+        courseProfile: 'full',
+        trackOptions: {
+          segmentLength: 80,
+          finishSegmentLength: 60,
+          fallThresholdY: -9.5,
+          fallRespawnDelaySeconds: 0.6,
+        },
+        seed: 15,
+      });
+      expect(customDimensions.config.track.finishZ).toBe(-460);
+      const customRematch = resetMatch(customDimensions);
+      expect(customRematch.config.courseProfile).toBe('full');
+      expect(customRematch.config.track.finishZ).toBe(-460);
+      expect(customRematch.config.track.fallThresholdY).toBe(-9.5);
+      expect(customRematch.config.track.fallRespawnDelaySeconds).toBe(0.6);
+      const prevIds = new Set(customDimensions.puzzles.map((p) => p.id));
+      for (const puzzle of customRematch.puzzles) {
+        expect(prevIds.has(puzzle.id)).toBe(false);
+      }
+
+      // 4. Custom trackOptions.platforms (elevations, halfWidth, positions) survive resetMatch
+      const bespokePlatforms = [
+        {
+          id: 'custom-anchor',
+          segmentIndex: 0,
+          startZ: 0,
+          endZ: -16,
+          topY: 0,
+          style: 'ANCHOR_ISLAND' as const,
+          hasGapBefore: false,
+          hasGapAfter: true,
+        },
+        {
+          id: 'custom-narrow',
+          segmentIndex: 0,
+          startZ: -20.2,
+          endZ: -52,
+          topY: 0.45,
+          halfWidth: 0.9,
+          style: 'FLOATING_ISLAND' as const,
+          hasGapBefore: true,
+          hasGapAfter: false,
+        },
+      ];
+      const customPlatState = createInitialMatchState({
+        checkpointCount: 1,
+        trackOptions: {
+          segmentLength: 35,
+          finishSegmentLength: 15,
+          platforms: bespokePlatforms,
+        },
+        seed: 31,
+      });
+      const resetCustomPlat = resetMatch(customPlatState, { seed: 99 });
+      expect(resetCustomPlat.config.track.platforms).toEqual(bespokePlatforms);
+      expect(resetCustomPlat.config.hasCustomPlatforms).toBe(true);
+    });
+
+    it('enforces lateral halfWidth bounds on narrow elevated cliff collision and supports side-edge drops', () => {
+      const narrowPlatforms = [
+        {
+          id: 'wide-base',
+          segmentIndex: 0,
+          startZ: 0,
+          endZ: -11.8,
+          topY: 0,
+          style: 'ANCHOR_ISLAND' as const,
+          hasGapBefore: false,
+          hasGapAfter: true,
+        },
+        {
+          id: 'narrow-elevated-deck',
+          segmentIndex: 0,
+          startZ: -12,
+          endZ: -45,
+          topY: 0.9,
+          halfWidth: 0.65,
+          style: 'FLOATING_ISLAND' as const,
+          hasGapBefore: true,
+          hasGapAfter: false,
+        },
+      ];
+
+      // 1. Inside narrow halfWidth (x = -3.5): stepping off -11.8 below +0.9m rim -> cliff-face blocks tunneling past -12
+      let insideState = createInitialMatchState({
+        checkpointCount: 1,
+        player2Mode: 'LOCAL_HUMAN',
+        trackOptions: {
+          segmentLength: 35,
+          finishSegmentLength: 10,
+          platforms: narrowPlatforms,
+        },
+      });
+      insideState = advanceSeconds(insideState, 1.3, () => ({ player1: FORWARD_INPUT }));
+      expect(insideState.players.player1.position.z).toBeGreaterThan(-12);
+
+      // 2. Outside narrow halfWidth (strafe right past 0.65 + 0.38 = 1.03m) -> NO invisible full-lane wall at z = -12
+      let outsideState = createInitialMatchState({
+        checkpointCount: 1,
+        player2Mode: 'LOCAL_HUMAN',
+        trackOptions: {
+          segmentLength: 35,
+          finishSegmentLength: 10,
+          platforms: narrowPlatforms,
+        },
+      });
+      // Strafe to offset +1.45m (outside narrow platform X bounds [-4.53, -2.47]), run across -12 cleanly
+      outsideState = advanceSeconds(outsideState, 0.25, () => ({
+        player1: { ...IDLE_INPUT, right: true },
+      }));
+      expect(
+        outsideState.players.player1.position.x - DEFAULT_LANE_CENTERS.player1,
+      ).toBeGreaterThan(1.1);
+      outsideState = advanceSeconds(outsideState, 1.15, () => ({ player1: FORWARD_INPUT }));
+      expect(outsideState.players.player1.position.z).toBeLessThan(-12.1);
+
+      // 3. Standing on narrow deck and strafing past narrow halfWidth triggers side-edge fall & 0-heart respawn
+      const narrowWalkOffPlatforms = [
+        {
+          id: 'narrow-full-run',
+          segmentIndex: 0,
+          startZ: 0,
+          endZ: -50,
+          topY: 0,
+          halfWidth: 0.7,
+          style: 'SKY_BRIDGE' as const,
+          hasGapBefore: false,
+          hasGapAfter: false,
+        },
+      ];
+      let sideDropState = createInitialMatchState({
+        checkpointCount: 1,
+        player2Mode: 'LOCAL_HUMAN',
+        trackOptions: {
+          segmentLength: 35,
+          finishSegmentLength: 15,
+          platforms: narrowWalkOffPlatforms,
+        },
+      });
+      sideDropState = advanceSeconds(sideDropState, 1.5, () => ({
+        player1: { ...FORWARD_INPUT, right: true },
+      }));
+      expect(sideDropState.players.player1.fallPhase).not.toBe('NONE');
+      expect(sideDropState.players.player1.hearts).toBe(STARTING_HEARTS);
+    });
+
+    it('lets LOCAL_HUMAN complete full 685m 5-checkpoint race and respawns at Checkpoint 5 if falling in the final segment', () => {
+      const humanFullCourseInput = (state: MatchState, id: PlayerId): PlayerInput => {
+        const base = buildClearInput(state, id);
+        const p = state.players[id];
+        const laneCenter = state.config.track.laneCenters[id];
+        const plat = resolvePlatformSurfaceAt(
+          state.config.track,
+          p.position.z,
+          p.position.x,
+          p.position.y,
+          laneCenter,
+        );
+        if (plat?.hasGapAfter) {
+          const distToEdge = p.position.z - plat.endZ;
+          if (distToEdge >= 0.25 && distToEdge <= 1.05 && p.isGrounded) {
+            return { ...base, jump: true, slide: false };
+          }
+        }
+        return base;
+      };
+
+      // 1. Complete checkpoints 0..4 as LOCAL_HUMAN
+      let state = createInitialMatchState({
+        courseProfile: 'full',
+        player2Mode: 'LOCAL_HUMAN',
+        adaptiveDifficulty: { explicitDifficulty: 'medium' },
+        seed: 55,
+      });
+
+      for (let cpIdx = 0; cpIdx < 5; cpIdx += 1) {
+        const guardSteps = Math.round(25 / MAX_SIMULATION_DT);
+        for (let step = 0; step < guardSteps; step += 1) {
+          if (state.players.player1.status === 'AT_CHECKPOINT') {
+            break;
+          }
+          state = stepSimulation(
+            state,
+            { player1: humanFullCourseInput(state, 'player1') },
+            MAX_SIMULATION_DT,
+          );
+        }
+        expect(state.players.player1.status).toBe('AT_CHECKPOINT');
+        expect(state.players.player1.position.z).toBe(
+          state.config.track.checkpoints[cpIdx].z,
+        );
+
+        state = submitPuzzleAnswer(
+          state,
+          'player1',
+          state.puzzles[cpIdx].correctOptionIndex,
+        ).state;
+        expect(state.players.player1.status).toBe('RACING');
+      }
+
+      // Verify full clean finish on cloned branch before testing final-segment fall
+      let cleanFinishState = state;
+      for (let step = 0; step < 300; step += 1) {
+        if (cleanFinishState.status === 'FINISHED') {
+          break;
+        }
+        cleanFinishState = stepSimulation(
+          cleanFinishState,
+          { player1: humanFullCourseInput(cleanFinishState, 'player1') },
+          MAX_SIMULATION_DT,
+        );
+      }
+      expect(cleanFinishState.status).toBe('FINISHED');
+      expect(cleanFinishState.winnerId).toBe('player1');
+      expect(cleanFinishState.players.player1.position.z).toBe(-685);
+      expect(cleanFinishState.players.player1.hearts).toBe(STARTING_HEARTS);
+
+      // 2. Deliberately run forward without jumping gaps in final segment (after Gate 5 at -575)
+      // Must respawn cleanly at Checkpoint 5 (-575) with 0 hearts lost!
+      let finalFallState = state;
+      const beforeRespawnCountAt = finalFallState.players.player1.lastRespawnedAtSeconds;
+      for (let step = 0; step < 220; step += 1) {
+        // Dodge/jump obstacles cleanly if any, or simply clear only non-gap obstacles then fall into gap
+        const obsInput = buildClearInput(finalFallState, 'player1');
+        finalFallState = stepSimulation(
+          finalFallState,
+          { player1: obsInput },
+          MAX_SIMULATION_DT,
+        );
+        if (
+          finalFallState.players.player1.lastRespawnedAtSeconds !== beforeRespawnCountAt &&
+          finalFallState.players.player1.lastRespawnedAtSeconds !== null
+        ) {
+          break;
+        }
+      }
+      expect(finalFallState.players.player1.lastRespawnedAtSeconds).not.toBeNull();
+      expect(finalFallState.players.player1.fallPhase).toBe('NONE');
+      expect(finalFallState.players.player1.isGrounded).toBe(true);
+      expect(finalFallState.players.player1.position.z).toBe(-575);
+      expect(finalFallState.players.player1.position.y).toBe(0);
+      expect(finalFallState.players.player1.currentCheckpointIndex).toBe(5);
+      expect(finalFallState.players.player1.hearts).toBe(STARTING_HEARTS);
+    });
+
+    it('completes full 685m course cleanly with Auto-Rival across easy/medium/hard difficulties, 15 seeds, lower speedFactors (0.85 & 0.90), and 1/60s steps', () => {
+      const fineDt = 1 / 60;
+
+      // 1. 15 seeds at 1/60s timesteps including lower speedFactors (0.85 & 0.90) on elevated +0.45m gaps
+      for (let seed = 1; seed <= 15; seed += 1) {
+        const speedFactor = seed % 2 === 0 ? 0.85 : 0.9;
+        let state = createInitialMatchState({
+          courseProfile: 'full',
+          player2Mode: 'AUTO_RIVAL',
+          adaptiveDifficulty: { explicitDifficulty: 'medium' },
+          autoRival: {
+            speedFactor,
+            accuracy: 1,
+            minThinkSeconds: 0.5,
+            maxThinkSeconds: 0.5,
+          },
+          seed,
+        });
+
+        let fallRespawns = 0;
+        let lastRespawnAt: number | null = null;
+        let obstacleHits = 0;
+        let lastHitAt: number | null = null;
+
+        for (let step = 0; step < 60 * 100; step += 1) {
+          if (state.status === 'FINISHED') {
+            break;
+          }
+          state = stepSimulation(state, {}, fineDt);
+          const p2 = state.players.player2;
+          if (p2.lastRespawnedAtSeconds !== null && p2.lastRespawnedAtSeconds !== lastRespawnAt) {
+            lastRespawnAt = p2.lastRespawnedAtSeconds;
+            fallRespawns += 1;
+          }
+          if (p2.lastHitAtSeconds !== null && p2.lastHitAtSeconds !== lastHitAt) {
+            lastHitAt = p2.lastHitAtSeconds;
+            obstacleHits += 1;
+          }
+        }
+
+        expect(state.status).toBe('FINISHED');
+        expect(state.winnerId).toBe('player2');
+        expect(state.players.player2.position.z).toBe(-685);
+        expect(fallRespawns).toBe(0);
+        expect(obstacleHits).toBe(0);
+      }
+
+      // 2. Default difficulty configs (easy / medium / hard) finish lawfully without falls
+      for (const difficulty of ['easy', 'medium', 'hard'] as const) {
+        let state = createInitialMatchState({
+          courseProfile: 'full',
+          player2Mode: 'AUTO_RIVAL',
+          adaptiveDifficulty: { explicitDifficulty: difficulty },
+          seed: 707,
+        });
+
+        let fallRespawns = 0;
+        let lastRespawnAt: number | null = null;
+
+        for (let step = 0; step < 3000; step += 1) {
+          if (state.status === 'FINISHED') {
+            break;
+          }
+          state = stepSimulation(state, {}, MAX_SIMULATION_DT);
+          const p2 = state.players.player2;
+          if (p2.lastRespawnedAtSeconds !== null && p2.lastRespawnedAtSeconds !== lastRespawnAt) {
+            lastRespawnAt = p2.lastRespawnedAtSeconds;
+            fallRespawns += 1;
+          }
+        }
+
+        expect(state.status).toBe('FINISHED');
+        expect(['RACE_FINISH', 'ELIMINATION']).toContain(state.finishReason);
+        expect(fallRespawns).toBe(0);
+      }
+    });
+
+    it('keeps opponent independent during fall/respawn, clears slide/stagger on fall, and freezes fall state when match ends', () => {
+      const testPlatforms = [
+        {
+          id: 'p0',
+          segmentIndex: 0,
+          startZ: 0,
+          endZ: -10,
+          topY: 0,
+          style: 'ANCHOR_ISLAND' as const,
+          hasGapBefore: false,
+          hasGapAfter: true,
+        },
+        {
+          id: 'p1',
+          segmentIndex: 0,
+          startZ: -14.2,
+          endZ: -38,
+          topY: 0,
+          style: 'ANCHOR_ISLAND' as const,
+          hasGapBefore: true,
+          hasGapAfter: false,
+        },
+      ];
+
+      // 1. Player 2 stays completely unaffected while Player 1 slides off a gap and respawns
+      let state = createInitialMatchState({
+        checkpointCount: 1,
+        player2Mode: 'LOCAL_HUMAN',
+        trackOptions: {
+          segmentLength: 25,
+          finishSegmentLength: 10,
+          platforms: testPlatforms,
+        },
+        seed: 9,
+      });
+
+      // Jump Player 2 across Gap 1 cleanly to Gate 0 (-25) so its puzzle timer is ticking
+      for (let i = 0; i < 65; i += 1) {
+        if (state.players.player2.status === 'AT_CHECKPOINT') break;
+        const p2 = state.players.player2;
+        state = stepSimulation(
+          state,
+          {
+            player2: {
+              ...FORWARD_INPUT,
+              jump: p2.isGrounded && p2.position.z <= -8.8 && p2.position.z >= -10.1,
+            },
+          },
+          MAX_SIMULATION_DT,
+        );
+      }
+      expect(state.players.player2.status).toBe('AT_CHECKPOINT');
+      const p2TimerBefore = state.players.player2.checkpoints[0].timeRemainingSeconds;
+      const p1TimerBefore = state.players.player1.checkpoints[0].timeRemainingSeconds;
+
+      // Drive Player 1 sliding off Gap 1 until mid-FALLING
+      state = advanceSeconds(state, 1.25, () => ({
+        player1: { ...FORWARD_INPUT, slide: true },
+      }));
+      expect(state.players.player1.fallPhase).toBe('FALLING');
+      expect(state.players.player1.slideRemainingSeconds).toBe(0);
+
+      // Verify Player 2 timer ticked normally and Player 1's checkpoint timer stayed untouched
+      expect(state.players.player2.checkpoints[0].timeRemainingSeconds).toBeLessThan(
+        p2TimerBefore,
+      );
+      expect(state.players.player1.checkpoints[0].timeRemainingSeconds).toBe(p1TimerBefore);
+
+      // 2. If match finishes (e.g. Player 2 unlocks Gate 0 and crosses finishZ) while Player 1 is FALLING,
+      // Player 1 freezes immediately
+      let freezeFallingState = state;
+      freezeFallingState = submitPuzzleAnswer(
+        freezeFallingState,
+        'player2',
+        freezeFallingState.puzzles[0].correctOptionIndex,
+      ).state;
+      for (let i = 0; i < 40; i += 1) {
+        if (freezeFallingState.status === 'FINISHED') break;
+        freezeFallingState = stepSimulation(
+          freezeFallingState,
+          { player2: FORWARD_INPUT },
+          MAX_SIMULATION_DT,
+        );
+      }
+      expect(freezeFallingState.status).toBe('FINISHED');
+      expect(freezeFallingState.winnerId).toBe('player2');
+      expect(freezeFallingState.players.player1.fallRespawnRemainingSeconds).toBe(0);
+      expect(freezeFallingState.players.player1.velocityY).toBe(0);
+      expect(freezeFallingState.players.player1.velocityZ).toBe(0);
+      expect(stepSimulation(freezeFallingState, { player1: FORWARD_INPUT }, 0.05)).toBe(
+        freezeFallingState,
+      );
+
+      // 3. If match ends by elimination while Player 1 is in RESPAWNING countdown,
+      // fallRespawnRemainingSeconds & velocities freeze cleanly
+      let resState = state;
+      for (let i = 0; i < 15; i += 1) {
+        resState = stepSimulation(resState, { player1: FORWARD_INPUT }, MAX_SIMULATION_DT);
+        if (resState.players.player1.fallPhase === 'RESPAWNING') break;
+      }
+      expect(resState.players.player1.fallPhase).toBe('RESPAWNING');
+      expect(resState.players.player1.fallRespawnRemainingSeconds).toBeGreaterThan(0);
+
+      // Eliminate Player 2 via 3 distinct wrong answers while Player 1 is in RESPAWNING
+      const wrongIndices = resState.puzzles[0].options
+        .map((_, idx) => idx)
+        .filter((idx) => idx !== resState.puzzles[0].correctOptionIndex);
+      resState = submitPuzzleAnswer(resState, 'player2', wrongIndices[0]).state;
+      resState = advanceSeconds(resState, 0.8);
+      resState = submitPuzzleAnswer(resState, 'player2', wrongIndices[1]).state;
+      resState = advanceSeconds(resState, 0.8);
+      resState = submitPuzzleAnswer(resState, 'player2', wrongIndices[2]).state;
+
+      expect(resState.status).toBe('FINISHED');
+      expect(resState.finishReason).toBe('ELIMINATION');
+      expect(resState.players.player1.fallRespawnRemainingSeconds).toBe(0);
+      expect(resState.players.player1.velocityY).toBe(0);
+      expect(resState.players.player1.velocityZ).toBe(0);
     });
   });
 });

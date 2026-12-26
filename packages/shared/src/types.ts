@@ -112,6 +112,39 @@ export interface PlayerInput {
 
 export type ObstacleKind = 'STATIC_HURDLE' | 'MOVING_BARRIER' | 'OVERHEAD_BARRIER';
 
+export type CourseProfile = 'compact' | 'full';
+
+export type PlatformStyle = 'ANCHOR_ISLAND' | 'FLOATING_ISLAND' | 'SKY_BRIDGE';
+
+export interface TrackPlatform {
+  readonly id: string;
+  readonly segmentIndex: number;
+  /** Leading edge closest to start (`startZ >= endZ` along `-Z` progression). */
+  readonly startZ: number;
+  /** Trailing edge closest to finish (`startZ >= endZ`). */
+  readonly endZ: number;
+  /** Walkable deck elevation in meters (0 at start and checkpoint anchor platforms). */
+  readonly topY: number;
+  readonly style: PlatformStyle;
+  /** Optional half-width override; defaults to `track.laneHalfWidth` when omitted. */
+  readonly halfWidth?: number;
+  /** True when an open void gap follows immediately past `endZ`. */
+  readonly hasGapAfter?: boolean;
+  /** True when an open void gap precedes `startZ`. */
+  readonly hasGapBefore?: boolean;
+}
+
+export interface CreateTrackConfigOptions {
+  readonly checkpointCount?: number;
+  readonly seed?: number;
+  readonly courseProfile?: CourseProfile;
+  readonly segmentLength?: number;
+  readonly finishSegmentLength?: number;
+  readonly platforms?: readonly TrackPlatform[];
+  readonly fallThresholdY?: number;
+  readonly fallRespawnDelaySeconds?: number;
+}
+
 export interface TrackObstacle {
   readonly id: string;
   readonly segmentIndex: number;
@@ -136,8 +169,11 @@ export interface TrackCheckpoint {
 }
 
 export interface TrackConfig {
+  readonly courseProfile: CourseProfile;
   readonly startZ: number;
   readonly finishZ: number;
+  readonly fallThresholdY: number;
+  readonly fallRespawnDelaySeconds: number;
   readonly laneCenters: Readonly<Record<PlayerId, number>>;
   readonly laneHalfWidth: number;
   readonly forwardSpeed: number;
@@ -148,6 +184,7 @@ export interface TrackConfig {
   readonly jumpVelocity: number;
   readonly gravity: number;
   readonly checkpoints: readonly TrackCheckpoint[];
+  readonly platforms: readonly TrackPlatform[];
   readonly obstacles: readonly TrackObstacle[];
 }
 
@@ -186,6 +223,8 @@ export interface AutoRivalState {
   readonly committedTargetOffsetX?: number | null;
 }
 
+export type PlayerFallPhase = 'NONE' | 'FALLING' | 'RESPAWNING';
+
 export interface PlayerState {
   readonly id: PlayerId;
   readonly label: string;
@@ -193,6 +232,10 @@ export interface PlayerState {
   readonly velocityY: number;
   readonly velocityZ: number;
   readonly isGrounded: boolean;
+  readonly fallPhase: PlayerFallPhase;
+  readonly fallRespawnRemainingSeconds: number;
+  readonly fallStartedAtSeconds: number | null;
+  readonly lastRespawnedAtSeconds: number | null;
   readonly slideRemainingSeconds: number;
   readonly slideCooldownRemainingSeconds: number;
   readonly staggerRemainingSeconds: number;
@@ -208,6 +251,8 @@ export interface PlayerState {
 }
 
 export interface MatchConfig {
+  readonly courseProfile: CourseProfile;
+  readonly hasCustomPlatforms?: boolean;
   readonly checkpointCount: number;
   readonly timeoutPolicy: TimeoutPolicy;
   readonly autoRival: AutoRivalConfig;
@@ -252,6 +297,11 @@ export type TickAnswerSubmissions = Partial<Record<PlayerId, number>>;
 
 export interface CreateMatchOptions {
   readonly checkpointCount?: number;
+  readonly courseProfile?: CourseProfile;
+  readonly trackOptions?: Omit<
+    CreateTrackConfigOptions,
+    'checkpointCount' | 'seed' | 'courseProfile'
+  >;
   readonly player2Mode?: Player2Mode;
   readonly adaptiveDifficulty?: AdaptiveDifficultyInput;
   readonly timeoutPolicy?: TimeoutPolicy;

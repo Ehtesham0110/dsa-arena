@@ -48,6 +48,7 @@ function freezePlayerOnMatchEnd(player: PlayerState): PlayerState {
   if (
     player.velocityY === 0 &&
     player.velocityZ === 0 &&
+    player.fallRespawnRemainingSeconds === 0 &&
     player.slideRemainingSeconds === 0 &&
     player.slideCooldownRemainingSeconds === 0 &&
     player.staggerRemainingSeconds === 0
@@ -58,6 +59,7 @@ function freezePlayerOnMatchEnd(player: PlayerState): PlayerState {
     ...player,
     velocityY: 0,
     velocityZ: 0,
+    fallRespawnRemainingSeconds: 0,
     slideRemainingSeconds: 0,
     slideCooldownRemainingSeconds: 0,
     staggerRemainingSeconds: 0,

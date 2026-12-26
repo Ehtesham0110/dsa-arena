@@ -3,16 +3,26 @@ import {
   AUTO_RIVAL_ACCURACY_BY_DIFFICULTY,
   DEFAULT_AUTO_RIVAL_CONFIG,
   DEFAULT_CHECKPOINT_COUNT,
+  DEFAULT_COURSE_PROFILE,
   DEFAULT_TIMEOUT_POLICY,
+  FALL_RESPAWN_INVULN_SECONDS,
+  FULL_COURSE_FINISH_SEGMENT_LENGTH,
+  FULL_COURSE_SEGMENT_LENGTH,
+  FINISH_SEGMENT_LENGTH,
   IDLE_INPUT,
   MAX_SIMULATION_DT,
   OBSTACLE_INVULN_SECONDS,
   OBSTACLE_KNOCKBACK_Z,
   OBSTACLE_STAGGER_SECONDS,
+  PLATFORM_STEP_TOLERANCE,
   PLAYER_HITBOX,
+  SEGMENT_LENGTH,
   STARTING_HEARTS,
   createTrackConfig,
   getObstacleLaneOffsetX,
+  resolveCheckpointRespawnZ,
+  resolvePlatformSurfaceAt,
+  resolvePlatformTopYAtZ,
 } from './constants';
 import {
   nextRandom,
@@ -24,12 +34,14 @@ import {
 import type {
   AutoRivalConfig,
   AutoRivalState,
+  CourseProfile,
   CreateMatchOptions,
   Difficulty,
   MatchConfig,
   MatchState,
   Player2Mode,
   PlayerCheckpointState,
+  PlayerFallPhase,
   PlayerId,
   PlayerInput,
   PlayerState,
@@ -94,15 +106,20 @@ function createInitialPlayerState(
   label: string,
   laneX: number,
   startZ: number,
+  startY: number,
   puzzles: readonly PuzzleDefinition[],
 ): PlayerState {
   return {
     id,
     label,
-    position: { x: laneX, y: 0, z: startZ },
+    position: { x: laneX, y: startY, z: startZ },
     velocityY: 0,
     velocityZ: 0,
     isGrounded: true,
+    fallPhase: 'NONE',
+    fallRespawnRemainingSeconds: 0,
+    fallStartedAtSeconds: null,
+    lastRespawnedAtSeconds: null,
     slideRemainingSeconds: 0,
     slideCooldownRemainingSeconds: 0,
     staggerRemainingSeconds: 0,
@@ -182,6 +199,7 @@ function applyTimeoutPolicy(
 
   if (policy.mode === 'RESPAWN_SEGMENT') {
     const respawnZ = resolveSegmentStartZ(state, cpIndex);
+    const respawnY = resolvePlatformTopYAtZ(state.config.track, respawnZ);
     const resetCheckpoint: PlayerCheckpointState = {
       ...cpState,
       timeRemainingSeconds: puzzle.timeLimitSeconds,
@@ -195,10 +213,13 @@ function applyTimeoutPolicy(
     };
     return {
       ...player,
-      position: { ...player.position, y: 0, z: respawnZ },
+      position: { ...player.position, y: respawnY, z: respawnZ },
       velocityY: 0,
       velocityZ: 0,
       isGrounded: true,
+      fallPhase: 'NONE',
+      fallRespawnRemainingSeconds: 0,
+      fallStartedAtSeconds: null,
       slideRemainingSeconds: 0,
       slideCooldownRemainingSeconds: 0,
       staggerRemainingSeconds: 0,
@@ -326,6 +347,34 @@ function stepCheckpointTimer(
   };
 }
 
+function completeFallRespawn(
+  player: PlayerState,
+  state: MatchState,
+  nextElapsedSeconds: number,
+  invulnRemaining: number,
+): PlayerState {
+  const { track } = state.config;
+  const laneCenter = track.laneCenters[player.id];
+  const respawnZ = resolveCheckpointRespawnZ(track, player.currentCheckpointIndex);
+  const respawnY = resolvePlatformTopYAtZ(track, respawnZ);
+
+  return {
+    ...player,
+    position: { x: laneCenter, y: respawnY, z: respawnZ },
+    velocityY: 0,
+    velocityZ: 0,
+    isGrounded: true,
+    fallPhase: 'NONE',
+    fallRespawnRemainingSeconds: 0,
+    fallStartedAtSeconds: null,
+    lastRespawnedAtSeconds: nextElapsedSeconds,
+    slideRemainingSeconds: 0,
+    slideCooldownRemainingSeconds: 0,
+    staggerRemainingSeconds: 0,
+    invulnerableRemainingSeconds: Math.max(invulnRemaining, FALL_RESPAWN_INVULN_SECONDS),
+  };
+}
+
 function stepRacingPlayer(
   state: MatchState,
   player: PlayerState,
@@ -345,7 +394,35 @@ function stepRacingPlayer(
 
   const staggerRemaining = Math.max(0, player.staggerRemainingSeconds - dt);
   const invulnRemaining = Math.max(0, player.invulnerableRemainingSeconds - dt);
+
+  // If holding in delayed post-fall recovery phase, count down cleanly before checkpoint respawn.
+  if (player.fallPhase === 'RESPAWNING') {
+    const nextRespawnRemaining = Math.max(0, player.fallRespawnRemainingSeconds - dt);
+    if (nextRespawnRemaining > 0) {
+      return {
+        enteredCheckpoint: false,
+        player: {
+          ...player,
+          velocityY: 0,
+          velocityZ: 0,
+          isGrounded: false,
+          fallRespawnRemainingSeconds: nextRespawnRemaining,
+          slideRemainingSeconds: 0,
+          slideCooldownRemainingSeconds: 0,
+          staggerRemainingSeconds: staggerRemaining,
+          invulnerableRemainingSeconds: invulnRemaining,
+        },
+      };
+    }
+
+    return {
+      enteredCheckpoint: false,
+      player: completeFallRespawn(player, state, nextElapsedSeconds, invulnRemaining),
+    };
+  }
+
   const isStaggered = staggerRemaining > 0;
+  const isAlreadyFalling = player.fallPhase === 'FALLING';
 
   let slideCooldown = Math.max(0, player.slideCooldownRemainingSeconds - dt);
   let slideRemaining = Math.max(0, player.slideRemainingSeconds - dt);
@@ -353,12 +430,11 @@ function stepRacingPlayer(
     slideCooldown = Math.max(slideCooldown, track.slideCooldownSeconds);
   }
 
-  // 1. Vertical jump, timed slide & gravity integration (Jump cancels active slide immediately)
+  // 1. Jump & timed slide activation (Jump cancels active slide; disabled while falling)
   let nextVelocityY = player.velocityY;
-  let nextIsGrounded = player.isGrounded;
-  let nextLastLandedAt = player.lastLandedAtSeconds;
+  let startedJump = false;
 
-  if (isStaggered) {
+  if (isStaggered || isAlreadyFalling) {
     if (slideRemaining > 0) {
       slideCooldown = Math.max(slideCooldown, track.slideCooldownSeconds);
     }
@@ -367,7 +443,7 @@ function stepRacingPlayer(
     slideRemaining = 0;
     slideCooldown = 0;
     nextVelocityY = track.jumpVelocity;
-    nextIsGrounded = false;
+    startedJump = true;
   } else if (
     Boolean(input.slide) &&
     player.isGrounded &&
@@ -377,35 +453,25 @@ function stepRacingPlayer(
     slideRemaining = track.slideDurationSeconds;
   }
 
-  let nextY = player.position.y;
-  if (!nextIsGrounded || nextVelocityY !== 0) {
-    const prevVy = nextVelocityY;
-    nextVelocityY -= track.gravity * dt;
-    nextY = player.position.y + 0.5 * (prevVy + nextVelocityY) * dt;
-    if (nextY <= 0) {
-      nextY = 0;
-      nextVelocityY = 0;
-      if (!player.isGrounded) {
-        nextLastLandedAt = nextElapsedSeconds;
-      }
-      nextIsGrounded = true;
-    } else {
-      nextIsGrounded = false;
-    }
+  const willBeSliding = !startedJump && !isStaggered && !isAlreadyFalling && player.isGrounded && slideRemaining > 0;
+
+  // 2. Planar movement (no backward walking; air steering disabled once falling below deck)
+  const netStrafe =
+    isStaggered || isAlreadyFalling
+      ? 0
+      : (input.right ? 1 : 0) - (input.left ? 1 : 0);
+
+  let velocityZ = 0;
+  if (isAlreadyFalling) {
+    velocityZ = player.velocityZ * Math.max(0, 1 - 2.5 * dt);
+  } else {
+    const movingForward = !isStaggered && (Boolean(input.forward) || willBeSliding);
+    const effectiveForwardSpeed =
+      track.forwardSpeed *
+      forwardSpeedMultiplier *
+      (willBeSliding ? track.slideSpeedMultiplier : 1);
+    velocityZ = movingForward ? -effectiveForwardSpeed : 0;
   }
-
-  let nextSlideRemaining = nextIsGrounded && !isStaggered ? slideRemaining : 0;
-  let nextSlideCooldown = slideCooldown;
-  const isSliding = nextSlideRemaining > 0;
-
-  // 2. Planar movement (no backward walking; sliding maintains forward glide momentum)
-  const netStrafe = isStaggered ? 0 : (input.right ? 1 : 0) - (input.left ? 1 : 0);
-  const movingForward = !isStaggered && (Boolean(input.forward) || isSliding);
-  const effectiveForwardSpeed =
-    track.forwardSpeed *
-    forwardSpeedMultiplier *
-    (isSliding ? track.slideSpeedMultiplier : 1);
-  let velocityZ = movingForward ? -effectiveForwardSpeed : 0;
 
   const nextX = clamp(player.position.x + netStrafe * track.strafeSpeed * dt, minX, maxX);
   const prevZ = player.position.z;
@@ -413,37 +479,160 @@ function stepRacingPlayer(
 
   // 3. Checkpoint gate check (runs BEFORE obstacle recovery; jumping/sliding never bypasses locked gates)
   const cpIndex = player.currentCheckpointIndex;
-  if (cpIndex < track.checkpoints.length) {
+  if (!isAlreadyFalling && cpIndex < track.checkpoints.length) {
     const targetCheckpoint = track.checkpoints[cpIndex];
     const cpState = player.checkpoints[cpIndex];
+    const checkpointDeckY = resolvePlatformTopYAtZ(track, targetCheckpoint.z);
 
-    if (cpState.status === 'LOCKED' && rawNextZ <= targetCheckpoint.z) {
+    if (
+      cpState.status === 'LOCKED' &&
+      rawNextZ <= targetCheckpoint.z &&
+      player.position.y >= checkpointDeckY - PLATFORM_STEP_TOLERANCE
+    ) {
       return {
         enteredCheckpoint: true,
         player: {
           ...player,
-          position: { x: nextX, y: 0, z: targetCheckpoint.z },
+          position: { x: nextX, y: checkpointDeckY, z: targetCheckpoint.z },
           velocityY: 0,
           velocityZ: 0,
           isGrounded: true,
+          fallPhase: 'NONE',
+          fallRespawnRemainingSeconds: 0,
+          fallStartedAtSeconds: null,
           slideRemainingSeconds: 0,
           slideCooldownRemainingSeconds: 0,
           staggerRemainingSeconds: 0,
           invulnerableRemainingSeconds: invulnRemaining,
-          lastLandedAtSeconds: nextLastLandedAt,
+          lastLandedAtSeconds: player.lastLandedAtSeconds,
           status: 'AT_CHECKPOINT',
         },
       };
     }
   }
 
-  // 4. Deterministic solid AABB obstacle resolution in current segment:
+  // 4. Vertical gravity & platform surface resolution (supports multi-island elevations & gaps)
+  let nextY = player.position.y;
+  let nextIsGrounded = player.isGrounded;
+  let nextLastLandedAt = player.lastLandedAtSeconds;
+  let nextFallPhase: PlayerFallPhase = player.fallPhase;
+  let nextFallStartedAt = player.fallStartedAtSeconds;
+
+  const surfaceAtTarget = resolvePlatformSurfaceAt(
+    track,
+    rawNextZ,
+    nextX,
+    player.position.y,
+    laneCenter,
+  );
+
+  if (!startedJump && player.isGrounded && !isAlreadyFalling) {
+    if (
+      surfaceAtTarget !== null &&
+      Math.abs(surfaceAtTarget.topY - player.position.y) <= PLATFORM_STEP_TOLERANCE
+    ) {
+      nextY = surfaceAtTarget.topY;
+      nextVelocityY = 0;
+      nextIsGrounded = true;
+    } else {
+      // Walked past platform edge into an open gap without jumping: begin ballistic gravity fall
+      nextIsGrounded = false;
+      const prevVy = 0;
+      nextVelocityY = -track.gravity * dt;
+      nextY = player.position.y + 0.5 * (prevVy + nextVelocityY) * dt;
+    }
+  } else {
+    const prevVy = nextVelocityY;
+    nextVelocityY -= track.gravity * dt;
+    nextY = player.position.y + 0.5 * (prevVy + nextVelocityY) * dt;
+
+    if (
+      !isAlreadyFalling &&
+      nextVelocityY <= 0 &&
+      surfaceAtTarget !== null &&
+      nextY <= surfaceAtTarget.topY
+    ) {
+      nextY = surfaceAtTarget.topY;
+      nextVelocityY = 0;
+      if (!player.isGrounded) {
+        nextLastLandedAt = nextElapsedSeconds;
+      }
+      nextIsGrounded = true;
+      nextFallPhase = 'NONE';
+      nextFallStartedAt = null;
+    } else {
+      nextIsGrounded = false;
+    }
+  }
+
+  // Prevent clipping horizontally into the vertical front face of an elevated platform within its lateral bounds
+  if (nextY < 10) {
+    for (const plat of track.platforms) {
+      const platHalfWidth = plat.halfWidth ?? track.laneHalfWidth;
+      const inPlatformX =
+        Math.abs(nextX - laneCenter) <= platHalfWidth + PLAYER_HITBOX.halfWidth;
+      if (
+        inPlatformX &&
+        prevZ > plat.startZ &&
+        rawNextZ <= plat.startZ &&
+        nextY < plat.topY - PLATFORM_STEP_TOLERANCE &&
+        nextY + PLAYER_HITBOX.height > plat.topY - 2.0
+      ) {
+        rawNextZ = Math.max(rawNextZ, plat.startZ + PLAYER_HITBOX.halfDepth + 0.02);
+        velocityZ = 0;
+        break;
+      }
+    }
+  }
+
+  let nextSlideRemaining = nextIsGrounded && !isStaggered ? slideRemaining : 0;
+  let nextSlideCooldown = slideCooldown;
+  const isSliding = nextSlideRemaining > 0;
+
+  if (!nextIsGrounded && nextY < -0.35 && nextFallPhase === 'NONE') {
+    nextFallPhase = 'FALLING';
+    nextFallStartedAt = nextElapsedSeconds;
+    nextSlideRemaining = 0;
+    nextSlideCooldown = 0;
+  }
+
+  // Reached fall threshold -> enter visible delayed respawn recovery (or immediate if delay === 0)
+  // Zero hearts are deducted on falls; only DSA puzzle mistakes consume hearts.
+  if (nextY <= track.fallThresholdY) {
+    if (track.fallRespawnDelaySeconds > 0) {
+      return {
+        enteredCheckpoint: false,
+        player: {
+          ...player,
+          position: { x: nextX, y: track.fallThresholdY, z: rawNextZ },
+          velocityY: 0,
+          velocityZ: 0,
+          isGrounded: false,
+          fallPhase: 'RESPAWNING',
+          fallRespawnRemainingSeconds: track.fallRespawnDelaySeconds,
+          fallStartedAtSeconds: nextFallStartedAt ?? nextElapsedSeconds,
+          slideRemainingSeconds: 0,
+          slideCooldownRemainingSeconds: 0,
+          staggerRemainingSeconds: staggerRemaining,
+          invulnerableRemainingSeconds: invulnRemaining,
+          lastLandedAtSeconds: nextLastLandedAt,
+        },
+      };
+    }
+
+    return {
+      enteredCheckpoint: false,
+      player: completeFallRespawn(player, state, nextElapsedSeconds, invulnRemaining),
+    };
+  }
+
+  // 5. Deterministic solid AABB obstacle resolution in current segment:
   // Solid blocking runs unconditionally (even during invulnerability) so players can never walk through obstacles.
   let nextStagger = staggerRemaining;
   let nextInvuln = invulnRemaining;
   let nextLastHitAt = player.lastHitAtSeconds;
 
-  if (track.obstacles.length > 0) {
+  if (nextFallPhase === 'NONE' && track.obstacles.length > 0) {
     const sweptMinZ = Math.min(prevZ, rawNextZ) - PLAYER_HITBOX.halfDepth;
     const sweptMaxZ = Math.max(prevZ, rawNextZ) + PLAYER_HITBOX.halfDepth;
     const playerMinX = nextX - PLAYER_HITBOX.halfWidth;
@@ -513,9 +702,10 @@ function stepRacingPlayer(
     }
   }
 
-  // 5. Finish line check (only after all checkpoints are unlocked)
+  // 6. Finish line check (only when grounded/above deck after clearing all checkpoints)
   const allCheckpointsCleared = cpIndex >= track.checkpoints.length;
-  if (allCheckpointsCleared && rawNextZ <= track.finishZ) {
+  if (nextFallPhase === 'NONE' && allCheckpointsCleared && rawNextZ <= track.finishZ) {
+    const finishDeckY = resolvePlatformTopYAtZ(track, track.finishZ);
     const deltaZ = prevZ - rawNextZ;
     const crossingFraction =
       deltaZ > 0 ? clamp((prevZ - track.finishZ) / deltaZ, 0, 1) : 1;
@@ -525,10 +715,13 @@ function stepRacingPlayer(
       enteredCheckpoint: false,
       player: {
         ...player,
-        position: { x: nextX, y: 0, z: track.finishZ },
+        position: { x: nextX, y: finishDeckY, z: track.finishZ },
         velocityY: 0,
         velocityZ: 0,
         isGrounded: true,
+        fallPhase: 'NONE',
+        fallRespawnRemainingSeconds: 0,
+        fallStartedAtSeconds: null,
         slideRemainingSeconds: 0,
         slideCooldownRemainingSeconds: 0,
         staggerRemainingSeconds: 0,
@@ -549,6 +742,9 @@ function stepRacingPlayer(
       velocityY: nextVelocityY,
       velocityZ,
       isGrounded: nextIsGrounded,
+      fallPhase: nextFallPhase,
+      fallRespawnRemainingSeconds: 0,
+      fallStartedAtSeconds: nextFallStartedAt,
       slideRemainingSeconds: nextSlideRemaining,
       slideCooldownRemainingSeconds: nextSlideCooldown,
       staggerRemainingSeconds: nextStagger,
@@ -655,7 +851,7 @@ function computeAutoRivalInput(
   readonly committedObstacleId: string | null;
   readonly committedTargetOffsetX: number | null;
 } {
-  if (player.status !== 'RACING') {
+  if (player.status !== 'RACING' || player.fallPhase !== 'NONE') {
     return {
       input: IDLE_INPUT,
       committedObstacleId: null,
@@ -733,6 +929,27 @@ function computeAutoRivalInput(
 
   if (underOverhead && slide) {
     jump = false;
+  }
+
+  // Gap takeoff detection: triggers clean jump across upcoming floating-platform gaps
+  const supportingPlat = resolvePlatformSurfaceAt(
+    track,
+    player.position.z,
+    player.position.x,
+    player.position.y,
+    laneCenter,
+  );
+  if (supportingPlat?.hasGapAfter) {
+    const distToGapEdge = player.position.z - supportingPlat.endZ;
+    if (
+      distToGapEdge >= 0.25 &&
+      distToGapEdge <= 1.05 &&
+      player.isGrounded &&
+      player.staggerRemainingSeconds <= 0
+    ) {
+      jump = true;
+      slide = false;
+    }
   }
 
   if (activeMovingBarrier && player.staggerRemainingSeconds <= 0) {
@@ -960,14 +1177,22 @@ function stepAutoRivalPuzzleAttempt(
  */
 export function createInitialMatchState(options: CreateMatchOptions = {}): MatchState {
   const checkpointCount = options.checkpointCount ?? DEFAULT_CHECKPOINT_COUNT;
+  const courseProfile: CourseProfile = options.courseProfile ?? DEFAULT_COURSE_PROFILE;
   const seed = resolveMatchSeed(options.seed);
-  const track = createTrackConfig(checkpointCount, seed);
+  const track = createTrackConfig({
+    checkpointCount,
+    seed,
+    courseProfile,
+    ...options.trackOptions,
+  });
   const timeoutPolicy = options.timeoutPolicy ?? DEFAULT_TIMEOUT_POLICY;
   const difficulty = selectMatchDifficulty(options.adaptiveDifficulty);
   const autoRival = resolveAutoRivalConfig(difficulty, options.autoRival);
   const player2Mode: Player2Mode = options.player2Mode ?? 'AUTO_RIVAL';
 
   const config: MatchConfig = {
+    courseProfile,
+    hasCustomPlatforms: options.trackOptions?.platforms !== undefined,
     checkpointCount,
     timeoutPolicy,
     autoRival,
@@ -982,12 +1207,14 @@ export function createInitialMatchState(options: CreateMatchOptions = {}): Match
     options.excludePuzzleIds,
   );
 
+  const startY = resolvePlatformTopYAtZ(track, track.startZ);
   const players: Record<PlayerId, PlayerState> = {
     player1: createInitialPlayerState(
       'player1',
       'Player 1',
       track.laneCenters.player1,
       track.startZ,
+      startY,
       puzzleSelection.puzzles,
     ),
     player2: createInitialPlayerState(
@@ -995,6 +1222,7 @@ export function createInitialMatchState(options: CreateMatchOptions = {}): Match
       player2Mode === 'AUTO_RIVAL' ? 'Auto-Rival' : 'Player 2',
       track.laneCenters.player2,
       track.startZ,
+      startY,
       puzzleSelection.puzzles,
     ),
   };
@@ -1197,8 +1425,49 @@ export function resetMatch(
         ? undefined
         : state.puzzles.map((puzzle) => puzzle.id);
 
+  const prevProfile = state.config.courseProfile;
+  const courseProfile = overrides.courseProfile ?? prevProfile;
+  const profileChanged = courseProfile !== prevProfile;
+  const nextCheckpointCount = overrides.checkpointCount ?? state.config.checkpointCount;
+  const prevTrack = state.config.track;
+
+  const prevDefaultSegLen =
+    prevProfile === 'full' ? FULL_COURSE_SEGMENT_LENGTH : SEGMENT_LENGTH;
+  const prevDefaultFinishLen =
+    prevProfile === 'full' ? FULL_COURSE_FINISH_SEGMENT_LENGTH : FINISH_SEGMENT_LENGTH;
+  const inferredSegLen =
+    prevTrack.checkpoints.length > 0
+      ? prevTrack.startZ - prevTrack.checkpoints[0].z
+      : prevDefaultSegLen;
+  const inferredFinishLen =
+    prevTrack.checkpoints.length > 0
+      ? prevTrack.checkpoints[prevTrack.checkpoints.length - 1].z - prevTrack.finishZ
+      : prevDefaultFinishLen;
+
+  const preserveCustomPlatforms =
+    !profileChanged &&
+    Boolean(state.config.hasCustomPlatforms) &&
+    nextCheckpointCount === state.config.checkpointCount;
+
+  const trackOptions: CreateMatchOptions['trackOptions'] =
+    overrides.trackOptions ?? {
+      ...(!profileChanged && inferredSegLen !== prevDefaultSegLen
+        ? { segmentLength: inferredSegLen }
+        : {}),
+      ...(!profileChanged && inferredFinishLen !== prevDefaultFinishLen
+        ? { finishSegmentLength: inferredFinishLen }
+        : {}),
+      ...(preserveCustomPlatforms
+        ? { platforms: prevTrack.platforms.map((plat) => ({ ...plat })) }
+        : {}),
+      fallThresholdY: prevTrack.fallThresholdY,
+      fallRespawnDelaySeconds: prevTrack.fallRespawnDelaySeconds,
+    };
+
   return createInitialMatchState({
-    checkpointCount: overrides.checkpointCount ?? state.config.checkpointCount,
+    checkpointCount: nextCheckpointCount,
+    courseProfile,
+    trackOptions,
     player2Mode: overrides.player2Mode ?? state.player2Mode,
     adaptiveDifficulty: overrides.adaptiveDifficulty ?? {
       explicitDifficulty: state.difficulty,

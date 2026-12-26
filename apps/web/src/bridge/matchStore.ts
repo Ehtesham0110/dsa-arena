@@ -22,6 +22,7 @@ import type {
   PlayerCheckpointState,
   PlayerId,
   PlayerInput,
+  PlayerState,
   PlayerStatus,
   PublicPuzzlePrompt,
   PuzzleCategory,
@@ -107,6 +108,10 @@ export interface PlayerRenderSnapshot {
   readonly velocityY: number;
   readonly velocityZ: number;
   readonly isGrounded: boolean;
+  readonly fallPhase: PlayerState['fallPhase'];
+  readonly fallRespawnRemainingSeconds: number;
+  readonly fallStartedAtSeconds: number | null;
+  readonly lastRespawnedAtSeconds: number | null;
   readonly slideRemainingSeconds: number;
   readonly hearts: number;
   readonly maxHearts: number;
@@ -233,8 +238,11 @@ const PREVENT_DEFAULT_KEYS = new Set([
 
 function cloneTrackConfig(track: TrackConfig): TrackConfig {
   return {
+    courseProfile: track.courseProfile,
     startZ: track.startZ,
     finishZ: track.finishZ,
+    fallThresholdY: track.fallThresholdY,
+    fallRespawnDelaySeconds: track.fallRespawnDelaySeconds,
     laneCenters: { ...track.laneCenters },
     laneHalfWidth: track.laneHalfWidth,
     forwardSpeed: track.forwardSpeed,
@@ -245,6 +253,7 @@ function cloneTrackConfig(track: TrackConfig): TrackConfig {
     jumpVelocity: track.jumpVelocity,
     gravity: track.gravity,
     checkpoints: track.checkpoints.map((cp) => ({ ...cp })),
+    platforms: track.platforms.map((plat) => ({ ...plat })),
     obstacles: track.obstacles.map((obs) => ({ ...obs })),
   };
 }
@@ -373,6 +382,10 @@ function buildPlayerRenderSnapshot(
     velocityY: player.velocityY,
     velocityZ: player.velocityZ,
     isGrounded: player.isGrounded,
+    fallPhase: player.fallPhase,
+    fallRespawnRemainingSeconds: player.fallRespawnRemainingSeconds,
+    fallStartedAtSeconds: player.fallStartedAtSeconds,
+    lastRespawnedAtSeconds: player.lastRespawnedAtSeconds,
     slideRemainingSeconds: player.slideRemainingSeconds,
     hearts: player.hearts,
     maxHearts: player.maxHearts,
