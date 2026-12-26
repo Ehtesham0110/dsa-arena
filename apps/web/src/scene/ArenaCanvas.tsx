@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
+import { collectFrameAudioEvents, soundEngine } from '../audio/soundEngine';
 import { matchStore } from '../bridge/matchStore';
+import type { MatchRenderSnapshot } from '../bridge/matchStore';
 import type { TrackConfig } from '@dsa-arena/shared';
 import { FollowCamera } from './FollowCamera';
 import { LowPolyScenery } from './LowPolyScenery';
@@ -9,8 +11,19 @@ import { PlayerAvatar } from './PlayerAvatar';
 import { WORLD_COLORS } from './worldMaterials';
 
 function SimulationStepper() {
+  const prevRenderRef = useRef<MatchRenderSnapshot | null>(null);
+
   useFrame((_, delta) => {
+    const before = prevRenderRef.current ?? matchStore.getRenderSnapshot();
     matchStore.step(delta);
+    const after = matchStore.getRenderSnapshot();
+
+    const cues = collectFrameAudioEvents(before, after);
+    for (const cue of cues) {
+      soundEngine.play(cue);
+    }
+
+    prevRenderRef.current = after;
   });
   return null;
 }

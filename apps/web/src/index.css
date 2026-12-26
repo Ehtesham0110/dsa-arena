@@ -296,6 +296,12 @@ body,
   transform: scale(0.97);
 }
 
+.hud-mute-btn.is-muted {
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+  background: rgba(127, 29, 29, 0.52);
+}
+
 .hud-center-sub {
   display: flex;
   align-items: center;
@@ -307,7 +313,39 @@ body,
 }
 
 .hud-center-sub--clean {
-  min-height: 16px;
+  min-height: 18px;
+}
+
+.hud-overtake-pill {
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  padding: 2px 9px;
+  border-radius: 999px;
+  animation: overtake-pop 220ms ease-out;
+}
+
+.hud-overtake-pill--p1 {
+  background: rgba(37, 99, 235, 0.34);
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  color: #bae6fd;
+}
+
+.hud-overtake-pill--p2 {
+  background: rgba(234, 88, 12, 0.34);
+  border: 1px solid rgba(251, 146, 60, 0.65);
+  color: #fed7aa;
+}
+
+@keyframes overtake-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .hud-gap-indicator {
@@ -470,6 +508,19 @@ body,
 
 .puzzle-card--p2 {
   border-top: 4px solid #f97316;
+}
+
+.puzzle-card--wrong-shake {
+  animation: wrong-shake 240ms ease-in-out;
+  border-color: rgba(248, 113, 113, 0.62);
+}
+
+@keyframes wrong-shake {
+  0% { transform: translateX(0); }
+  25% { transform: translateX(-5px); }
+  50% { transform: translateX(5px); }
+  75% { transform: translateX(-3px); }
+  100% { transform: translateX(0); }
 }
 
 @keyframes panel-rise {

@@ -1,0 +1,387 @@
+import type { PlayerId } from '@dsa-arena/shared';
+import type { MatchRenderSnapshot } from '../bridge/matchStore';
+
+export type RaceLeader = PlayerId | 'TIED';
+
+export interface OvertakeTrackerState {
+  readonly leader: RaceLeader;
+  readonly hasEstablishedLeader: boolean;
+  readonly activeBanner: {
+    readonly overtakenBy: PlayerId;
+    readonly remainingSeconds: number;
+  } | null;
+}
+
+export const OVERTAKE_DEADBAND_Z = 2.6; // ~1.4% track length hysteresis
+export const OVERTAKE_BANNER_DURATION_SECONDS = 2.0;
+
+export function createOvertakeTrackerState(): OvertakeTrackerState {
+  return {
+    leader: 'TIED',
+    hasEstablishedLeader: false,
+    activeBanner: null,
+  };
+}
+
+/**
+ * Detects genuine lead swaps between Player 1 and Player 2 with hysteresis
+ * so tiny start-line velocity differences never spam overtake alerts.
+ */
+export function stepOvertakeTracker(
+  prev: OvertakeTrackerState,
+  p1Z: number,
+  p2Z: number,
+  elapsedSeconds: number,
+  dt: number,
+): OvertakeTrackerState {
+  const clampedDt = Math.max(0, Math.min(dt, 0.1));
+
+  // Reset cleanly on match restart
+  if (elapsedSeconds < 0.05 && p1Z > -1 && p2Z > -1) {
+    if (prev.leader === 'TIED' && !prev.hasEstablishedLeader && !prev.activeBanner) {
+      return prev;
+    }
+    return createOvertakeTrackerState();
+  }
+
+  let banner = prev.activeBanner
+    ? prev.activeBanner.remainingSeconds - clampedDt > 0
+      ? {
+          overtakenBy: prev.activeBanner.overtakenBy,
+          remainingSeconds: prev.activeBanner.remainingSeconds - clampedDt,
+        }
+      : null
+    : null;
+
+  // Smaller Z is further forward (-Z racing direction)
+  const leadGapZ = p2Z - p1Z; // > 0 when player1 is ahead
+  let nextLeader = prev.leader;
+  let hasEstablishedLeader = prev.hasEstablishedLeader;
+
+  if (leadGapZ >= OVERTAKE_DEADBAND_Z) {
+    if (prev.hasEstablishedLeader && prev.leader === 'player2') {
+      banner = {
+        overtakenBy: 'player1',
+        remainingSeconds: OVERTAKE_BANNER_DURATION_SECONDS,
+      };
+    }
+    nextLeader = 'player1';
+    hasEstablishedLeader = true;
+  } else if (leadGapZ <= -OVERTAKE_DEADBAND_Z) {
+    if (prev.hasEstablishedLeader && prev.leader === 'player1') {
+      banner = {
+        overtakenBy: 'player2',
+        remainingSeconds: OVERTAKE_BANNER_DURATION_SECONDS,
+      };
+    }
+    nextLeader = 'player2';
+    hasEstablishedLeader = true;
+  }
+
+  if (
+    nextLeader === prev.leader &&
+    hasEstablishedLeader === prev.hasEstablishedLeader &&
+    banner === prev.activeBanner
+  ) {
+    return prev;
+  }
+
+  return {
+    leader: nextLeader,
+    hasEstablishedLeader,
+    activeBanner: banner,
+  };
+}
+
+export interface CameraMotionState {
+  readonly initializedForPlayer: PlayerId | null;
+  readonly initializedMode: MatchRenderSnapshot['player2Mode'] | null;
+  readonly lastElapsedSeconds: number;
+  readonly lastLocalZ: number;
+  readonly lastLocalHitAt: number | null;
+  readonly lastLocalUnlockedCount: number;
+  readonly smoothedSpeedRatio: number;
+  readonly smoothedLateralOffset: number;
+  readonly checkpointFocus: number;
+  readonly finishFocus: number;
+  readonly collisionImpulseRemaining: number;
+  readonly unlockBoostRemaining: number;
+}
+
+export interface CinematicCameraTargets {
+  readonly localPlayerId: PlayerId;
+  readonly opponentId: PlayerId;
+  readonly shouldSnap: boolean;
+  readonly cameraPosition: { readonly x: number; readonly y: number; readonly z: number };
+  readonly lookAt: { readonly x: number; readonly y: number; readonly z: number };
+  readonly targetFov: number;
+  readonly zDelta: number;
+}
+
+export const BASE_CAMERA_FOV = 55;
+export const COLLISION_IMPULSE_DURATION_SECONDS = 0.24;
+export const UNLOCK_BOOST_DURATION_SECONDS = 0.65;
+
+export function createCameraMotionState(): CameraMotionState {
+  return {
+    initializedForPlayer: null,
+    initializedMode: null,
+    lastElapsedSeconds: 0,
+    lastLocalZ: 0,
+    lastLocalHitAt: null,
+    lastLocalUnlockedCount: 0,
+    smoothedSpeedRatio: 0,
+    smoothedLateralOffset: 0,
+    checkpointFocus: 0,
+    finishFocus: 0,
+    collisionImpulseRemaining: 0,
+    unlockBoostRemaining: 0,
+  };
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function countUnlocked(statuses: readonly string[]): number {
+  let count = 0;
+  for (const s of statuses) {
+    if (s === 'UNLOCKED') count += 1;
+  }
+  return count;
+}
+
+/**
+ * Pure M4.4C cinematic third-person & shared-2P camera solver:
+ * - Single-player (`AUTO_RIVAL` for P1 or P2): responsive velocity chase pullback,
+ *   subtle weave sway, restrained checkpoint approach framing, gate-unlock surge,
+ *   micro collision settle, and instant rematch snap reset.
+ * - `LOCAL_2_PLAYER` (`LOCAL_HUMAN`): adaptive dual-lane framing keeping both P1 and P2
+ *   visible symmetrically without letting one lane shove the other off screen.
+ */
+export function stepCinematicCameraState(
+  prev: CameraMotionState,
+  render: MatchRenderSnapshot,
+  dt: number,
+  clockSeconds: number,
+): { readonly nextState: CameraMotionState; readonly targets: CinematicCameraTargets } {
+  const clampedDt = Math.max(0, Math.min(dt, 0.05));
+  const localPlayerId = render.localPlayerId;
+  const opponentId: PlayerId = localPlayerId === 'player1' ? 'player2' : 'player1';
+  const localPlayer = render.players[localPlayerId];
+  const opponent = render.players[opponentId];
+  const isLocalTwoPlayer = render.player2Mode === 'LOCAL_HUMAN';
+
+  const unlockedCount = countUnlocked(localPlayer.checkpointStatuses);
+  const eitherUnlockedNow = isLocalTwoPlayer
+    ? countUnlocked(render.players.player1.checkpointStatuses) +
+      countUnlocked(render.players.player2.checkpointStatuses)
+    : unlockedCount;
+
+  const isMatchReset =
+    (render.elapsedSeconds < prev.lastElapsedSeconds - 0.05) ||
+    (render.elapsedSeconds < 0.1 && prev.lastLocalZ < -2 && localPlayer.position.z > -1.5);
+
+  const shouldSnap =
+    prev.initializedForPlayer !== localPlayerId ||
+    prev.initializedMode !== render.player2Mode ||
+    isMatchReset;
+
+  const smoothFactor = 1 - Math.exp(-8 * clampedDt);
+  const slowFactor = 1 - Math.exp(-4.5 * clampedDt);
+
+  const forwardSpeed = Math.max(1, render.track.forwardSpeed);
+  const rawSpeedRatio = clamp(-localPlayer.velocityZ / forwardSpeed, -0.35, 1.15);
+  const smoothedSpeedRatio = shouldSnap
+    ? rawSpeedRatio
+    : lerp(prev.smoothedSpeedRatio, rawSpeedRatio, smoothFactor);
+
+  const laneCenter = render.track.laneCenters[localPlayerId];
+  const rawLateral = isLocalTwoPlayer
+    ? (render.players.player1.position.x - render.track.laneCenters.player1 +
+        render.players.player2.position.x - render.track.laneCenters.player2) *
+      0.22
+    : clamp(localPlayer.position.x - laneCenter, -1.8, 1.8) * 0.36;
+  const smoothedLateralOffset = shouldSnap
+    ? rawLateral
+    : lerp(prev.smoothedLateralOffset, rawLateral, smoothFactor);
+
+  // Subtle focus elevation when player is stopped answering a checkpoint puzzle
+  const targetCheckpointFocus = isLocalTwoPlayer
+    ? localPlayer.status === 'AT_CHECKPOINT' && opponent.status === 'AT_CHECKPOINT'
+      ? 0.55
+      : 0
+    : localPlayer.status === 'AT_CHECKPOINT'
+      ? 1
+      : 0;
+  const checkpointFocus = shouldSnap
+    ? targetCheckpointFocus
+    : lerp(prev.checkpointFocus, targetCheckpointFocus, slowFactor);
+
+  const targetFinishFocus = render.status === 'FINISHED' ? 1 : 0;
+  const finishFocus = shouldSnap
+    ? targetFinishFocus
+    : lerp(prev.finishFocus, targetFinishFocus, slowFactor);
+
+  const newHit =
+    !shouldSnap &&
+    localPlayer.lastHitAtSeconds !== null &&
+    localPlayer.lastHitAtSeconds !== prev.lastLocalHitAt;
+  const collisionImpulseRemaining = shouldSnap
+    ? 0
+    : newHit
+      ? COLLISION_IMPULSE_DURATION_SECONDS
+      : Math.max(0, prev.collisionImpulseRemaining - clampedDt);
+
+  const newUnlock = !shouldSnap && eitherUnlockedNow > prev.lastLocalUnlockedCount;
+  const unlockBoostRemaining = shouldSnap
+    ? 0
+    : newUnlock
+      ? UNLOCK_BOOST_DURATION_SECONDS
+      : Math.max(0, prev.unlockBoostRemaining - clampedDt);
+
+  const hitRatio = collisionImpulseRemaining / COLLISION_IMPULSE_DURATION_SECONDS;
+  // Heavily damped subtle impact dip (max ~0.085m, never jarring shake)
+  const impactOffsetY =
+    hitRatio > 0 ? -Math.sin(hitRatio * Math.PI) * 0.085 : 0;
+  const impactOffsetX =
+    hitRatio > 0 ? Math.sin(clockSeconds * 52) * 0.055 * hitRatio : 0;
+
+  const unlockWave =
+    unlockBoostRemaining > 0
+      ? Math.sin((1 - unlockBoostRemaining / UNLOCK_BOOST_DURATION_SECONDS) * Math.PI)
+      : 0;
+
+  const zDelta = localPlayer.position.z - opponent.position.z; // > 0 if opponent ahead (-Z)
+
+  if (isLocalTwoPlayer) {
+    const p1Pos = render.players.player1.position;
+    const p2Pos = render.players.player2.position;
+    const leadZ = Math.min(p1Pos.z, p2Pos.z);
+    const trailZ = Math.max(p1Pos.z, p2Pos.z);
+    const gap = Math.max(0, trailZ - leadZ);
+
+    // Frame symmetrically between both racing lanes, pulling back to keep both visible
+    const midX = (p1Pos.x + p2Pos.x) * 0.25 + smoothedLateralOffset;
+    const extraBack = Math.min(gap * 0.44, 13.5);
+    const extraUp = Math.min(gap * 0.22, 5.0);
+    const lookBlendZ = lerp(trailZ, leadZ, 0.48) - 7.8;
+    const winnerX =
+      render.winnerId === 'player2'
+        ? render.track.laneCenters.player2
+        : render.winnerId === 'player1'
+          ? render.track.laneCenters.player1
+          : 0;
+
+    return {
+      nextState: {
+        initializedForPlayer: localPlayerId,
+        initializedMode: render.player2Mode,
+        lastElapsedSeconds: render.elapsedSeconds,
+        lastLocalZ: localPlayer.position.z,
+        lastLocalHitAt: localPlayer.lastHitAtSeconds,
+        lastLocalUnlockedCount: eitherUnlockedNow,
+        smoothedSpeedRatio,
+        smoothedLateralOffset,
+        checkpointFocus,
+        finishFocus,
+        collisionImpulseRemaining,
+        unlockBoostRemaining,
+      },
+      targets: {
+        localPlayerId,
+        opponentId,
+        shouldSnap,
+        cameraPosition: {
+          x: midX + impactOffsetX * 0.5,
+          y: 5.55 + extraUp - checkpointFocus * 0.1 + finishFocus * 1.1 + impactOffsetY,
+          z: trailZ + 10.2 + extraBack + unlockWave * 0.5 + finishFocus * 1.8,
+        },
+        lookAt: {
+          x: lerp((p1Pos.x + p2Pos.x) * 0.18, winnerX * 0.25, finishFocus),
+          y: 1.38 + checkpointFocus * 0.35 + finishFocus * 0.8,
+          z: lerp(lookBlendZ - extraBack * 0.22, render.track.finishZ - 2.5, finishFocus * 0.45),
+        },
+        targetFov:
+          BASE_CAMERA_FOV +
+          Math.min(gap * 0.18, 4.5) +
+          unlockWave * 1.1 +
+          finishFocus * 1.6,
+        zDelta,
+      },
+    };
+  }
+
+  // Single-player / Perspective Mode (`AUTO_RIVAL` with P1 or P2 local)
+  const absGap = Math.abs(zDelta);
+  const gapExtraBack =
+    zDelta >= 0 ? Math.min(absGap * 0.14, 3.8) : Math.min(absGap * 0.22, 5.8);
+  const gapExtraUp = Math.min(absGap * 0.08, 2.4);
+  const aheadBias = zDelta > 0 ? Math.min(zDelta * 0.2, 5.0) : 0;
+
+  const sprintBack = Math.max(0, smoothedSpeedRatio) * 0.65;
+  const sprintDropY = Math.max(0, smoothedSpeedRatio) * 0.18;
+  const sprintLookZ = Math.max(0, smoothedSpeedRatio) * 1.5;
+
+  const camX = localPlayer.position.x * 0.48 + smoothedLateralOffset * 0.55 + impactOffsetX;
+  const camY =
+    5.4 + gapExtraUp - sprintDropY + checkpointFocus * 0.42 + finishFocus * 1.25 + impactOffsetY;
+  const camZ =
+    localPlayer.position.z +
+    9.4 +
+    gapExtraBack +
+    sprintBack -
+    checkpointFocus * 1.15 +
+    unlockWave * 0.8 +
+    finishFocus * 2.1;
+
+  const lookX =
+    localPlayer.position.x * 0.36 +
+    opponent.position.x * 0.14 +
+    smoothedLateralOffset * 0.35;
+  const lookY = 1.38 + checkpointFocus * 0.72 + finishFocus * 0.95;
+  const lookZ =
+    localPlayer.position.z -
+    8.6 -
+    aheadBias -
+    sprintLookZ +
+    checkpointFocus * 0.8 -
+    finishFocus * 2.4;
+
+  const targetFov =
+    BASE_CAMERA_FOV +
+    Math.max(0, smoothedSpeedRatio) * 2.6 -
+    checkpointFocus * 1.6 +
+    unlockWave * 1.4 +
+    finishFocus * 1.8;
+
+  return {
+    nextState: {
+      initializedForPlayer: localPlayerId,
+      initializedMode: render.player2Mode,
+      lastElapsedSeconds: render.elapsedSeconds,
+      lastLocalZ: localPlayer.position.z,
+      lastLocalHitAt: localPlayer.lastHitAtSeconds,
+      lastLocalUnlockedCount: eitherUnlockedNow,
+      smoothedSpeedRatio,
+      smoothedLateralOffset,
+      checkpointFocus,
+      finishFocus,
+      collisionImpulseRemaining,
+      unlockBoostRemaining,
+    },
+    targets: {
+      localPlayerId,
+      opponentId,
+      shouldSnap,
+      cameraPosition: { x: camX, y: camY, z: camZ },
+      lookAt: { x: lookX, y: lookY, z: lookZ },
+      targetFov,
+      zDelta,
+    },
+  };
+}

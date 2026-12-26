@@ -1,0 +1,213 @@
+import { describe, expect, it } from 'vitest';
+import { MILESTONE_PUZZLES } from '@dsa-arena/shared/data';
+import { createMatchStore } from '../bridge/matchStore';
+import {
+  BASE_CAMERA_FOV,
+  COLLISION_IMPULSE_DURATION_SECONDS,
+  UNLOCK_BOOST_DURATION_SECONDS,
+  createCameraMotionState,
+  createOvertakeTrackerState,
+  stepCinematicCameraState,
+  stepOvertakeTracker,
+} from './cinematicFeedback';
+
+const TEST_POOL = MILESTONE_PUZZLES.slice(0, 5);
+
+describe('Milestone 4.4C: Cinematic Camera & Competitive Feedback', () => {
+  it('follows localPlayerId = player1 and player2 with acceleration pullback and lateral weave in AUTO_RIVAL', () => {
+    for (const localPlayerId of ['player1', 'player2'] as const) {
+      const store = createMatchStore({
+        localPlayerId,
+        player2Mode: 'AUTO_RIVAL',
+        adaptiveDifficulty: { explicitDifficulty: 'easy' },
+        puzzlePool: TEST_POOL,
+        seed: 7,
+      });
+
+      let camState = createCameraMotionState();
+      const idleStep = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 0);
+      camState = idleStep.nextState;
+      expect(idleStep.targets.shouldSnap).toBe(true);
+      expect(idleStep.targets.targetFov).toBeCloseTo(BASE_CAMERA_FOV, 2);
+
+      // Move target slot rightward & forward (in AUTO_RIVAL, pass inputOverrides so P2/P1 sprint clearly)
+      for (let i = 0; i < 20; i++) {
+        store.step(0.05, {
+          [localPlayerId]: {
+            forward: true,
+            backward: false,
+            left: false,
+            right: true,
+            jump: false,
+          },
+        });
+        const res = stepCinematicCameraState(camState, store.renderRef.current, 0.05, (i + 1) * 0.05);
+        camState = res.nextState;
+      }
+
+      const movedRes = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 1.05);
+      expect(movedRes.targets.shouldSnap).toBe(false);
+      // Acceleration widens FOV slightly and pulls chase framing comfortably
+      expect(movedRes.targets.targetFov).toBeGreaterThan(BASE_CAMERA_FOV);
+      if (localPlayerId === 'player1') {
+        expect(movedRes.targets.cameraPosition.x).toBeLessThan(0);
+      } else {
+        expect(movedRes.targets.cameraPosition.x).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('uses shared adaptive framing in LOCAL_2_PLAYER so both lanes stay visible even across large gaps', () => {
+    const store = createMatchStore({
+      localPlayerId: 'player1',
+      player2Mode: 'LOCAL_HUMAN',
+      adaptiveDifficulty: { explicitDifficulty: 'easy' },
+      puzzlePool: TEST_POOL,
+      seed: 14,
+    });
+
+    let camState = createCameraMotionState();
+    const startRes = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 0);
+    camState = startRes.nextState;
+    // Start symmetrical between P1 (-3.5) and P2 (+3.5) -> near center X = 0
+    expect(Math.abs(startRes.targets.cameraPosition.x)).toBeLessThan(0.25);
+
+    // Advance ONLY Player 1 ~22m down the bridge while Player 2 waits near start
+    store.setPlayerInput('player1', { forward: true });
+    for (let i = 0; i < 40; i++) {
+      store.step(0.05);
+      const stepRes = stepCinematicCameraState(camState, store.renderRef.current, 0.05, (i + 1) * 0.05);
+      camState = stepRes.nextState;
+    }
+
+    const gapRes = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 2.05);
+    const p2Z = store.renderRef.current.players.player2.position.z;
+    const p1Z = store.renderRef.current.players.player1.position.z;
+    const gap = Math.abs(p2Z - p1Z);
+    expect(gap).toBeGreaterThan(15);
+    // Camera pulls well behind the trailing racer (P2) and centers across both lanes
+    expect(gapRes.targets.cameraPosition.z).toBeGreaterThan(p2Z + 12);
+    expect(gapRes.targets.cameraPosition.y).toBeGreaterThan(6.5);
+    expect(gapRes.targets.targetFov).toBeGreaterThan(BASE_CAMERA_FOV + 2);
+    expect(Math.abs(gapRes.targets.lookAt.x)).toBeLessThan(0.5);
+  });
+
+  it('transitions smoothly at checkpoints, triggers restrained collision recovery, and snaps cleanly on rematch reset', () => {
+    const store = createMatchStore({
+      localPlayerId: 'player1',
+      player2Mode: 'AUTO_RIVAL',
+      adaptiveDifficulty: { explicitDifficulty: 'easy' },
+      puzzlePool: TEST_POOL,
+      seed: 10,
+    });
+
+    let camState = createCameraMotionState();
+    camState = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 0).nextState;
+
+    // 1. Deliberately hit Hurdle 1 to verify restrained collision damping & recovery
+    store.setPlayerInput('player1', { forward: true });
+    let hitObserved = false;
+    let peakCollisionImpulse = 0;
+    for (let i = 0; i < 50; i++) {
+      store.step(0.05);
+      const res = stepCinematicCameraState(camState, store.renderRef.current, 0.05, (i + 1) * 0.05);
+      camState = res.nextState;
+      if (camState.collisionImpulseRemaining > 0) {
+        hitObserved = true;
+        peakCollisionImpulse = Math.max(peakCollisionImpulse, camState.collisionImpulseRemaining);
+      }
+      if (store.renderRef.current.players.player1.invulnerableRemainingSeconds > 0 && camState.collisionImpulseRemaining === 0) {
+        break;
+      }
+    }
+    expect(hitObserved).toBe(true);
+    expect(peakCollisionImpulse).toBeLessThanOrEqual(COLLISION_IMPULSE_DURATION_SECONDS);
+    // Settled cleanly before recovery finishes
+    expect(camState.collisionImpulseRemaining).toBe(0);
+
+    // 2. Continue to Gate 1 (AT_CHECKPOINT) and verify checkpoint focus rises
+    for (let i = 0; i < 120; i++) {
+      store.step(0.05);
+      camState = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 3 + i * 0.05).nextState;
+      if (store.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT' && i > 40) {
+        break;
+      }
+    }
+    // Pump a few frames at checkpoint to measure smooth checkpoint focus blend
+    for (let i = 0; i < 20; i++) {
+      camState = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 10 + i * 0.05).nextState;
+    }
+    expect(store.getUiSnapshot().players.player1.status).toBe('AT_CHECKPOINT');
+    expect(camState.checkpointFocus).toBeGreaterThan(0.8);
+
+    // 3. Solve Gate 1 -> boost surge triggers without losing control
+    const activeId = store.getUiSnapshot().players.player1.activePuzzle!.id;
+    const puzzle = TEST_POOL.find((p) => p.id === activeId)!;
+    store.submitAnswer('player1', puzzle.correctOptionIndex);
+    const unlockRes = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 12.0);
+    camState = unlockRes.nextState;
+    expect(camState.unlockBoostRemaining).toBeCloseTo(UNLOCK_BOOST_DURATION_SECONDS, 4);
+
+    // 4. Finish celebration camera response & clean rematch reset
+    for (let i = 0; i < 600; i++) {
+      store.step(0.05, {
+        player1: { forward: true, backward: false, left: false, right: false, jump: false },
+      });
+      if (store.getUiSnapshot().players.player1.status === 'AT_CHECKPOINT') {
+        const pid = store.getUiSnapshot().players.player1.activePuzzle!.id;
+        const puz = TEST_POOL.find((p) => p.id === pid)!;
+        store.submitAnswer('player1', puz.correctOptionIndex);
+      }
+      if (store.getRenderSnapshot().status === 'FINISHED') break;
+    }
+    expect(store.getRenderSnapshot().status).toBe('FINISHED');
+    const preFinishCam = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 13.0);
+    camState = preFinishCam.nextState;
+    for (let i = 0; i < 20; i++) {
+      camState = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 13.1 + i * 0.05).nextState;
+    }
+    const postFinishCam = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 14.2);
+    expect(postFinishCam.nextState.finishFocus).toBeGreaterThan(0.8);
+    expect(postFinishCam.targets.cameraPosition.y).toBeGreaterThan(preFinishCam.targets.cameraPosition.y);
+    expect(postFinishCam.targets.targetFov).toBeGreaterThan(preFinishCam.targets.targetFov);
+
+    // 5. Rematch reset snaps camera immediately back to start framing with cleared filters
+    store.reset();
+    const resetRes = stepCinematicCameraState(postFinishCam.nextState, store.renderRef.current, 0.05, 14.25);
+    expect(resetRes.targets.shouldSnap).toBe(true);
+    expect(resetRes.nextState.checkpointFocus).toBe(0);
+    expect(resetRes.nextState.finishFocus).toBe(0);
+    expect(resetRes.nextState.collisionImpulseRemaining).toBe(0);
+    expect(resetRes.nextState.unlockBoostRemaining).toBe(0);
+    expect(resetRes.targets.cameraPosition.z).toBeCloseTo(9.4, 1);
+
+    // Existing keyboard controls remain unchanged
+    const inputs = store.getInputs();
+    expect(inputs.player1.forward).toBe(false);
+    expect(inputs.player2.forward).toBe(false);
+  });
+
+  it('detects authentic lead overtakes with deadband hysteresis and clears on reset', () => {
+    let overtake = createOvertakeTrackerState();
+
+    // Small start-line variation (< 2.6m) must NOT establish false overtake spam
+    overtake = stepOvertakeTracker(overtake, -1.0, -0.5, 0.1, 0.1);
+    expect(overtake.leader).toBe('TIED');
+    expect(overtake.activeBanner).toBeNull();
+
+    // Player 2 pulls clearly ahead (> 2.6m): sets initial leader without false "overtake" banner
+    overtake = stepOvertakeTracker(overtake, -10, -14, 1.5, 0.1);
+    expect(overtake.leader).toBe('player2');
+    expect(overtake.activeBanner).toBeNull();
+
+    // Player 1 surges past Player 2 (> 2.6m lead): genuine OVERTAKE fires for P1!
+    overtake = stepOvertakeTracker(overtake, -35, -30, 3.8, 0.1);
+    expect(overtake.leader).toBe('player1');
+    expect(overtake.activeBanner?.overtakenBy).toBe('player1');
+
+    // Reset clears banner immediately
+    overtake = stepOvertakeTracker(overtake, 0, 0, 0, 0.05);
+    expect(overtake.leader).toBe('TIED');
+    expect(overtake.activeBanner).toBeNull();
+  });
+});

@@ -1,5 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  collectUiMatchAudioEvents,
+  soundEngine,
+} from './audio/soundEngine';
 import { matchStore } from './bridge/matchStore';
+import type { MatchUiSnapshot } from './bridge/matchStore';
 import type { Difficulty } from '@dsa-arena/shared';
 import {
   GarageScreen,
@@ -35,8 +40,13 @@ export function App() {
   const [garageAutoRotate, setGarageAutoRotate] = useState(true);
   const [garageRotationOffset, setGarageRotationOffset] = useState(0);
 
-  // Record genuinely completed matches exactly once and connect online session in browser
+  const prevSnapshotRef = useRef<MatchUiSnapshot>(matchStore.getUiSnapshot());
+  const screenRef = useRef<AppScreen>(screen);
+  screenRef.current = screen;
+
+  // Record genuinely completed matches exactly once, connect online session, and trigger SFX cues
   useEffect(() => {
+    const detachAudio = soundEngine.attachGestureUnlocker();
     if (typeof window !== 'undefined') {
       void onlineStore.bootstrapSession({
         username: profile.username,
@@ -44,14 +54,26 @@ export function App() {
       });
     }
     const initial = matchStore.getUiSnapshot();
+    prevSnapshotRef.current = initial;
     if (initial.status === 'FINISHED') {
       progressionStore.recordMatchSnapshot(initial, initial.localPlayerId);
     }
-    return matchStore.subscribe((snapshot) => {
+    const unsubscribe = matchStore.subscribe((snapshot) => {
       if (snapshot.status === 'FINISHED') {
         progressionStore.recordMatchSnapshot(snapshot, snapshot.localPlayerId);
       }
+      if (screenRef.current === 'RACE') {
+        const cues = collectUiMatchAudioEvents(prevSnapshotRef.current, snapshot);
+        for (const cue of cues) {
+          soundEngine.play(cue);
+        }
+      }
+      prevSnapshotRef.current = snapshot;
     });
+    return () => {
+      detachAudio();
+      unsubscribe();
+    };
   }, []);
 
   const handleOpenGarage = () => {
@@ -105,6 +127,8 @@ export function App() {
         ? 'player2'
         : 'player1';
     matchStore.initialize({ ...options, localPlayerId });
+    soundEngine.unlockFromGesture();
+    soundEngine.play('race_start');
     setScreen('RACE');
   };
 

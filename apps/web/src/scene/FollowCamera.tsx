@@ -4,6 +4,12 @@ import * as THREE from 'three';
 import type { PlayerId } from '@dsa-arena/shared';
 import { getOpponentPlayerId, matchStore } from '../bridge/matchStore';
 import type { MatchRenderSnapshot } from '../bridge/matchStore';
+import {
+  BASE_CAMERA_FOV,
+  createCameraMotionState,
+  stepCinematicCameraState,
+} from './cinematicFeedback';
+import type { CameraMotionState } from './cinematicFeedback';
 import { SHARED_MATERIALS } from './materials';
 
 const TEMP_TARGET_POS = new THREE.Vector3();
@@ -18,7 +24,7 @@ export interface FollowCameraTargets {
 }
 
 /**
- * Pure perspective camera target calculation anchored to `render.localPlayerId`
+ * Pure perspective camera baseline calculation anchored to `render.localPlayerId`
  * while framing the opponent lane (`getOpponentPlayerId(localPlayerId)`).
  */
 export function computeFollowCameraTargets(render: MatchRenderSnapshot): FollowCameraTargets {
@@ -56,13 +62,15 @@ export function computeFollowCameraTargets(render: MatchRenderSnapshot): FollowC
 }
 
 /**
- * Smooth third-person follow camera anchored to `render.localPlayerId` while dynamically
- * adjusting framing to keep the opponent visible and displaying lane indicators.
+ * Smooth cinematic follow camera (Single-player `AUTO_RIVAL` & `LOCAL_2_PLAYER`):
+ * responds smoothly to velocity, lateral dodging, checkpoint puzzles, gate unlocks,
+ * and obstacle collisions while keeping opponent visibility clear in both modes.
  */
 export function FollowCamera() {
   const { camera } = useThree();
-  const initializedForPlayerRef = useRef<PlayerId | null>(null);
+  const motionStateRef = useRef<CameraMotionState>(createCameraMotionState());
   const currentLookAtRef = useRef(new THREE.Vector3(0, 1.2, -10));
+  const currentFovRef = useRef(BASE_CAMERA_FOV);
   const behindIndicatorRef = useRef<THREE.Group>(null);
   const aheadIndicatorRef = useRef<THREE.Group>(null);
   const behindConeRef = useRef<THREE.Mesh>(null);
@@ -72,11 +80,18 @@ export function FollowCamera() {
 
   useFrame((state, delta) => {
     const render = matchStore.renderRef.current;
-    const targets = computeFollowCameraTargets(render);
-    const { localPlayerId, opponentId, zDelta } = targets;
+    const clampedDt = Math.min(delta, 0.05);
+    const { nextState, targets } = stepCinematicCameraState(
+      motionStateRef.current,
+      render,
+      clampedDt,
+      state.clock.elapsedTime,
+    );
+    motionStateRef.current = nextState;
+
+    const { localPlayerId, opponentId, shouldSnap, zDelta, targetFov } = targets;
     const localPos = render.players[localPlayerId].position;
     const opponentPos = render.players[opponentId].position;
-    const clampedDt = Math.min(delta, 0.05);
 
     TEMP_TARGET_POS.set(
       targets.cameraPosition.x,
@@ -85,23 +100,50 @@ export function FollowCamera() {
     );
     TEMP_TARGET_LOOK.set(targets.lookAt.x, targets.lookAt.y, targets.lookAt.z);
 
-    if (initializedForPlayerRef.current !== localPlayerId) {
+    if (shouldSnap) {
       camera.position.copy(TEMP_TARGET_POS);
       currentLookAtRef.current.copy(TEMP_TARGET_LOOK);
+      currentFovRef.current = targetFov;
+      if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
+        const persp = camera as THREE.PerspectiveCamera;
+        persp.fov = targetFov;
+        persp.updateProjectionMatrix();
+      }
       camera.lookAt(currentLookAtRef.current);
-      initializedForPlayerRef.current = localPlayerId;
     } else {
-      const smooth = 1 - Math.exp(-6.5 * clampedDt);
+      const smooth = 1 - Math.exp(-7.2 * clampedDt);
       camera.position.lerp(TEMP_TARGET_POS, smooth);
       currentLookAtRef.current.lerp(TEMP_TARGET_LOOK, smooth);
       camera.lookAt(currentLookAtRef.current);
+
+      const fovSmooth = 1 - Math.exp(-4.8 * clampedDt);
+      const nextFov = THREE.MathUtils.lerp(currentFovRef.current, targetFov, fovSmooth);
+      if (
+        Math.abs(nextFov - currentFovRef.current) > 0.015 &&
+        (camera as THREE.PerspectiveCamera).isPerspectiveCamera
+      ) {
+        currentFovRef.current = nextFov;
+        const persp = camera as THREE.PerspectiveCamera;
+        persp.fov = nextFov;
+        persp.updateProjectionMatrix();
+      }
     }
 
     const pulse = Math.sin(state.clock.elapsedTime * 5) * 0.22;
+    const isLocalTwoPlayer = render.player2Mode === 'LOCAL_HUMAN';
+    const focusTargetId: PlayerId = isLocalTwoPlayer
+      ? render.players.player1.position.z < render.players.player2.position.z
+        ? 'player1'
+        : 'player2'
+      : opponentId;
+    const focusRefPos = isLocalTwoPlayer
+      ? render.players[focusTargetId].position
+      : opponentPos;
+
     const opponentAccent =
-      opponentId === 'player1' ? SHARED_MATERIALS.lane1Accent : SHARED_MATERIALS.lane2Accent;
+      focusTargetId === 'player1' ? SHARED_MATERIALS.lane1Accent : SHARED_MATERIALS.lane2Accent;
     const opponentLight =
-      opponentId === 'player1' ? SHARED_MATERIALS.lane1Light : SHARED_MATERIALS.lane2Light;
+      focusTargetId === 'player1' ? SHARED_MATERIALS.lane1Light : SHARED_MATERIALS.lane2Light;
 
     if (behindConeRef.current && behindConeRef.current.material !== opponentAccent) {
       behindConeRef.current.material = opponentAccent;
@@ -116,22 +158,28 @@ export function FollowCamera() {
       aheadTailRef.current.material = opponentLight;
     }
 
-    // Show a compact 3D arrow indicator in the opponent lane whenever they fall behind the camera
+    // Show a compact 3D arrow indicator whenever the non-focused racer falls behind the camera
     if (behindIndicatorRef.current) {
-      const isRivalBehindCamera = opponentPos.z > camera.position.z - 1.2;
+      const trailingId: PlayerId =
+        render.players.player1.position.z >= render.players.player2.position.z
+          ? 'player1'
+          : 'player2';
+      const behindPos = isLocalTwoPlayer ? render.players[trailingId].position : opponentPos;
+      const behindLane = isLocalTwoPlayer ? trailingId : opponentId;
+      const isRivalBehindCamera = behindPos.z > camera.position.z - 1.2;
       behindIndicatorRef.current.visible = isRivalBehindCamera;
       if (isRivalBehindCamera) {
         behindIndicatorRef.current.position.set(
-          render.track.laneCenters[opponentId],
+          render.track.laneCenters[behindLane],
           1.45,
-          localPos.z - 4.2 + pulse,
+          (isLocalTwoPlayer ? focusRefPos.z : localPos.z) - 4.2 + pulse,
         );
       }
     }
 
-    // Show a forward-pointing indicator in the opponent lane when they pull far ahead
+    // Show a forward-pointing indicator when opponent pulls far ahead of visible range
     if (aheadIndicatorRef.current) {
-      const isRivalFarAhead = zDelta > 34;
+      const isRivalFarAhead = !isLocalTwoPlayer && zDelta > 34;
       aheadIndicatorRef.current.visible = isRivalFarAhead;
       if (isRivalFarAhead) {
         aheadIndicatorRef.current.position.set(
@@ -146,7 +194,6 @@ export function FollowCamera() {
   return (
     <>
       <group ref={behindIndicatorRef} visible={false}>
-        {/* Arrow pointing back (+Z) toward trailing opponent */}
         <mesh
           ref={behindConeRef}
           position={[0, 0, 0.35]}
@@ -161,7 +208,6 @@ export function FollowCamera() {
       </group>
 
       <group ref={aheadIndicatorRef} visible={false}>
-        {/* Arrow pointing forward (-Z) toward far-ahead opponent */}
         <mesh
           ref={aheadConeRef}
           position={[0, 0, -0.35]}

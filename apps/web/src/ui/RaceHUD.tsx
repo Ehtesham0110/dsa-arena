@@ -1,5 +1,12 @@
+import { useEffect, useRef } from 'react';
 import { getOpponentPlayerId, matchStore } from '../bridge/matchStore';
 import type { PlayerUiSnapshot } from '../bridge/matchStore';
+import { soundEngine, useSoundMuted } from '../audio/soundEngine';
+import {
+  createOvertakeTrackerState,
+  stepOvertakeTracker,
+} from '../scene/cinematicFeedback';
+import type { OvertakeTrackerState } from '../scene/cinematicFeedback';
 import type { Player2Mode } from '@dsa-arena/shared';
 import { useMatchSnapshot } from './useMatchSnapshot';
 
@@ -139,6 +146,26 @@ export interface RaceHUDProps {
 
 export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
   const snapshot = useMatchSnapshot();
+  const isMuted = useSoundMuted();
+  const overtakeRef = useRef<OvertakeTrackerState>(createOvertakeTrackerState());
+  const prevElapsedRef = useRef(snapshot.elapsedSeconds);
+  const dt = Math.max(0, snapshot.elapsedSeconds - prevElapsedRef.current);
+  prevElapsedRef.current = snapshot.elapsedSeconds;
+
+  overtakeRef.current = stepOvertakeTracker(
+    overtakeRef.current,
+    snapshot.players.player1.position.z,
+    snapshot.players.player2.position.z,
+    snapshot.elapsedSeconds,
+    dt > 0 ? dt : 0.1,
+  );
+  const overtakeBanner =
+    snapshot.status === 'RACING' ? overtakeRef.current.activeBanner : null;
+
+  useEffect(() => {
+    overtakeRef.current = createOvertakeTrackerState();
+  }, [snapshot.matchId]);
+
   const isLocalTwoPlayer = snapshot.player2Mode === 'LOCAL_HUMAN';
   const leftId = isLocalTwoPlayer ? 'player1' : snapshot.localPlayerId;
   const rightId = getOpponentPlayerId(leftId);
@@ -223,6 +250,21 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
             Reset
           </button>
 
+          <button
+            type="button"
+            className={`hud-reset-btn hud-mute-btn ${isMuted ? 'is-muted' : ''}`}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              soundEngine.unlockFromGesture();
+              soundEngine.toggleMute();
+            }}
+            aria-pressed={isMuted}
+            aria-label={isMuted ? 'Unmute game sound effects' : 'Mute game sound effects'}
+            data-testid="hud-mute-btn"
+          >
+            {isMuted ? 'Muted' : 'SFX On'}
+          </button>
+
           {onReturnToLobby ? (
             <button
               type="button"
@@ -239,13 +281,24 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
         </div>
 
         <div className="hud-center-sub hud-center-sub--clean">
-          <span className="hud-gap-indicator" data-testid="opponent-gap">
-            {leadGapPercent === 0
-              ? 'Neck & Neck'
-              : leadGapPercent > 0
-                ? `${leftBadge} +${leadGapPercent}%`
-                : `${rightBadge} +${Math.abs(leadGapPercent)}%`}
-          </span>
+          {overtakeBanner ? (
+            <span
+              className={`hud-overtake-pill hud-overtake-pill--${
+                overtakeBanner.overtakenBy === 'player1' ? 'p1' : 'p2'
+              }`}
+              data-testid="hud-overtake-badge"
+            >
+              OVERTAKE · {overtakeBanner.overtakenBy === 'player1' ? 'P1' : 'P2'} LEADS!
+            </span>
+          ) : (
+            <span className="hud-gap-indicator" data-testid="opponent-gap">
+              {leadGapPercent === 0
+                ? 'Neck & Neck'
+                : leadGapPercent > 0
+                  ? `${leftBadge} +${leadGapPercent}%`
+                  : `${rightBadge} +${Math.abs(leadGapPercent)}%`}
+            </span>
+          )}
         </div>
       </div>
 

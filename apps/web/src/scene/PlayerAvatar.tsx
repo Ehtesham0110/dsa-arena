@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { matchStore } from '../bridge/matchStore';
@@ -39,12 +39,21 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
   const shadowRef = useRef<THREE.Mesh>(null);
   const landingRingRef = useRef<THREE.Mesh>(null);
   const hitRingRef = useRef<THREE.Mesh>(null);
+  const recoveryRingRef = useRef<THREE.Mesh>(null);
+  const unlockAuraRef = useRef<THREE.Mesh>(null);
+  const hitSparksRef = useRef<THREE.InstancedMesh>(null);
   const leftArmRef = useRef<THREE.Group>(null);
   const rightArmRef = useRef<THREE.Group>(null);
   const leftLegRef = useRef<THREE.Group>(null);
   const rightLegRef = useRef<THREE.Group>(null);
   const markerRef = useRef<THREE.Mesh>(null);
   const stridePhaseRef = useRef(0);
+  const prevUnlockedCountRef = useRef(0);
+  const unlockAuraRemainingRef = useRef(0);
+  const hitElapsedRef = useRef(0);
+  const prevHitAtRef = useRef<number | null>(null);
+  const prevElapsedRef = useRef(0);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
 
   const isPlayer1 = playerId === 'player1';
   const profile = usePlayerProfile();
@@ -56,6 +65,35 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
     snapshot.playerAppearances,
   );
 
+  const feedbackMats = useMemo(() => {
+    const recoveryMat = new THREE.MeshBasicMaterial({
+      color: isPlayer1 ? '#38bdf8' : '#fb923c',
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const unlockMat = new THREE.MeshBasicMaterial({
+      color: '#4ade80',
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const sparkMat = new THREE.MeshBasicMaterial({
+      color: '#fb7185',
+    });
+    return { recoveryMat, unlockMat, sparkMat };
+  }, [isPlayer1]);
+
+  useEffect(() => {
+    return () => {
+      feedbackMats.recoveryMat.dispose();
+      feedbackMats.unlockMat.dispose();
+      feedbackMats.sparkMat.dispose();
+    };
+  }, [feedbackMats]);
+
   useFrame((state, delta) => {
     const render = matchStore.renderRef.current;
     const player = render.players[playerId];
@@ -64,6 +102,36 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
     }
 
     const isStaggered = player.staggerRemainingSeconds > 0;
+    const isRecovering = !isStaggered && player.invulnerableRemainingSeconds > 0;
+    const clampedDt = Math.min(delta, 0.05);
+
+    if (render.elapsedSeconds < prevElapsedRef.current - 0.05) {
+      prevUnlockedCountRef.current = 0;
+      unlockAuraRemainingRef.current = 0;
+      prevHitAtRef.current = null;
+      hitElapsedRef.current = 0;
+    }
+    prevElapsedRef.current = render.elapsedSeconds;
+
+    let unlockedCount = 0;
+    for (const s of player.checkpointStatuses) {
+      if (s === 'UNLOCKED') unlockedCount += 1;
+    }
+    if (unlockedCount > prevUnlockedCountRef.current) {
+      unlockAuraRemainingRef.current = 0.6;
+    }
+    prevUnlockedCountRef.current = unlockedCount;
+    unlockAuraRemainingRef.current = Math.max(
+      0,
+      unlockAuraRemainingRef.current - clampedDt,
+    );
+
+    if (player.lastHitAtSeconds !== null && player.lastHitAtSeconds !== prevHitAtRef.current) {
+      prevHitAtRef.current = player.lastHitAtSeconds;
+      hitElapsedRef.current = 0;
+    } else if (isStaggered) {
+      hitElapsedRef.current += clampedDt;
+    }
     const staggerShakeX = isStaggered
       ? Math.sin(render.elapsedSeconds * 48) * 0.09
       : 0;
@@ -189,13 +257,60 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
       }
     }
 
-    // Obstacle collision impact ring during stagger
+    // Obstacle collision impact ring + radial sparks during stagger
     if (hitRingRef.current) {
       hitRingRef.current.visible = isStaggered;
       if (isStaggered) {
         const pulse = 1 + Math.sin(render.elapsedSeconds * 30) * 0.18;
         hitRingRef.current.position.y = 0.04 - player.position.y;
         hitRingRef.current.scale.set(pulse, pulse, 1);
+      }
+    }
+
+    if (hitSparksRef.current) {
+      hitSparksRef.current.visible = isStaggered;
+      if (isStaggered) {
+        const sparkT = Math.min(1, hitElapsedRef.current / 0.45);
+        for (let i = 0; i < 6; i++) {
+          const angle = (i / 6) * Math.PI * 2 + hitElapsedRef.current * 4;
+          const dist = 0.55 + sparkT * 0.75;
+          const s = Math.max(0.02, 0.14 * (1 - sparkT * 0.7));
+          dummy.position.set(
+            Math.cos(angle) * dist,
+            0.35 + Math.sin(sparkT * Math.PI) * 0.55,
+            Math.sin(angle) * dist,
+          );
+          dummy.rotation.set(sparkT * 6, angle, 0);
+          dummy.scale.set(s, s, s);
+          dummy.updateMatrix();
+          hitSparksRef.current.setMatrixAt(i, dummy.matrix);
+        }
+        hitSparksRef.current.instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    // Recovery shield ring after obstacle stagger ends (`invulnerableRemainingSeconds > 0`)
+    if (recoveryRingRef.current) {
+      recoveryRingRef.current.visible = isRecovering;
+      if (isRecovering) {
+        const pulse = 1.05 + Math.sin(state.clock.elapsedTime * 14) * 0.12;
+        recoveryRingRef.current.position.y = 0.05 - player.position.y;
+        recoveryRingRef.current.scale.set(pulse, pulse, 1);
+        feedbackMats.recoveryMat.opacity =
+          0.35 + 0.25 * (0.5 + 0.5 * Math.sin(state.clock.elapsedTime * 14));
+      }
+    }
+
+    // Gate unlock sprint boost aura
+    if (unlockAuraRef.current) {
+      const activeAura = unlockAuraRemainingRef.current > 0;
+      unlockAuraRef.current.visible = activeAura;
+      if (activeAura) {
+        const t = 1 - unlockAuraRemainingRef.current / 0.6;
+        const ringScale = 0.75 + t * 2.1;
+        unlockAuraRef.current.position.y = 0.06 - player.position.y;
+        unlockAuraRef.current.scale.set(ringScale, ringScale, 1);
+        feedbackMats.unlockMat.opacity = Math.max(0, 0.78 * (1 - t));
       }
     }
 
@@ -241,6 +356,38 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
       >
         <ringGeometry args={[0.65, 0.92, 16]} />
       </mesh>
+
+      {/* Post-collision recovery shield ring */}
+      <mesh
+        ref={recoveryRingRef}
+        visible={false}
+        position={[0, 0.05, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        material={feedbackMats.recoveryMat}
+      >
+        <ringGeometry args={[0.68, 0.88, 20]} />
+      </mesh>
+
+      {/* Gate unlock burst ring */}
+      <mesh
+        ref={unlockAuraRef}
+        visible={false}
+        position={[0, 0.06, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        material={feedbackMats.unlockMat}
+      >
+        <ringGeometry args={[0.55, 0.86, 20]} />
+      </mesh>
+
+      {/* Collision stagger sparks (hidden unless staggered) */}
+      <instancedMesh
+        ref={hitSparksRef}
+        visible={false}
+        args={[undefined, undefined, 6]}
+        material={feedbackMats.sparkMat}
+      >
+        <octahedronGeometry args={[1, 0]} />
+      </instancedMesh>
 
       {/* Blocky Roblox-inspired character rig facing -Z */}
       <CharacterModel

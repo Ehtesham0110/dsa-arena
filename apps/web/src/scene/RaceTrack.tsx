@@ -127,6 +127,7 @@ export function RaceTrack({ track }: RaceTrackProps) {
   // Finish Citadel animated refs
   const leftCitadelGemRef = useRef<THREE.Mesh>(null);
   const rightCitadelGemRef = useRef<THREE.Mesh>(null);
+  const portalHaloRef = useRef<THREE.Mesh>(null);
   const finishRingRef = useRef<THREE.Mesh>(null);
   const finishSparkRef = useRef<THREE.InstancedMesh>(null);
 
@@ -460,6 +461,12 @@ export function RaceTrack({ track }: RaceTrackProps) {
       dynamicMats.finishP2GemMat.emissiveIntensity = p2WonOrFinished ? 1.25 : 0.45;
     }
 
+    if (portalHaloRef.current) {
+      portalHaloRef.current.rotation.z += clampedDt * (finAnim.celebrationActive ? 2.4 : 0.42);
+      const haloScale = finAnim.celebrationActive ? 1.08 + Math.sin(t * 4.5) * 0.04 : 1.0;
+      portalHaloRef.current.scale.set(haloScale, haloScale, 1);
+    }
+
     dynamicMats.finishLintelRune.emissiveIntensity = finAnim.celebrationActive
       ? 1.1 + 0.5 * Math.sin(t * 6.0)
       : 0.78;
@@ -603,7 +610,7 @@ export function RaceTrack({ track }: RaceTrackProps) {
         <octahedronGeometry args={[1, 0]} />
       </instancedMesh>
 
-      {/* Outer Sky-Bridge Stone Parapet Curbs */}
+      {/* Outer Sky-Bridge Stone Parapet Curbs + Metallic Trim Cap */}
       {[-1, 1].map((side) => (
         <group key={side} position={[side * outerParapetX, 0, trackMidZ]}>
           <mesh position={[0, 0.14, 0]} material={WORLD_MATERIALS.stoneLight}>
@@ -614,6 +621,12 @@ export function RaceTrack({ track }: RaceTrackProps) {
             material={WORLD_MATERIALS.stoneMid}
           >
             <boxGeometry args={[0.24, 0.12, trackLength]} />
+          </mesh>
+          <mesh
+            position={[side * 0.1, 0.34, 0]}
+            material={WORLD_MATERIALS.metalTrim}
+          >
+            <boxGeometry args={[0.36, 0.06, trackLength]} />
           </mesh>
           <mesh
             position={[-side * 0.39, 0.18, 0]}
@@ -713,39 +726,39 @@ export function RaceTrack({ track }: RaceTrackProps) {
               <mesh position={[0, 0.45, 0]} material={WORLD_MATERIALS.stoneDark}>
                 <boxGeometry args={[0.92, 0.9, 0.92]} />
               </mesh>
-              <mesh position={[0, 3.25, 0]} material={WORLD_MATERIALS.stoneLight}>
-                <boxGeometry args={[0.68, 4.9, 0.68]} />
+              <mesh position={[0, 3.55, 0]} material={WORLD_MATERIALS.stoneLight}>
+                <boxGeometry args={[0.68, 5.5, 0.68]} />
               </mesh>
               <mesh
-                position={[0, 3.25, 0.36]}
+                position={[0, 3.55, 0.36]}
                 material={WORLD_MATERIALS.cyanSeamBright}
               >
-                <boxGeometry args={[0.14, 4.2, 0.04]} />
+                <boxGeometry args={[0.14, 4.8, 0.04]} />
               </mesh>
-              <mesh position={[0, 5.88, 0]} material={WORLD_MATERIALS.stoneMid}>
+              <mesh position={[0, 6.46, 0]} material={WORLD_MATERIALS.stoneMid}>
                 <boxGeometry args={[0.95, 0.38, 0.95]} />
               </mesh>
             </group>
           );
         })}
-        <mesh position={[0, 5.55, 0]} material={WORLD_MATERIALS.stoneLight}>
-          <boxGeometry args={[totalArenaWidth + 0.35, 0.64, 0.72]} />
+        <mesh position={[0, 6.14, 0]} material={WORLD_MATERIALS.stoneLight}>
+          <boxGeometry args={[totalArenaWidth + 0.35, 0.62, 0.72]} />
         </mesh>
-        <mesh position={[0, 6.18, 0]} material={WORLD_MATERIALS.stoneDeep}>
-          <boxGeometry args={[3.4, 0.54, 0.72]} />
+        <mesh position={[0, 6.72, 0]} material={WORLD_MATERIALS.stoneDeep}>
+          <boxGeometry args={[3.4, 0.52, 0.72]} />
         </mesh>
-        <mesh position={[-0.78, 6.18, 0.38]} material={WORLD_MATERIALS.gateLocked}>
+        <mesh position={[-0.78, 6.72, 0.38]} material={WORLD_MATERIALS.gateLocked}>
           <boxGeometry args={[0.42, 0.28, 0.08]} />
         </mesh>
-        <mesh position={[0, 6.18, 0.38]} material={WORLD_MATERIALS.hurdleAmber}>
+        <mesh position={[0, 6.72, 0.38]} material={WORLD_MATERIALS.hurdleAmber}>
           <boxGeometry args={[0.42, 0.28, 0.08]} />
         </mesh>
-        <mesh position={[0.78, 6.18, 0.38]} material={WORLD_MATERIALS.gateUnlocked}>
+        <mesh position={[0.78, 6.72, 0.38]} material={WORLD_MATERIALS.gateUnlocked}>
           <boxGeometry args={[0.42, 0.28, 0.08]} />
         </mesh>
       </group>
 
-      {/* Finish Line Checkered Pad & Interactive Citadel Victory Gate */}
+      {/* Finish Line Checkered Pad & Grand Sky Citadel Portal */}
       <instancedMesh
         ref={finishWhiteRef}
         args={[undefined, undefined, finishColsCount]}
@@ -767,45 +780,77 @@ export function RaceTrack({ track }: RaceTrackProps) {
           const isLeft = side < 0;
           return (
             <group key={side} position={[fx, 0, 0]}>
+              {/* Monumental stepped temple stone plinth */}
               <mesh position={[0, 0.65, 0]} material={WORLD_MATERIALS.stoneDark}>
-                <boxGeometry args={[1.38, 1.3, 1.38]} />
+                <boxGeometry args={[1.55, 1.3, 1.55]} />
               </mesh>
-              <mesh position={[0, 3.7, 0]} material={WORLD_MATERIALS.stoneLight}>
-                <boxGeometry args={[1.05, 5.1, 1.05]} />
+              <mesh position={[side * 0.72, 1.1, 0]} material={WORLD_MATERIALS.metalTrim}>
+                <boxGeometry args={[0.42, 2.2, 1.2]} />
+              </mesh>
+              {/* Main sky-stone pier + metallic alloy core rib */}
+              <mesh position={[0, 3.85, 0]} material={WORLD_MATERIALS.stoneLight}>
+                <boxGeometry args={[1.15, 5.4, 1.15]} />
+              </mesh>
+              <mesh position={[side * 0.56, 4.1, 0]} material={WORLD_MATERIALS.metalBright}>
+                <boxGeometry args={[0.24, 4.8, 0.85]} />
+              </mesh>
+              {/* Outer winged obelisk spire */}
+              <mesh position={[side * 1.1, 5.2, 0]} material={WORLD_MATERIALS.stoneMid}>
+                <boxGeometry args={[0.58, 4.2, 0.78]} />
+              </mesh>
+              <mesh position={[side * 1.1, 7.65, 0]} material={WORLD_MATERIALS.finishGold}>
+                <coneGeometry args={[0.44, 0.9, 4]} />
               </mesh>
               <mesh
-                position={[0, 3.6, 0.54]}
+                position={[0, 3.8, 0.59]}
                 material={
                   isLeft ? WORLD_MATERIALS.lane1Border : WORLD_MATERIALS.lane2Border
                 }
               >
-                <boxGeometry args={[0.24, 4.3, 0.06]} />
+                <boxGeometry args={[0.26, 4.5, 0.06]} />
               </mesh>
-              <mesh position={[0, 6.45, 0]} material={WORLD_MATERIALS.stoneMid}>
-                <boxGeometry args={[1.36, 0.55, 1.36]} />
+              <mesh position={[0, 6.72, 0]} material={WORLD_MATERIALS.stoneMid}>
+                <boxGeometry args={[1.48, 0.58, 1.48]} />
               </mesh>
               <mesh
                 ref={isLeft ? leftCitadelGemRef : rightCitadelGemRef}
-                position={[0, 7.35, 0]}
+                position={[0, 7.72, 0]}
                 material={isLeft ? dynamicMats.finishP1GemMat : dynamicMats.finishP2GemMat}
               >
-                <octahedronGeometry args={[0.56, 0]} />
+                <octahedronGeometry args={[0.64, 0]} />
               </mesh>
             </group>
           );
         })}
-        {/* Grand Stone Citadel Lintel */}
-        <mesh position={[0, 6.1, 0]} material={WORLD_MATERIALS.stoneLight}>
-          <boxGeometry args={[totalArenaWidth + 0.9, 1.05, 0.96]} />
+        {/* Grand Sky Citadel Crown Lintel & Futuristic Finish Portal */}
+        <mesh position={[0, 6.25, 0]} material={WORLD_MATERIALS.stoneLight}>
+          <boxGeometry args={[totalArenaWidth + 1.1, 1.1, 1.05]} />
         </mesh>
-        <mesh position={[0, 6.74, 0]} material={WORLD_MATERIALS.finishGold}>
-          <boxGeometry args={[totalArenaWidth - 2.6, 0.18, 1.06]} />
+        <mesh position={[0, 6.95, 0]} material={WORLD_MATERIALS.metalTrim}>
+          <boxGeometry args={[totalArenaWidth - 0.8, 0.36, 1.14]} />
         </mesh>
-        <mesh position={[0, 6.1, 0.52]} material={WORLD_MATERIALS.stoneDeep}>
-          <boxGeometry args={[6.4, 0.68, 0.12]} />
+        <mesh position={[0, 7.25, 0]} material={WORLD_MATERIALS.finishGold}>
+          <boxGeometry args={[totalArenaWidth - 3.0, 0.2, 1.18]} />
         </mesh>
-        <mesh position={[0, 6.1, 0.59]} material={dynamicMats.finishLintelRune}>
-          <boxGeometry args={[4.8, 0.2, 0.06]} />
+        {/* Center Citadel Arch Crown & Rotating Holographic Halo */}
+        <mesh position={[0, 7.82, 0]} material={WORLD_MATERIALS.stoneDeep}>
+          <boxGeometry args={[4.4, 0.95, 0.9]} />
+        </mesh>
+        <mesh position={[0, 8.42, 0]} material={WORLD_MATERIALS.finishGold}>
+          <boxGeometry args={[3.2, 0.24, 0.96]} />
+        </mesh>
+        <mesh
+          ref={portalHaloRef}
+          position={[0, 7.75, 0.52]}
+          material={dynamicMats.finishLintelRune}
+        >
+          <torusGeometry args={[1.65, 0.09, 6, 16]} />
+        </mesh>
+        <mesh position={[0, 6.25, 0.56]} material={WORLD_MATERIALS.stoneDeep}>
+          <boxGeometry args={[7.2, 0.72, 0.14]} />
+        </mesh>
+        <mesh position={[0, 6.25, 0.64]} material={dynamicMats.finishLintelRune}>
+          <boxGeometry args={[5.4, 0.22, 0.06]} />
         </mesh>
       </group>
 

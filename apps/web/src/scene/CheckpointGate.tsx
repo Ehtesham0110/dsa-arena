@@ -72,6 +72,7 @@ export function CheckpointGate({
   const pillarOffsetX = laneHalfWidth + 0.14;
   const barrierWidth = laneHalfWidth * 2 - 0.12;
   const isPlayer1 = playerId === 'player1';
+  const tier = checkpoint.index; // 0..4 increasing architectural grandeur toward Finish Citadel
   const laneTrimMaterial = isPlayer1
     ? WORLD_MATERIALS.lane1Border
     : WORLD_MATERIALS.lane2Border;
@@ -145,10 +146,11 @@ export function CheckpointGate({
   }, [gateMats]);
 
   useFrame((state, delta) => {
-    const status =
-      matchStore.renderRef.current.players[playerId].checkpointStatuses[
-        checkpoint.index
-      ] ?? 'LOCKED';
+    const player = matchStore.renderRef.current.players[playerId];
+    const status = player.checkpointStatuses[checkpoint.index] ?? 'LOCKED';
+    const isPuzzleActiveHere =
+      player.status === 'AT_CHECKPOINT' &&
+      player.currentCheckpointIndex === checkpoint.index;
 
     const nextAnim = stepGateAnimationState(
       animStateRef.current,
@@ -174,12 +176,17 @@ export function CheckpointGate({
       gateMats.barrierMat.emissiveIntensity = 0.72;
     }
 
-    // 2. Pillar & threshold rune surge
+    // 2. Pillar & threshold rune surge (highlights softly while puzzle is active!)
     if (nextAnim.isUnlocked) {
       tempColor.lerpColors(RUNE_ACTIVE_COLOR, RUNE_SURGE_COLOR, Math.min(1, nextAnim.runePulse));
       gateMats.runeMat.color.copy(tempColor);
       gateMats.runeMat.emissive.copy(RUNE_ACTIVE_COLOR);
       gateMats.runeMat.emissiveIntensity = 0.75 + nextAnim.runePulse * 0.95;
+    } else if (isPuzzleActiveHere) {
+      const pulseWave = 0.5 + 0.5 * Math.sin(state.clock.elapsedTime * 5.2);
+      gateMats.runeMat.color.set(isPlayer1 ? '#7dd3fc' : '#fdba74');
+      gateMats.runeMat.emissive.set(isPlayer1 ? '#0ea5e9' : '#f97316');
+      gateMats.runeMat.emissiveIntensity = 0.78 + pulseWave * 0.55;
     } else {
       gateMats.runeMat.color.set('#67e8f9');
       gateMats.runeMat.emissive.copy(RUNE_IDLE_COLOR);
@@ -258,40 +265,71 @@ export function CheckpointGate({
         const px = side * pillarOffsetX;
         return (
           <group key={side} position={[px, 0, 0]}>
-            {/* Stepped stone plinth */}
+            {/* Stepped stone plinth + angled outer buttress wing */}
             <mesh position={[0, 0.24, 0]} material={WORLD_MATERIALS.stoneDark}>
-              <boxGeometry args={[0.68, 0.48, 0.72]} />
+              <boxGeometry args={[0.68, 0.48, 0.76]} />
+            </mesh>
+            <mesh position={[side * 0.24, 0.56, 0]} material={WORLD_MATERIALS.metalTrim}>
+              <boxGeometry args={[0.32, 0.68, 0.62]} />
             </mesh>
             <mesh position={[0, 0.56, 0]} material={WORLD_MATERIALS.stoneMid}>
               <boxGeometry args={[0.56, 0.18, 0.6]} />
             </mesh>
-            {/* Main sky-stone monolith shaft */}
+            {/* Main sky-stone monolith shaft with brushed metallic side rib */}
             <mesh position={[0, 2.55, 0]} material={WORLD_MATERIALS.stoneLight}>
               <boxGeometry args={[0.46, 3.82, 0.5]} />
+            </mesh>
+            <mesh position={[side * 0.24, 2.55, 0]} material={WORLD_MATERIALS.metalTrim}>
+              <boxGeometry args={[0.08, 3.55, 0.42]} />
             </mesh>
             {/* Front luminous rune channel (animates cleanly per player) */}
             <mesh position={[0, 2.55, 0.26]} material={gateMats.runeMat}>
               <boxGeometry args={[0.1, 3.25, 0.04]} />
             </mesh>
-            {/* Player-lane identity collar near pedestal */}
+            {/* Player-lane identity collar & metallic capital */}
             <mesh position={[0, 0.72, 0]} material={laneTrimMaterial}>
               <boxGeometry args={[0.54, 0.1, 0.58]} />
             </mesh>
-            {/* Crown capital */}
             <mesh position={[0, 4.54, 0]} material={WORLD_MATERIALS.stoneMid}>
               <boxGeometry args={[0.62, 0.24, 0.66]} />
             </mesh>
+            {tier >= 2 ? (
+              <mesh position={[side * 0.34, 4.22, 0]} rotation={[0, 0, -side * 0.28]} material={WORLD_MATERIALS.metalBright}>
+                <boxGeometry args={[0.26, 0.72, 0.36]} />
+              </mesh>
+            ) : null}
           </group>
         );
       })}
 
-      {/* Overhead Stone Lintel & Stage Crest Board */}
+      {/* Overhead Stone Lintel, Futuristic Trim & Progressive Crown */}
       <mesh
         position={[0, GATE_LINTEL_Y, 0]}
         material={WORLD_MATERIALS.stoneLight}
       >
         <boxGeometry args={[pillarOffsetX * 2 + 0.52, 0.42, 0.54]} />
       </mesh>
+      <mesh
+        position={[0, GATE_LINTEL_Y + 0.24, 0]}
+        material={tier >= 4 ? WORLD_MATERIALS.finishGold : WORLD_MATERIALS.metalTrim}
+      >
+        <boxGeometry args={[pillarOffsetX * 2 + 0.28, 0.1, 0.6]} />
+      </mesh>
+      {tier >= 2 ? (
+        <mesh position={[0, GATE_LINTEL_Y + 0.38, 0]} material={WORLD_MATERIALS.stoneMid}>
+          <boxGeometry args={[barrierWidth * 0.56, 0.22, 0.44]} />
+        </mesh>
+      ) : null}
+      {tier >= 4 ? (
+        <group position={[0, GATE_LINTEL_Y + 0.66, 0]}>
+          <mesh position={[0, 0, 0]} material={WORLD_MATERIALS.metalBright}>
+            <boxGeometry args={[barrierWidth * 0.36, 0.22, 0.36]} />
+          </mesh>
+          <mesh position={[0, 0.22, 0]} material={gateMats.runeMat}>
+            <octahedronGeometry args={[0.24, 0]} />
+          </mesh>
+        </group>
+      ) : null}
       <mesh
         position={[0, GATE_LINTEL_Y - 0.12, 0.28]}
         material={WORLD_MATERIALS.stoneDeep}

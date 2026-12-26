@@ -8,3 +8,4 @@ export * from './FollowCamera';
 export * from './LowPolyScenery';
 export * from './materials';
 export * from './raceAnimations';
+export * from './cinematicFeedback';

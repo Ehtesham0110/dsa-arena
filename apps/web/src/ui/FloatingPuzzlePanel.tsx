@@ -82,9 +82,14 @@ function PlayerPuzzleCard({
     : player.timeRemainingSeconds;
   const submissionsLocked = isCooldown || isExpired;
 
+  const isWrongFeedback = player.feedback.kind === 'INCORRECT';
+
   return (
     <section
-      className={`puzzle-card puzzle-card--${variant}`}
+      key={isWrongFeedback ? `wrong-${player.attempts}` : 'steady'}
+      className={`puzzle-card puzzle-card--${variant} ${
+        isWrongFeedback ? 'puzzle-card--wrong-shake' : ''
+      }`}
       aria-label={`${player.label} Checkpoint Puzzle`}
       data-testid={`puzzle-panel-${playerId}`}
     >
