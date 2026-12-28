@@ -56,11 +56,11 @@ export function ArenaCanvas() {
   return (
     <Canvas
       dpr={[1, 1.5]}
-      camera={{ position: [-1.7, 5.4, 9.4], fov: 55, near: 0.1, far: 540 }}
+      camera={{ position: [-1.7, 5.4, 9.4], fov: 55, near: 0.1, far: 980 }}
       gl={{ antialias: true, powerPreference: 'high-performance' }}
     >
       <color attach="background" args={[WORLD_COLORS.skyHorizon]} />
-      <fog attach="fog" args={[WORLD_COLORS.fog, 145, 365]} />
+      <fog attach="fog" args={[WORLD_COLORS.fog, 170, 520]} />
 
       <hemisphereLight args={['#dff2ff', '#a89ec9', 1.15]} />
       <directionalLight position={[38, 52, 26]} intensity={1.38} color="#fff7e8" />

@@ -1,10 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import type { TrackConfig } from '@dsa-arena/shared';
+import {
+  evaluateCourseFrame,
+  resolvePlatformTopYAtZ,
+} from '@dsa-arena/shared';
+import type { TrackConfig, TrackPlatform } from '@dsa-arena/shared';
 import { matchStore } from '../bridge/matchStore';
 import { CheckpointGate } from './CheckpointGate';
 import { TrackObstacles } from './TrackObstacles';
+import { buildMergedCurvedRibbonGeometry } from './curvedTrackGeometry';
+import type { CurvedRibbonSpan } from './curvedTrackGeometry';
 import {
   createFinishCelebrationState,
   createLanePathwayState,
@@ -20,11 +26,12 @@ export interface RaceTrackProps {
   readonly track: TrackConfig;
 }
 
-const SEAM_IDLE_COLOR = new THREE.Color('#227494');
+const SEAM_IDLE_COLOR = new THREE.Color('#38bdf8');
 const SEAM_ACTIVE_COLOR = new THREE.Color('#67e8f9');
 const SEAM_PEAK_COLOR = new THREE.Color('#a7f3d0');
 const FINISH_SPARK_COUNT = 28;
 const WAVE_SPARK_COUNT = 6;
+const EULER_YXZ = new THREE.Euler(0, 0, 0, 'YXZ');
 
 interface SparkSeed {
   readonly originX: number;
@@ -36,71 +43,335 @@ interface SparkSeed {
   readonly isGold: boolean;
 }
 
+interface PlacedTrackMarker {
+  readonly arcZ: number;
+  readonly topY: number;
+}
+
+function getResolvedPlatforms(track: TrackConfig): readonly TrackPlatform[] {
+  if (track.platforms.length > 0) {
+    return track.platforms;
+  }
+  return [
+    {
+      id: 'plat-fallback',
+      segmentIndex: 0,
+      startZ: track.startZ,
+      endZ: track.finishZ - 12,
+      topY: 0,
+      style: 'ANCHOR_ISLAND',
+      hasGapBefore: false,
+      hasGapAfter: false,
+    },
+  ];
+}
+
 /**
- * Floating sky-bridge racing track:
- * Preserves exact lane X coordinates, checkpoint Z stops, finish bounds, and obstacles
- * while adding per-lane pathway energy waves and Finish Citadel celebration animations.
+ * Curved floating-island & sky-bridge racing viaduct:
+ * Extrudes every `TrackPlatform` along `track.curve` with exact open-sky gaps,
+ * per-lane glowing cyan square-tile grids, grass island aprons & rocky undersides,
+ * curved obstacles, and Finish Citadel celebrations.
  */
 export function RaceTrack({ track }: RaceTrackProps) {
   const p1X = track.laneCenters.player1;
   const p2X = track.laneCenters.player2;
   const laneWidth = track.laneHalfWidth * 2;
   const totalArenaWidth = Math.abs(p2X - p1X) + laneWidth + 3.4;
-
-  const trackFrontZ = track.startZ + 12;
-  const trackBackZ = track.finishZ - 14;
-  const trackLength = trackFrontZ - trackBackZ;
-  const trackMidZ = (trackFrontZ + trackBackZ) / 2;
-
-  const outerParapetX = totalArenaWidth / 2 - 0.52;
   const borderWidth = 0.24;
 
-  const dashPositionsZ = useMemo(() => {
-    const items: number[] = [];
-    for (let z = track.startZ - 2; z > track.finishZ + 2; z -= 4) {
-      items.push(z);
-    }
-    return items;
-  }, [track.finishZ, track.startZ]);
+  const platforms = useMemo(() => getResolvedPlatforms(track), [track]);
+  const clockArenas = useMemo(
+    () =>
+      platforms.filter(
+        (plat) => plat.shape === 'CIRCLE' || plat.style === 'CLOCK_ARENA',
+      ),
+    [platforms],
+  );
 
-  const tilePositionsZ = useMemo(() => {
-    const items: number[] = [];
-    for (let z = track.startZ + 5; z >= track.finishZ - 4; z -= 2.6) {
-      items.push(z);
-    }
-    return items;
-  }, [track.finishZ, track.startZ]);
+  // Extend first and final visual deck aprons smoothly behind start and past finish
+  const visualPlatforms = useMemo(() => {
+    const sorted = [...platforms].sort((a, b) => b.startZ - a.startZ);
+    return sorted
+      .map((plat, idx) => {
+        const startPad = idx === 0 ? 12 : 0;
+        const endPad = idx === sorted.length - 1 ? 4 : 0;
+        return {
+          ...plat,
+          startZ: plat.startZ + startPad,
+          endZ: plat.endZ - endPad,
+        };
+      })
+      .filter((plat) => plat.shape !== 'CIRCLE' && plat.style !== 'CLOCK_ARENA');
+  }, [platforms]);
 
-  const obstacleLayoutKey = useMemo(() => getTrackRenderKey(track), [track]);
+  // Merged curved geometries across all platforms (cuts draw calls dramatically on laptops)
+  const deckGeometries = useMemo(() => {
+    const spineDark: CurvedRibbonSpan[] = [];
+    const spineMid: CurvedRibbonSpan[] = [];
+    const deckP1: CurvedRibbonSpan[] = [];
+    const deckP2: CurvedRibbonSpan[] = [];
+    const borderP1: CurvedRibbonSpan[] = [];
+    const borderP2: CurvedRibbonSpan[] = [];
+    const grassWings: CurvedRibbonSpan[] = [];
+    const stoneCurbMain: CurvedRibbonSpan[] = [];
+    const stoneCurbLip: CurvedRibbonSpan[] = [];
+    const metalTrim: CurvedRibbonSpan[] = [];
+    const medianLower: CurvedRibbonSpan[] = [];
+    const medianUpper: CurvedRibbonSpan[] = [];
+    const gridSeams: CurvedRibbonSpan[] = [];
 
-  const archPositionsZ = useMemo(() => {
-    const items: number[] = [];
-    for (let z = track.startZ + 8; z >= track.finishZ - 10; z -= 10) {
-      items.push(z);
-    }
-    return items;
-  }, [track.finishZ, track.startZ]);
+    for (const plat of visualPlatforms) {
+      const platHalf = plat.halfWidth ?? track.laneHalfWidth;
+      const isNarrow = platHalf < track.laneHalfWidth - 0.04;
+      const laneEdgeLeft = p1X - platHalf;
+      const laneEdgeRight = p2X + platHalf;
+      const outerWingPad = isNarrow ? 0.62 : 1.05;
+      const outerLeft = laneEdgeLeft - outerWingPad;
+      const outerRight = laneEdgeRight + outerWingPad;
+      const topY = plat.topY;
 
-  const medianRuneZ = useMemo(() => {
-    const items: number[] = [];
-    for (let z = track.startZ + 4; z >= track.finishZ - 6; z -= 6) {
-      items.push(z);
+      spineDark.push({
+        startZ: plat.startZ,
+        endZ: plat.endZ,
+        leftOffset: outerLeft - 0.15,
+        rightOffset: outerRight + 0.15,
+        topY: topY - 0.08,
+        bottomY: topY - 0.62,
+      });
+      spineMid.push({
+        startZ: plat.startZ,
+        endZ: plat.endZ,
+        leftOffset: outerLeft,
+        rightOffset: outerRight,
+        topY: topY - 0.02,
+        bottomY: topY - 0.26,
+      });
+
+      deckP1.push({
+        startZ: plat.startZ,
+        endZ: plat.endZ,
+        leftOffset: laneEdgeLeft - 0.28,
+        rightOffset: p1X + platHalf + 0.28,
+        topY,
+        bottomY: topY - 0.08,
+      });
+      deckP2.push({
+        startZ: plat.startZ,
+        endZ: plat.endZ,
+        leftOffset: p2X - platHalf - 0.28,
+        rightOffset: laneEdgeRight + 0.28,
+        topY,
+        bottomY: topY - 0.08,
+      });
+
+      for (const bx of [laneEdgeLeft - borderWidth / 2, p1X + platHalf + borderWidth / 2]) {
+        borderP1.push({
+          startZ: plat.startZ,
+          endZ: plat.endZ,
+          leftOffset: bx - borderWidth / 2,
+          rightOffset: bx + borderWidth / 2,
+          topY: topY + 0.03,
+          bottomY: topY - 0.01,
+        });
+      }
+      for (const bx of [p2X - platHalf - borderWidth / 2, laneEdgeRight + borderWidth / 2]) {
+        borderP2.push({
+          startZ: plat.startZ,
+          endZ: plat.endZ,
+          leftOffset: bx - borderWidth / 2,
+          rightOffset: bx + borderWidth / 2,
+          topY: topY + 0.03,
+          bottomY: topY - 0.01,
+        });
+      }
+
+      // Grassy floating-island deck shoulders on anchor/grass island sections
+      if (plat.style === 'FLOATING_ISLAND') {
+        for (const [gL, gR] of [
+          [outerLeft - 1.35, outerLeft - 0.1],
+          [outerRight + 0.1, outerRight + 1.35],
+        ]) {
+          grassWings.push({
+            startZ: plat.startZ,
+            endZ: plat.endZ,
+            leftOffset: gL,
+            rightOffset: gR,
+            topY: topY - 0.04,
+            bottomY: topY - 0.56,
+          });
+        }
+      }
+
+      // Parapet curbs hugging outer edges
+      const parapetHalf = isNarrow ? 0.26 : 0.36;
+      for (const side of [-1, 1] as const) {
+        const cx = side < 0 ? laneEdgeLeft - outerWingPad * 0.62 : laneEdgeRight + outerWingPad * 0.62;
+        stoneCurbMain.push({
+          startZ: plat.startZ,
+          endZ: plat.endZ,
+          leftOffset: cx - parapetHalf,
+          rightOffset: cx + parapetHalf,
+          topY: topY + 0.32,
+          bottomY: topY - 0.04,
+        });
+        stoneCurbLip.push({
+          startZ: plat.startZ,
+          endZ: plat.endZ,
+          leftOffset: cx - side * 0.24 - 0.1,
+          rightOffset: cx - side * 0.24 + 0.1,
+          topY: topY + 0.4,
+          bottomY: topY + 0.28,
+        });
+        metalTrim.push({
+          startZ: plat.startZ,
+          endZ: plat.endZ,
+          leftOffset: cx + side * 0.08 - 0.15,
+          rightOffset: cx + side * 0.08 + 0.15,
+          topY: topY + 0.37,
+          bottomY: topY + 0.3,
+        });
+      }
+
+      // Sleek stone center median
+      medianLower.push({
+        startZ: plat.startZ,
+        endZ: plat.endZ,
+        leftOffset: -0.78,
+        rightOffset: 0.78,
+        topY: topY + 0.13,
+        bottomY: topY - 0.15,
+      });
+      medianUpper.push({
+        startZ: plat.startZ,
+        endZ: plat.endZ,
+        leftOffset: -0.58,
+        rightOffset: 0.58,
+        topY: topY + 0.16,
+        bottomY: topY + 0.08,
+      });
+
+      // Longitudinal cyan square-tile grid borders along both lanes
+      const seamStep = platHalf * 0.52;
+      for (const sx of [
+        p1X - seamStep,
+        p1X + seamStep,
+        p2X - seamStep,
+        p2X + seamStep,
+      ]) {
+        gridSeams.push({
+          startZ: plat.startZ,
+          endZ: plat.endZ,
+          leftOffset: sx - 0.032,
+          rightOffset: sx + 0.032,
+          topY: topY + 0.015,
+          bottomY: topY + 0.002,
+        });
+      }
     }
-    return items;
-  }, [track.finishZ, track.startZ]);
+
+    return {
+      spineDark: buildMergedCurvedRibbonGeometry(track, spineDark),
+      spineMid: buildMergedCurvedRibbonGeometry(track, spineMid),
+      deckP1: buildMergedCurvedRibbonGeometry(track, deckP1),
+      deckP2: buildMergedCurvedRibbonGeometry(track, deckP2),
+      borderP1: buildMergedCurvedRibbonGeometry(track, borderP1),
+      borderP2: buildMergedCurvedRibbonGeometry(track, borderP2),
+      grassWings: buildMergedCurvedRibbonGeometry(track, grassWings),
+      stoneCurbMain: buildMergedCurvedRibbonGeometry(track, stoneCurbMain),
+      stoneCurbLip: buildMergedCurvedRibbonGeometry(track, stoneCurbLip),
+      metalTrim: buildMergedCurvedRibbonGeometry(track, metalTrim),
+      medianLower: buildMergedCurvedRibbonGeometry(track, medianLower),
+      medianUpper: buildMergedCurvedRibbonGeometry(track, medianUpper),
+      gridSeams: buildMergedCurvedRibbonGeometry(track, gridSeams),
+    };
+  }, [p1X, p2X, track, visualPlatforms]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(deckGeometries).forEach((geo) => geo.dispose());
+    };
+  }, [deckGeometries]);
+
+  const {
+    tileMarkers,
+    dashMarkers,
+    medianRuneMarkers,
+    archMarkers,
+    gapLipMarkers,
+    rockAnchorMarkers,
+  } = useMemo(() => {
+    const tiles: PlacedTrackMarker[] = [];
+    const dashes: PlacedTrackMarker[] = [];
+    const runes: PlacedTrackMarker[] = [];
+    const arches: PlacedTrackMarker[] = [];
+    const gapLips: PlacedTrackMarker[] = [];
+    const rockAnchors: PlacedTrackMarker[] = [];
+
+    for (const plat of visualPlatforms) {
+      for (let z = plat.startZ - 1.3; z >= plat.endZ + 0.9; z -= 2.6) {
+        tiles.push({ arcZ: z, topY: plat.topY });
+      }
+      for (let z = plat.startZ - 2; z >= plat.endZ + 1.5; z -= 4) {
+        dashes.push({ arcZ: z, topY: plat.topY });
+      }
+      for (let z = plat.startZ - 3; z >= plat.endZ + 2; z -= 6.5) {
+        runes.push({ arcZ: z, topY: plat.topY });
+      }
+      for (let z = plat.startZ - 4; z >= plat.endZ + 4; z -= 11) {
+        arches.push({ arcZ: z, topY: plat.topY });
+      }
+      if (plat.hasGapAfter) {
+        gapLips.push({ arcZ: plat.endZ + 0.28, topY: plat.topY });
+      }
+      if (plat.hasGapBefore) {
+        gapLips.push({ arcZ: plat.startZ - 0.28, topY: plat.topY });
+      }
+      // Sculpted dark rocky undersides beneath curved bridge piers & floating island bases
+      const midZ = (plat.startZ + plat.endZ) * 0.5;
+      rockAnchors.push({ arcZ: midZ, topY: plat.topY });
+      if (plat.startZ - plat.endZ > 36) {
+        rockAnchors.push(
+          { arcZ: plat.startZ - 12, topY: plat.topY },
+          { arcZ: plat.endZ + 12, topY: plat.topY },
+        );
+      }
+    }
+
+    return {
+      tileMarkers: tiles,
+      dashMarkers: dashes,
+      medianRuneMarkers: runes,
+      archMarkers: arches,
+      gapLipMarkers: gapLips,
+      rockAnchorMarkers: rockAnchors,
+    };
+  }, [visualPlatforms]);
 
   const checkpointPads = useMemo(
     () => [
-      { z: track.startZ - 1, width: totalArenaWidth + 6.5, depth: 10 },
+      { arcZ: track.startZ - 1, topY: resolvePlatformTopYAtZ(track, track.startZ), width: totalArenaWidth + 6.5, depth: 10 },
       ...track.checkpoints.map((cp) => ({
-        z: cp.z - 0.65,
+        arcZ: cp.z - 0.65,
+        topY: resolvePlatformTopYAtZ(track, cp.z),
         width: totalArenaWidth + 5.8,
         depth: 7.4,
       })),
-      { z: track.finishZ - 2, width: totalArenaWidth + 9.0, depth: 14 },
+      { arcZ: track.finishZ - 2, topY: resolvePlatformTopYAtZ(track, track.finishZ), width: totalArenaWidth + 9.0, depth: 14 },
     ],
-    [totalArenaWidth, track.checkpoints, track.finishZ, track.startZ],
+    [totalArenaWidth, track],
   );
+
+  const startFrame = useMemo(
+    () => evaluateCourseFrame(track, track.startZ, 0, resolvePlatformTopYAtZ(track, track.startZ)),
+    [track],
+  );
+  const finishY = useMemo(() => resolvePlatformTopYAtZ(track, track.finishZ), [track]);
+  const finishFrame = useMemo(
+    () => evaluateCourseFrame(track, track.finishZ, 0, finishY),
+    [finishY, track],
+  );
+
+  const obstacleLayoutKey = useMemo(() => getTrackRenderKey(track), [track]);
 
   // Pathway animation refs (per-player isolation)
   const p1PathwayRef = useRef<LanePathwayState>(
@@ -123,7 +394,9 @@ export function RaceTrack({ track }: RaceTrackProps) {
   const p2WaveSparkRef = useRef<THREE.InstancedMesh>(null);
   const archStrutRef = useRef<THREE.InstancedMesh>(null);
   const archKeelRef = useRef<THREE.InstancedMesh>(null);
+  const rockPodRef = useRef<THREE.InstancedMesh>(null);
   const medianRuneRef = useRef<THREE.InstancedMesh>(null);
+  const gapLipRef = useRef<THREE.InstancedMesh>(null);
   const finishWhiteRef = useRef<THREE.InstancedMesh>(null);
   const finishDarkRef = useRef<THREE.InstancedMesh>(null);
 
@@ -137,7 +410,6 @@ export function RaceTrack({ track }: RaceTrackProps) {
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const tempColor = useMemo(() => new THREE.Color(), []);
 
-  // Scoped materials so finish/pathway luminescence doesn't mutate shared UI/prop materials
   const dynamicMats = useMemo(() => {
     const seamMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
     const waveBeamMat = new THREE.MeshBasicMaterial({
@@ -184,7 +456,7 @@ export function RaceTrack({ track }: RaceTrackProps) {
   const finishSparks = useMemo<readonly SparkSeed[]>(() => {
     return Array.from({ length: FINISH_SPARK_COUNT }, (_, i) => {
       const side = i % 2 === 0 ? -1 : 1;
-      const spreadAngle = ((i / FINISH_SPARK_COUNT) * Math.PI * 2);
+      const spreadAngle = (i / FINISH_SPARK_COUNT) * Math.PI * 2;
       return {
         originX: side * (totalArenaWidth * 0.22 + (i % 4) * 0.6),
         originY: i < 12 ? 6.6 : 1.1,
@@ -209,17 +481,29 @@ export function RaceTrack({ track }: RaceTrackProps) {
   }, [dynamicMats]);
 
   useLayoutEffect(() => {
+    const placeOnCurve = (
+      arcZ: number,
+      lateralX: number,
+      deckOffsetY: number,
+    ) => {
+      const frame = evaluateCourseFrame(track, arcZ, lateralX, deckOffsetY);
+      dummy.position.set(
+        frame.worldPosition.x,
+        frame.worldPosition.y,
+        frame.worldPosition.z,
+      );
+      EULER_YXZ.set(frame.pitchRadians, frame.headingRadians, 0, 'YXZ');
+      dummy.rotation.copy(EULER_YXZ);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+    };
+
     if (dashRef.current) {
       let idx = 0;
-      for (const z of dashPositionsZ) {
-        dummy.position.set(p1X, 0.014, z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
+      for (const m of dashMarkers) {
+        placeOnCurve(m.arcZ, p1X, m.topY + 0.015);
         dashRef.current.setMatrixAt(idx++, dummy.matrix);
-
-        dummy.position.set(p2X, 0.014, z);
-        dummy.updateMatrix();
+        placeOnCurve(m.arcZ, p2X, m.topY + 0.015);
         dashRef.current.setMatrixAt(idx++, dummy.matrix);
       }
       dashRef.current.instanceMatrix.needsUpdate = true;
@@ -227,30 +511,22 @@ export function RaceTrack({ track }: RaceTrackProps) {
 
     if (frostedTileRef.current) {
       let tileIdx = 0;
-      for (const z of tilePositionsZ) {
-        for (const laneX of [p1X, p2X]) {
-          dummy.position.set(laneX, 0.005, z);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          frostedTileRef.current.setMatrixAt(tileIdx++, dummy.matrix);
-        }
+      for (const m of tileMarkers) {
+        placeOnCurve(m.arcZ, p1X, m.topY + 0.006);
+        frostedTileRef.current.setMatrixAt(tileIdx++, dummy.matrix);
+        placeOnCurve(m.arcZ, p2X, m.topY + 0.006);
+        frostedTileRef.current.setMatrixAt(tileIdx++, dummy.matrix);
       }
       frostedTileRef.current.instanceMatrix.needsUpdate = true;
     }
 
     if (p1SeamRef.current && p2SeamRef.current) {
-      tilePositionsZ.forEach((z, idx) => {
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-
-        dummy.position.set(p1X, 0.008, z + 1.3);
-        dummy.updateMatrix();
+      tileMarkers.forEach((m, idx) => {
+        placeOnCurve(m.arcZ + 1.3, p1X, m.topY + 0.009);
         p1SeamRef.current!.setMatrixAt(idx, dummy.matrix);
         p1SeamRef.current!.setColorAt(idx, SEAM_IDLE_COLOR);
 
-        dummy.position.set(p2X, 0.008, z + 1.3);
-        dummy.updateMatrix();
+        placeOnCurve(m.arcZ + 1.3, p2X, m.topY + 0.009);
         p2SeamRef.current!.setMatrixAt(idx, dummy.matrix);
         p2SeamRef.current!.setColorAt(idx, SEAM_IDLE_COLOR);
       });
@@ -261,30 +537,49 @@ export function RaceTrack({ track }: RaceTrackProps) {
     }
 
     if (archStrutRef.current && archKeelRef.current) {
-      archPositionsZ.forEach((z, idx) => {
-        dummy.position.set(0, -0.94, z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
+      archMarkers.forEach((m, idx) => {
+        placeOnCurve(m.arcZ, 0, m.topY - 0.94);
         archStrutRef.current!.setMatrixAt(idx, dummy.matrix);
-
-        dummy.position.set(0, -1.75, z);
-        dummy.updateMatrix();
+        placeOnCurve(m.arcZ, 0, m.topY - 1.75);
         archKeelRef.current!.setMatrixAt(idx, dummy.matrix);
       });
       archStrutRef.current.instanceMatrix.needsUpdate = true;
       archKeelRef.current.instanceMatrix.needsUpdate = true;
     }
 
-    if (medianRuneRef.current) {
-      medianRuneZ.forEach((z, idx) => {
-        dummy.position.set(0, 0.145, z);
-        dummy.rotation.set(0, 0, 0);
+    if (rockPodRef.current) {
+      rockAnchorMarkers.forEach((m, idx) => {
+        const frame = evaluateCourseFrame(track, m.arcZ, 0, m.topY - 4.58);
+        dummy.position.set(
+          frame.worldPosition.x,
+          frame.worldPosition.y,
+          frame.worldPosition.z,
+        );
+        dummy.rotation.set(Math.PI, frame.headingRadians + idx * 0.65, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
+        rockPodRef.current!.setMatrixAt(idx, dummy.matrix);
+      });
+      rockPodRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    if (medianRuneRef.current) {
+      medianRuneMarkers.forEach((m, idx) => {
+        placeOnCurve(m.arcZ, 0, m.topY + 0.165);
         medianRuneRef.current!.setMatrixAt(idx, dummy.matrix);
       });
       medianRuneRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    if (gapLipRef.current) {
+      let gIdx = 0;
+      for (const m of gapLipMarkers) {
+        placeOnCurve(m.arcZ, p1X, m.topY + 0.016);
+        gapLipRef.current.setMatrixAt(gIdx++, dummy.matrix);
+        placeOnCurve(m.arcZ, p2X, m.topY + 0.016);
+        gapLipRef.current.setMatrixAt(gIdx++, dummy.matrix);
+      }
+      gapLipRef.current.instanceMatrix.needsUpdate = true;
     }
 
     if (finishWhiteRef.current && finishDarkRef.current) {
@@ -297,10 +592,7 @@ export function RaceTrack({ track }: RaceTrackProps) {
         for (let col = 0; col < cols; col++) {
           const cx = startX + col * squareSize;
           const cz = track.finishZ - 0.42 + row * squareSize;
-          dummy.position.set(cx, 0.016, cz);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
+          placeOnCurve(cz, cx, finishY + 0.016);
           if ((row + col) % 2 === 0) {
             finishWhiteRef.current.setMatrixAt(wIdx++, dummy.matrix);
           } else {
@@ -325,16 +617,19 @@ export function RaceTrack({ track }: RaceTrackProps) {
       }
     }
   }, [
-    archPositionsZ,
-    dashPositionsZ,
+    archMarkers,
+    dashMarkers,
     dummy,
     finishSparks,
-    medianRuneZ,
+    finishY,
+    gapLipMarkers,
+    medianRuneMarkers,
     p1X,
     p2X,
-    tilePositionsZ,
+    rockAnchorMarkers,
+    tileMarkers,
     totalArenaWidth,
-    track.finishZ,
+    track,
   ]);
 
   useFrame((state, delta) => {
@@ -364,8 +659,8 @@ export function RaceTrack({ track }: RaceTrackProps) {
       waveSparks: THREE.InstancedMesh | null,
     ) => {
       if (seamMesh) {
-        for (let idx = 0; idx < tilePositionsZ.length; idx++) {
-          const seamZ = tilePositionsZ[idx] + 1.3;
+        for (let idx = 0; idx < tileMarkers.length; idx++) {
+          const seamZ = tileMarkers[idx].arcZ + 1.3;
           const glow = evaluatePathwayGlowAtZ(laneState, seamZ);
           if (glow <= 0.01) {
             tempColor.copy(SEAM_IDLE_COLOR);
@@ -381,7 +676,6 @@ export function RaceTrack({ track }: RaceTrackProps) {
         }
       }
 
-      // Find newest actively traveling pathway wave on this lane
       let activeWaveSeg = null;
       for (let s = laneState.segments.length - 1; s >= 0; s--) {
         const seg = laneState.segments[s];
@@ -394,7 +688,19 @@ export function RaceTrack({ track }: RaceTrackProps) {
       if (waveBeam) {
         waveBeam.visible = activeWaveSeg !== null;
         if (activeWaveSeg) {
-          waveBeam.position.set(laneX, 0.055, activeWaveSeg.waveHeadZ);
+          const topY = resolvePlatformTopYAtZ(track, activeWaveSeg.waveHeadZ);
+          const waveFrame = evaluateCourseFrame(
+            track,
+            activeWaveSeg.waveHeadZ,
+            laneX,
+            topY + 0.055,
+          );
+          waveBeam.position.set(
+            waveFrame.worldPosition.x,
+            waveFrame.worldPosition.y,
+            waveFrame.worldPosition.z,
+          );
+          waveBeam.rotation.set(waveFrame.pitchRadians, waveFrame.headingRadians, 0, 'YXZ');
         }
       }
 
@@ -402,13 +708,15 @@ export function RaceTrack({ track }: RaceTrackProps) {
         waveSparks.visible = activeWaveSeg !== null;
         if (activeWaveSeg) {
           const fade = Math.sin(activeWaveSeg.waveProgress * Math.PI);
+          const topY = resolvePlatformTopYAtZ(track, activeWaveSeg.waveHeadZ);
           for (let i = 0; i < WAVE_SPARK_COUNT; i++) {
             const frac = i / WAVE_SPARK_COUNT;
             const offsetX = ((i % 3) - 1) * (laneWidth * 0.34);
             const hopY = 0.25 + ((t * 3.8 + frac * 4) % 1) * 1.15;
             const trailZ = activeWaveSeg.waveHeadZ + (i % 2) * 1.15;
+            const sf = evaluateCourseFrame(track, trailZ, laneX + offsetX, topY + hopY);
             const s = 0.11 * Math.max(0.2, fade);
-            dummy.position.set(laneX + offsetX, hopY, trailZ);
+            dummy.position.set(sf.worldPosition.x, sf.worldPosition.y, sf.worldPosition.z);
             dummy.rotation.set(t * 4, t * 3 + i, 0);
             dummy.scale.set(s, s, s);
             dummy.updateMatrix();
@@ -434,7 +742,7 @@ export function RaceTrack({ track }: RaceTrackProps) {
       p2WaveSparkRef.current,
     );
 
-    // 2. Finish Citadel animation (runs smoothly on R3F clock even while match timer freezes)
+    // 2. Finish Citadel celebration
     finishAnimRef.current = stepFinishCelebrationState(
       finishAnimRef.current,
       {
@@ -483,7 +791,12 @@ export function RaceTrack({ track }: RaceTrackProps) {
         const ringT = finAnim.celebrationProgress / 0.75;
         const focusX = finAnim.winnerId === 'player2' ? p2X : p1X;
         const ringScale = 0.8 + ringT * 5.8;
-        finishRingRef.current.position.set(focusX, 0.04, track.finishZ);
+        const rf = evaluateCourseFrame(track, track.finishZ, focusX, finishY + 0.04);
+        finishRingRef.current.position.set(
+          rf.worldPosition.x,
+          rf.worldPosition.y,
+          rf.worldPosition.z,
+        );
         finishRingRef.current.scale.set(ringScale, ringScale, 1);
         dynamicMats.finishRingMat.opacity = Math.max(0, 0.85 * (1 - ringT));
       }
@@ -499,7 +812,7 @@ export function RaceTrack({ track }: RaceTrackProps) {
         finishSparks.forEach((sp, idx) => {
           const px = sp.originX + sp.vx * elapsed;
           const py = Math.max(0.2, sp.originY + sp.vy * elapsed - 2.6 * elapsed * elapsed);
-          const pz = track.finishZ + sp.vz * elapsed;
+          const pz = sp.vz * elapsed;
           const s = sp.scale * fade * 1.25;
           dummy.position.set(px, py, pz);
           dummy.rotation.set(elapsed * 4 + idx, elapsed * 5, 0);
@@ -512,74 +825,49 @@ export function RaceTrack({ track }: RaceTrackProps) {
     }
   });
 
-  const finishColsCount =
-    2 * Math.floor((totalArenaWidth - 1.2) / 0.85);
+  const finishColsCount = 2 * Math.floor((totalArenaWidth - 1.2) / 0.85);
 
   return (
     <group>
-      {/* Structural Under-Bridge Stone Spine & Continuous Viaduct Deck */}
-      <mesh
-        position={[0, -0.34, trackMidZ]}
-        material={WORLD_MATERIALS.stoneDark}
-      >
-        <boxGeometry args={[totalArenaWidth + 0.3, 0.56, trackLength]} />
-      </mesh>
-      <mesh
-        position={[0, -0.14, trackMidZ]}
-        material={WORLD_MATERIALS.stoneMid}
-      >
-        <boxGeometry args={[totalArenaWidth, 0.24, trackLength]} />
-      </mesh>
-
-      {/* Player 1 & Player 2 Racing Lane Decks (flush top at y = 0) */}
-      <mesh
-        position={[p1X, -0.04, trackMidZ]}
-        material={WORLD_MATERIALS.deckP1}
-      >
-        <boxGeometry args={[laneWidth + 0.65, 0.08, trackLength]} />
-      </mesh>
-      <mesh
-        position={[p2X, -0.04, trackMidZ]}
-        material={WORLD_MATERIALS.deckP2}
-      >
-        <boxGeometry args={[laneWidth + 0.65, 0.08, trackLength]} />
-      </mesh>
+      {/* Merged Curved Viaduct Ribbons across all TrackPlatforms (open sky voids preserved at every gap) */}
+      <mesh geometry={deckGeometries.spineDark} material={WORLD_MATERIALS.stoneDark} />
+      <mesh geometry={deckGeometries.spineMid} material={WORLD_MATERIALS.stoneMid} />
+      <mesh geometry={deckGeometries.deckP1} material={WORLD_MATERIALS.deckP1} />
+      <mesh geometry={deckGeometries.deckP2} material={WORLD_MATERIALS.deckP2} />
+      <mesh geometry={deckGeometries.borderP1} material={WORLD_MATERIALS.lane1Border} />
+      <mesh geometry={deckGeometries.borderP2} material={WORLD_MATERIALS.lane2Border} />
+      <mesh geometry={deckGeometries.grassWings} material={WORLD_MATERIALS.islandGrass} />
+      <mesh geometry={deckGeometries.stoneCurbMain} material={WORLD_MATERIALS.stoneLight} />
+      <mesh geometry={deckGeometries.stoneCurbLip} material={WORLD_MATERIALS.stoneMid} />
+      <mesh geometry={deckGeometries.metalTrim} material={WORLD_MATERIALS.metalTrim} />
+      <mesh geometry={deckGeometries.medianLower} material={WORLD_MATERIALS.stoneMid} />
+      <mesh geometry={deckGeometries.medianUpper} material={WORLD_MATERIALS.stoneLight} />
+      <mesh geometry={deckGeometries.gridSeams} material={WORLD_MATERIALS.cyanSeamSoft} />
 
       {/* Frosted Sky-Stone Tile Inlays & Per-Lane Luminous Cyan Square Grid Seams */}
       <instancedMesh
         ref={frostedTileRef}
-        args={[undefined, undefined, tilePositionsZ.length * 2]}
+        args={[undefined, undefined, tileMarkers.length * 2]}
         material={WORLD_MATERIALS.deckTileInlay}
       >
         <boxGeometry args={[laneWidth - 0.54, 0.008, 2.28]} />
       </instancedMesh>
       <instancedMesh
         ref={p1SeamRef}
-        args={[undefined, undefined, tilePositionsZ.length]}
+        args={[undefined, undefined, tileMarkers.length]}
         material={dynamicMats.seamMat}
       >
         <boxGeometry args={[laneWidth - 0.38, 0.012, 0.08]} />
       </instancedMesh>
       <instancedMesh
         ref={p2SeamRef}
-        args={[undefined, undefined, tilePositionsZ.length]}
+        args={[undefined, undefined, tileMarkers.length]}
         material={dynamicMats.seamMat}
       >
         <boxGeometry args={[laneWidth - 0.38, 0.012, 0.08]} />
       </instancedMesh>
 
-      {/* Longitudinal cyan square grid seams framing square tiles down each lane */}
-      {[p1X - 0.92, p1X + 0.92, p2X - 0.92, p2X + 0.92].map((seamX, idx) => (
-        <mesh
-          key={`grid-seam-${idx}`}
-          position={[seamX, 0.01, trackMidZ]}
-          material={WORLD_MATERIALS.cyanSeamSoft}
-        >
-          <boxGeometry args={[0.06, 0.01, trackLength - 4]} />
-        </mesh>
-      ))}
-
-      {/* Traveling Pathway Energy Pulse Bars & Activation Sparks (per player, hidden when idle) */}
+      {/* Traveling Pathway Energy Pulse Bars & Activation Sparks */}
       <mesh
         ref={p1WaveBeamRef}
         visible={false}
@@ -613,112 +901,76 @@ export function RaceTrack({ track }: RaceTrackProps) {
         <octahedronGeometry args={[1, 0]} />
       </instancedMesh>
 
-      {/* Outer Sky-Bridge Stone Parapet Curbs + Metallic Trim Cap */}
-      {[-1, 1].map((side) => (
-        <group key={side} position={[side * outerParapetX, 0, trackMidZ]}>
-          <mesh position={[0, 0.14, 0]} material={WORLD_MATERIALS.stoneLight}>
-            <boxGeometry args={[0.76, 0.36, trackLength]} />
-          </mesh>
-          <mesh
-            position={[-side * 0.34, 0.35, 0]}
-            material={WORLD_MATERIALS.stoneMid}
-          >
-            <boxGeometry args={[0.24, 0.12, trackLength]} />
-          </mesh>
-          <mesh
-            position={[side * 0.1, 0.34, 0]}
-            material={WORLD_MATERIALS.metalTrim}
-          >
-            <boxGeometry args={[0.36, 0.06, trackLength]} />
-          </mesh>
-          <mesh
-            position={[-side * 0.39, 0.18, 0]}
-            material={WORLD_MATERIALS.cyanSeamSoft}
-          >
-            <boxGeometry args={[0.04, 0.08, trackLength - 2]} />
-          </mesh>
-        </group>
-      ))}
-
-      {/* Player 1 Sapphire Borders & Player 2 Warm Coral Borders */}
-      <mesh
-        position={[p1X - track.laneHalfWidth - borderWidth / 2, 0.015, trackMidZ]}
-        material={WORLD_MATERIALS.lane1Border}
-      >
-        <boxGeometry args={[borderWidth, 0.03, trackLength - 2]} />
-      </mesh>
-      <mesh
-        position={[p1X + track.laneHalfWidth + borderWidth / 2, 0.015, trackMidZ]}
-        material={WORLD_MATERIALS.lane1Border}
-      >
-        <boxGeometry args={[borderWidth, 0.03, trackLength - 2]} />
-      </mesh>
-      <mesh
-        position={[p2X - track.laneHalfWidth - borderWidth / 2, 0.015, trackMidZ]}
-        material={WORLD_MATERIALS.lane2Border}
-      >
-        <boxGeometry args={[borderWidth, 0.03, trackLength - 2]} />
-      </mesh>
-      <mesh
-        position={[p2X + track.laneHalfWidth + borderWidth / 2, 0.015, trackMidZ]}
-        material={WORLD_MATERIALS.lane2Border}
-      >
-        <boxGeometry args={[borderWidth, 0.03, trackLength - 2]} />
-      </mesh>
-
-      {/* Center Stone Median Divider with Luminous Cyan Spine */}
-      <mesh position={[0, -0.02, trackMidZ]} material={WORLD_MATERIALS.stoneMid}>
-        <boxGeometry args={[1.65, 0.3, trackLength]} />
-      </mesh>
-      <mesh position={[0, 0.11, trackMidZ]} material={WORLD_MATERIALS.stoneLight}>
-        <boxGeometry args={[1.28, 0.08, trackLength]} />
-      </mesh>
+      {/* Median Runes, Lane Center Dashes, Gap Safety Threshold Lips & Bridge Underside Anchor Rocks */}
       <instancedMesh
         ref={medianRuneRef}
-        args={[undefined, undefined, medianRuneZ.length]}
+        args={[undefined, undefined, medianRuneMarkers.length]}
         material={WORLD_MATERIALS.cyanSeamBright}
       >
         <boxGeometry args={[0.26, 0.04, 1.4]} />
       </instancedMesh>
-
-      {/* Lane Center Dashes */}
       <instancedMesh
         ref={dashRef}
-        args={[undefined, undefined, dashPositionsZ.length * 2]}
+        args={[undefined, undefined, dashMarkers.length * 2]}
         material={WORLD_MATERIALS.laneDash}
       >
         <boxGeometry args={[0.2, 0.016, 1.5]} />
       </instancedMesh>
-
-      {/* Viaduct Underside Stone Ribs & Keels */}
+      {gapLipMarkers.length > 0 ? (
+        <instancedMesh
+          ref={gapLipRef}
+          args={[undefined, undefined, gapLipMarkers.length * 2]}
+          material={WORLD_MATERIALS.hurdleAmber}
+        >
+          <boxGeometry args={[laneWidth - 0.25, 0.025, 0.45]} />
+        </instancedMesh>
+      ) : null}
       <instancedMesh
         ref={archStrutRef}
-        args={[undefined, undefined, archPositionsZ.length]}
+        args={[undefined, undefined, archMarkers.length]}
         material={WORLD_MATERIALS.stoneMid}
       >
         <boxGeometry args={[totalArenaWidth + 0.9, 0.72, 1.25]} />
       </instancedMesh>
       <instancedMesh
         ref={archKeelRef}
-        args={[undefined, undefined, archPositionsZ.length]}
+        args={[undefined, undefined, archMarkers.length]}
         material={WORLD_MATERIALS.stoneDark}
       >
         <boxGeometry args={[3.4, 1.25, 1.65]} />
       </instancedMesh>
+      <instancedMesh
+        ref={rockPodRef}
+        args={[undefined, undefined, rockAnchorMarkers.length]}
+        material={WORLD_MATERIALS.islandRockDeep}
+      >
+        <coneGeometry args={[5.4, 7.6, 6]} />
+      </instancedMesh>
 
-      {/* Checkpoint & Start/Finish Stepped Stone Terrace Platforms */}
-      {checkpointPads.map((pad, idx) => (
-        <mesh
-          key={idx}
-          position={[0, -0.38, pad.z]}
-          material={WORLD_MATERIALS.stoneLight}
-        >
-          <boxGeometry args={[pad.width, 0.62, pad.depth]} />
-        </mesh>
-      ))}
+      {/* Checkpoint & Start/Finish Stepped Stone Terrace Platforms aligned along the curve */}
+      {checkpointPads.map((pad, idx) => {
+        const pf = evaluateCourseFrame(track, pad.arcZ, 0, pad.topY - 0.38);
+        return (
+          <mesh
+            key={idx}
+            position={[pf.worldPosition.x, pf.worldPosition.y, pf.worldPosition.z]}
+            rotation={[pf.pitchRadians, pf.headingRadians, 0, 'YXZ']}
+            material={WORLD_MATERIALS.stoneLight}
+          >
+            <boxGeometry args={[pad.width, 0.62, pad.depth]} />
+          </mesh>
+        );
+      })}
 
       {/* Start Line Band & Ancient Stone Portal */}
-      <group position={[0, 0, track.startZ]}>
+      <group
+        position={[
+          startFrame.worldPosition.x,
+          startFrame.worldPosition.y,
+          startFrame.worldPosition.z,
+        ]}
+        rotation={[0, startFrame.headingRadians, 0]}
+      >
         <mesh position={[0, 0.014, 0]} material={WORLD_MATERIALS.laneDash}>
           <boxGeometry args={[totalArenaWidth - 0.6, 0.02, 0.42]} />
         </mesh>
@@ -777,27 +1029,31 @@ export function RaceTrack({ track }: RaceTrackProps) {
         <boxGeometry args={[0.85, 0.022, 0.85]} />
       </instancedMesh>
 
-      <group position={[0, 0, track.finishZ]}>
+      <group
+        position={[
+          finishFrame.worldPosition.x,
+          finishFrame.worldPosition.y,
+          finishFrame.worldPosition.z,
+        ]}
+        rotation={[0, finishFrame.headingRadians, 0]}
+      >
         {[-1, 1].map((side) => {
           const fx = side * (totalArenaWidth / 2 - 0.12);
           const isLeft = side < 0;
           return (
             <group key={side} position={[fx, 0, 0]}>
-              {/* Monumental stepped temple stone plinth */}
               <mesh position={[0, 0.65, 0]} material={WORLD_MATERIALS.stoneDark}>
                 <boxGeometry args={[1.55, 1.3, 1.55]} />
               </mesh>
               <mesh position={[side * 0.72, 1.1, 0]} material={WORLD_MATERIALS.metalTrim}>
                 <boxGeometry args={[0.42, 2.2, 1.2]} />
               </mesh>
-              {/* Main sky-stone pier + metallic alloy core rib */}
               <mesh position={[0, 3.85, 0]} material={WORLD_MATERIALS.stoneLight}>
                 <boxGeometry args={[1.15, 5.4, 1.15]} />
               </mesh>
               <mesh position={[side * 0.56, 4.1, 0]} material={WORLD_MATERIALS.metalBright}>
                 <boxGeometry args={[0.24, 4.8, 0.85]} />
               </mesh>
-              {/* Outer winged obelisk spire */}
               <mesh position={[side * 1.1, 5.2, 0]} material={WORLD_MATERIALS.stoneMid}>
                 <boxGeometry args={[0.58, 4.2, 0.78]} />
               </mesh>
@@ -825,7 +1081,6 @@ export function RaceTrack({ track }: RaceTrackProps) {
             </group>
           );
         })}
-        {/* Grand Sky Citadel Crown Lintel & Futuristic Finish Portal */}
         <mesh position={[0, 6.25, 0]} material={WORLD_MATERIALS.stoneLight}>
           <boxGeometry args={[totalArenaWidth + 1.1, 1.1, 1.05]} />
         </mesh>
@@ -835,7 +1090,6 @@ export function RaceTrack({ track }: RaceTrackProps) {
         <mesh position={[0, 7.25, 0]} material={WORLD_MATERIALS.finishGold}>
           <boxGeometry args={[totalArenaWidth - 3.0, 0.2, 1.18]} />
         </mesh>
-        {/* Center Citadel Arch Crown & Rotating Holographic Halo */}
         <mesh position={[0, 7.82, 0]} material={WORLD_MATERIALS.stoneDeep}>
           <boxGeometry args={[4.4, 0.95, 0.9]} />
         </mesh>
@@ -855,40 +1109,122 @@ export function RaceTrack({ track }: RaceTrackProps) {
         <mesh position={[0, 6.25, 0.64]} material={dynamicMats.finishLintelRune}>
           <boxGeometry args={[5.4, 0.22, 0.06]} />
         </mesh>
+
+        {/* Finish Celebration Victory Sparks (in finish portal frame) */}
+        <instancedMesh
+          ref={finishSparkRef}
+          visible={false}
+          args={[undefined, undefined, FINISH_SPARK_COUNT]}
+          material={dynamicMats.finishSparkMat}
+        >
+          <octahedronGeometry args={[1, 0]} />
+        </instancedMesh>
       </group>
 
-      {/* Finish Celebration Shockwave Ring & Victory Sparks (world space anchored) */}
+      {/* Finish Celebration Shockwave Ring */}
       <mesh
         ref={finishRingRef}
         visible={false}
-        position={[0, 0.04, track.finishZ]}
+        position={[finishFrame.worldPosition.x, finishFrame.worldPosition.y + 0.04, finishFrame.worldPosition.z]}
         rotation={[-Math.PI / 2, 0, 0]}
         material={dynamicMats.finishRingMat}
       >
         <ringGeometry args={[0.72, 1.05, 24]} />
       </mesh>
-      <instancedMesh
-        ref={finishSparkRef}
-        visible={false}
-        args={[undefined, undefined, FINISH_SPARK_COUNT]}
-        material={dynamicMats.finishSparkMat}
-      >
-        <octahedronGeometry args={[1, 0]} />
-      </instancedMesh>
 
-      {/* Obstacles along both lanes */}
+      {/* Giant Floating Circular Clock Arena Platform(s) inside broken-road gaps */}
+      {clockArenas.map((arena) => {
+        const radius = arena.circleRadius ?? 11.6;
+        const centerZ = (arena.startZ + arena.endZ) * 0.5;
+        const frame = evaluateCourseFrame(track, centerZ, 0, arena.topY);
+        const rimX = Math.sqrt(Math.max(0, radius * radius - p1X * p1X));
+        return (
+          <group
+            key={arena.id}
+            position={[frame.worldPosition.x, frame.worldPosition.y, frame.worldPosition.z]}
+            rotation={[frame.pitchRadians, frame.headingRadians, 0, 'YXZ']}
+          >
+            {/* Main circular slate clock face & beveled stone/cyan perimeter collar */}
+            <mesh position={[0, -0.18, 0]} material={WORLD_MATERIALS.deckP1}>
+              <cylinderGeometry args={[radius, radius * 0.99, 0.36, 36]} />
+            </mesh>
+            <mesh position={[0, -0.34, 0]} material={WORLD_MATERIALS.stoneLight}>
+              <cylinderGeometry args={[radius + 0.36, radius + 0.16, 0.42, 36]} />
+            </mesh>
+            <mesh position={[0, -0.62, 0]} material={WORLD_MATERIALS.stoneDark}>
+              <cylinderGeometry args={[radius + 0.18, radius * 0.84, 0.38, 36]} />
+            </mesh>
+            <mesh
+              position={[0, -5.6, 0]}
+              rotation={[Math.PI, 0.35, 0]}
+              material={WORLD_MATERIALS.islandRockDeep}
+            >
+              <coneGeometry args={[radius * 0.82, 9.6, 10]} />
+            </mesh>
+
+            {/* Glowing cyan outer rim ring + danger crimson inner clock dial */}
+            <mesh position={[0, 0.015, 0]} rotation={[-Math.PI / 2, 0, 0]} material={WORLD_MATERIALS.cyanSeamBright}>
+              <ringGeometry args={[radius - 0.16, radius + 0.12, 40]} />
+            </mesh>
+            <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]} material={WORLD_MATERIALS.deckTileInlay}>
+              <ringGeometry args={[radius * 0.46, radius * 0.72, 36]} />
+            </mesh>
+            <mesh position={[0, 0.016, 0]} rotation={[-Math.PI / 2, 0, 0]} material={WORLD_MATERIALS.movingCrimson}>
+              <ringGeometry args={[2.1, 2.38, 28]} />
+            </mesh>
+
+            {/* 12 Futuristic Clock-Face Hour Ticks */}
+            {Array.from({ length: 12 }, (_, idx) => {
+              const angle = (idx / 12) * Math.PI * 2;
+              const dist = radius - 0.95;
+              return (
+                <mesh
+                  key={idx}
+                  position={[Math.sin(angle) * dist, 0.02, Math.cos(angle) * dist]}
+                  rotation={[0, angle, 0]}
+                  material={idx % 3 === 0 ? WORLD_MATERIALS.hurdleAmber : WORLD_MATERIALS.cyanSeamBright}
+                >
+                  <boxGeometry args={[idx % 3 === 0 ? 0.28 : 0.18, 0.024, idx % 3 === 0 ? 1.15 : 0.72]} />
+                </mesh>
+              );
+            })}
+
+            {/* Sapphire (P1) & Coral (P2) lane guide stripes & entry/exit warning jump edges */}
+            {[
+              { x: p1X, mat: WORLD_MATERIALS.lane1Border },
+              { x: p2X, mat: WORLD_MATERIALS.lane2Border },
+            ].map((lane, idx) => (
+              <group key={idx}>
+                <mesh position={[lane.x, 0.014, 0]} material={lane.mat}>
+                  <boxGeometry args={[0.24, 0.02, rimX * 1.92]} />
+                </mesh>
+                <mesh position={[lane.x, 0.022, rimX - 0.28]} material={WORLD_MATERIALS.hurdleAmber}>
+                  <boxGeometry args={[laneWidth - 0.35, 0.028, 0.45]} />
+                </mesh>
+                <mesh position={[lane.x, 0.022, -rimX + 0.28]} material={WORLD_MATERIALS.hurdleAmber}>
+                  <boxGeometry args={[laneWidth - 0.35, 0.028, 0.45]} />
+                </mesh>
+              </group>
+            ))}
+          </group>
+        );
+      })}
+
+      {/* Obstacles along both curved lanes */}
       <TrackObstacles key={obstacleLayoutKey} track={track} />
 
-      {/* 5 Independent Checkpoint Gates per lane */}
+      {/* 5 Independent Checkpoint Gates aligned perpendicular to the curved road */}
       {track.checkpoints.map((checkpoint) => (
         <group key={checkpoint.index}>
           <CheckpointGate
+            track={track}
             checkpoint={checkpoint}
             playerId="player1"
             laneCenterX={p1X}
             laneHalfWidth={track.laneHalfWidth}
           />
           <CheckpointGate
+            track={track}
             checkpoint={checkpoint}
             playerId="player2"
             laneCenterX={p2X}

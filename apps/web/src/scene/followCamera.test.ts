@@ -244,4 +244,82 @@ describe('Milestone 4.4C: Cinematic Camera & Competitive Feedback', () => {
     expect(overtake.leader).toBe('TIED');
     expect(overtake.activeBanner).toBeNull();
   });
+
+  it('tracks curved heading, fall look-down framing, and respawn snap on full 685m course', () => {
+    const store = createMatchStore({
+      courseProfile: 'full',
+      localPlayerId: 'player1',
+      player2Mode: 'AUTO_RIVAL',
+      adaptiveDifficulty: { explicitDifficulty: 'easy' },
+      puzzlePool: TEST_POOL,
+      seed: 33,
+    });
+
+    let camState = createCameraMotionState();
+    const startCam = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 0);
+    camState = startCam.nextState;
+
+    // Sprint forward through the first right curve (arcZ ~ -60)
+    for (let i = 0; i < 120; i++) {
+      store.step(0.05, {
+        player1: { forward: true, slide: false, left: false, right: false, jump: false },
+      });
+      camState = stepCinematicCameraState(
+        camState,
+        store.renderRef.current,
+        0.05,
+        (i + 1) * 0.05,
+      ).nextState;
+    }
+
+    const curvedCam = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 6.05);
+    const p1World = store.renderRef.current.players.player1.worldPosition;
+    // Camera world X/Z follows the curved track right turn rather than hovering near X = -3.5
+    expect(curvedCam.targets.lookAt.x).toBeGreaterThan(2);
+    expect(Math.hypot(curvedCam.targets.lookAt.x - p1World.x, curvedCam.targets.lookAt.z - p1World.z)).toBeLessThan(20);
+
+    // Compare grounded vs falling camera framing at the SAME gap arc coordinate
+    const gapPlatform = store.renderRef.current.track.platforms.find((p) => p.hasGapAfter)!;
+    const groundedAtGapSnapshot = {
+      ...store.renderRef.current,
+      players: {
+        ...store.renderRef.current.players,
+        player1: {
+          ...store.renderRef.current.players.player1,
+          position: { x: -3.5, y: 0, z: gapPlatform.endZ - 1.5 },
+          fallPhase: 'NONE' as const,
+        },
+      },
+    };
+    const groundedAtGapCam = stepCinematicCameraState(camState, groundedAtGapSnapshot, 0.05, 6.4);
+    const gapSnapshot = {
+      ...groundedAtGapSnapshot,
+      players: {
+        ...groundedAtGapSnapshot.players,
+        player1: {
+          ...groundedAtGapSnapshot.players.player1,
+          position: { x: -3.5, y: -3.2, z: gapPlatform.endZ - 1.5 },
+          fallPhase: 'FALLING' as const,
+        },
+      },
+    };
+    const fallingCam = stepCinematicCameraState(groundedAtGapCam.nextState, gapSnapshot, 0.05, 6.5);
+    expect(fallingCam.targets.cameraPosition.y).toBeGreaterThan(groundedAtGapCam.targets.cameraPosition.y);
+    expect(fallingCam.targets.lookAt.y).toBeLessThan(groundedAtGapCam.targets.lookAt.y);
+
+    // Jump > 8m back onto start platform simulates respawn snap
+    const respawnSnapshot = {
+      ...store.renderRef.current,
+      players: {
+        ...store.renderRef.current.players,
+        player1: {
+          ...store.renderRef.current.players.player1,
+          position: { x: -3.5, y: 0, z: 0 },
+          fallPhase: 'NONE' as const,
+        },
+      },
+    };
+    const respawnCam = stepCinematicCameraState(fallingCam.nextState, respawnSnapshot, 0.05, 6.6);
+    expect(respawnCam.targets.shouldSnap).toBe(true);
+  });
 });

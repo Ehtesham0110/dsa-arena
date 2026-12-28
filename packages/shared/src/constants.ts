@@ -1,3 +1,4 @@
+import { buildCourseCurve } from './courseCurve';
 import type {
   AutoRivalConfig,
   CourseProfile,
@@ -295,6 +296,7 @@ export interface CreateRotatingSweeperOptions {
   readonly segmentIndex: number;
   readonly z: number;
   readonly laneOffsetX?: number;
+  readonly sweeperSpace?: 'LANE' | 'COURSE_CENTER';
   readonly baseY?: number;
   readonly radius?: number;
   readonly hubRadius?: number;
@@ -321,6 +323,9 @@ export function createRotatingSweeperObstacle(
   const periodSeconds = options.periodSeconds ?? DEFAULT_SWEEPER_PERIOD_SECONDS;
   const phaseOffset = options.phaseOffset ?? 0;
   const direction: 1 | -1 = options.direction === -1 ? -1 : 1;
+  const sweeperSpace = options.sweeperSpace ?? 'LANE';
+  const defaultHubHeight =
+    sweeperSpace === 'COURSE_CENTER' ? 1.65 : DEFAULT_SWEEPER_HUB_HEIGHT;
 
   return {
     id: options.id,
@@ -330,7 +335,7 @@ export function createRotatingSweeperObstacle(
     laneOffsetX: options.laneOffsetX ?? 0,
     width: radius * 2,
     minY: baseY,
-    height: Math.max(baseY + DEFAULT_SWEEPER_HUB_HEIGHT, baseY + armHeight + armRadius),
+    height: Math.max(baseY + defaultHubHeight, baseY + armHeight + armRadius),
     depth: radius * 2,
     sweeperRadius: radius,
     sweeperHubRadius: hubRadius,
@@ -340,6 +345,7 @@ export function createRotatingSweeperObstacle(
     sweeperPeriodSeconds: periodSeconds,
     sweeperPhaseOffset: phaseOffset,
     sweeperDirection: direction,
+    sweeperSpace,
   };
 }
 
@@ -489,14 +495,22 @@ export function validateTrackObstacle(
           message: 'Obstacle extends over or beyond a platform gap boundary.',
         });
       } else {
-        if (host.hasGapBefore && host.startZ - maxExtentZ < SAFE_POST_GAP_RUNWAY_METERS - 1e-6) {
+        const minEdgeClearance =
+          host.style === 'CLOCK_ARENA' || obstacle.sweeperSpace === 'COURSE_CENTER'
+            ? 0.8
+            : SAFE_POST_GAP_RUNWAY_METERS;
+        const minTakeoffClearance =
+          host.style === 'CLOCK_ARENA' || obstacle.sweeperSpace === 'COURSE_CENTER'
+            ? 0.8
+            : SAFE_PRE_GAP_RUNWAY_METERS;
+        if (host.hasGapBefore && host.startZ - maxExtentZ < minEdgeClearance - 1e-6) {
           issues.push({
             obstacleId: obstacle.id,
             field: 'z',
             message: 'Obstacle violates post-gap landing runway distance.',
           });
         }
-        if (host.hasGapAfter && minExtentZ - host.endZ < SAFE_PRE_GAP_RUNWAY_METERS - 1e-6) {
+        if (host.hasGapAfter && minExtentZ - host.endZ < minTakeoffClearance - 1e-6) {
           issues.push({
             obstacleId: obstacle.id,
             field: 'z',
@@ -679,12 +693,78 @@ export function buildCoursePlatforms(
       continue;
     }
 
+    // Segment 1: Giant Broken-Road Clock Crossing
+    // Entry Bridge terminates before open air -> Giant Circular Clock Disc in the gap -> separate Exit Bridge
+    if (idx === 1) {
+      const anchorLen = 25 + (segHash & 2); // 25..27m safe Gate 1 exit / entry bridge
+      const clockRadius = 11.6; // 23.2m diameter circular sky disc spanning both P1 & P2 lanes
+      const gap1 = 3.85 + (((segHash >>> 5) & 1) * 0.1); // 3.85..3.95 center (~4.45..4.55 at lane x=+-3.5)
+      const gap2 = 3.85 + (((segHash >>> 11) & 1) * 0.1);
+      const gap3 = gapWidthFor(segHash >>> 13, 4.4);
+
+      const p0Start = seg.fromZ;
+      const p0End = p0Start - anchorLen;
+      const p1Start = Math.round((p0End - gap1) * 100) / 100;
+      const p1End = Math.round((p1Start - clockRadius * 2) * 100) / 100;
+      const p2Start = Math.round((p1End - gap2) * 100) / 100;
+      const remaining = p2Start - seg.toZ - gap3;
+      const approachLen = Math.max(22, Math.min(25, Math.round(remaining * 0.42)));
+      const p2End = Math.round((p2Start - (remaining - approachLen)) * 100) / 100;
+      const p3Start = Math.round((p2End - gap3) * 100) / 100;
+      const p3End = seg.toZ - tailExtension;
+
+      platforms.push(
+        {
+          id: `plat-${idx}-anchor`,
+          segmentIndex: idx,
+          startZ: p0Start,
+          endZ: p0End,
+          topY: 0,
+          style: 'ANCHOR_ISLAND',
+          hasGapBefore: false,
+          hasGapAfter: true,
+        },
+        {
+          id: `plat-${idx}-clock`,
+          segmentIndex: idx,
+          startZ: p1Start,
+          endZ: p1End,
+          topY: 0,
+          style: 'CLOCK_ARENA',
+          shape: 'CIRCLE',
+          circleRadius: clockRadius,
+          hasGapBefore: true,
+          hasGapAfter: true,
+        },
+        {
+          id: `plat-${idx}-exit`,
+          segmentIndex: idx,
+          startZ: p2Start,
+          endZ: p2End,
+          topY: 0,
+          style: 'SKY_BRIDGE',
+          hasGapBefore: true,
+          hasGapAfter: true,
+        },
+        {
+          id: `plat-${idx}-approach`,
+          segmentIndex: idx,
+          startZ: p3Start,
+          endZ: p3End,
+          topY: 0,
+          style: 'ANCHOR_ISLAND',
+          hasGapBefore: true,
+          hasGapAfter: false,
+        },
+      );
+      continue;
+    }
+
     // Standard full-course segment (>= 90m, e.g. 115m / 110m):
     // Alternates between 3-island challenge gauntlets (hosting 2-3 obstacle sequences on a ~58m mid deck)
     // and 4-island stepping runs (hosting 3 gaps, elevated islands, and single-obstacle landings).
     const useLongGauntletMid =
       isFinalSprint ||
-      idx === 1 ||
       idx === 3 ||
       (idx >= 2 && ((segHash >>> 17) & 1) === 1);
 
@@ -722,7 +802,8 @@ export function buildCoursePlatforms(
           startZ: p1Start,
           endZ: p1End,
           topY: midTopY,
-          style: midTopY > 0 ? 'FLOATING_ISLAND' : 'SKY_BRIDGE',
+          style: idx === 3 || midTopY === 0 ? 'SKY_BRIDGE' : 'FLOATING_ISLAND',
+          ...(idx === 3 ? { halfWidth: 1.68 } : {}),
           hasGapBefore: true,
           hasGapAfter: true,
         },
@@ -814,6 +895,28 @@ export function buildCoursePlatforms(
 }
 
 /**
+ * Returns the leading/trailing Z coordinate of `plat` at lateral position `x`
+ * (evaluating the circular rim chord for `shape === 'CIRCLE'`).
+ */
+export function resolvePlatformEdgeBeforeZ(plat: TrackPlatform, x: number): number {
+  if (plat.shape === 'CIRCLE' && plat.circleRadius) {
+    const cz = (plat.startZ + plat.endZ) * 0.5;
+    const clampedX = Math.min(Math.abs(x), plat.circleRadius);
+    return cz + Math.sqrt(Math.max(0, plat.circleRadius * plat.circleRadius - clampedX * clampedX));
+  }
+  return plat.startZ;
+}
+
+export function resolvePlatformEdgeAfterZ(plat: TrackPlatform, x: number): number {
+  if (plat.shape === 'CIRCLE' && plat.circleRadius) {
+    const cz = (plat.startZ + plat.endZ) * 0.5;
+    const clampedX = Math.min(Math.abs(x), plat.circleRadius);
+    return cz - Math.sqrt(Math.max(0, plat.circleRadius * plat.circleRadius - clampedX * clampedX));
+  }
+  return plat.endZ;
+}
+
+/**
  * Resolves the highest walkable platform surface supporting `(z, x)` from `prevY`,
  * or `null` if the position is over an open gap void or beneath all matching decks.
  */
@@ -826,17 +929,23 @@ export function resolvePlatformSurfaceAt(
 ): TrackPlatform | null {
   let best: TrackPlatform | null = null;
   for (const plat of track.platforms) {
-    if (
-      z > plat.startZ + PLATFORM_EDGE_SUPPORT_MARGIN ||
-      z < plat.endZ - PLATFORM_EDGE_SUPPORT_MARGIN
-    ) {
-      continue;
-    }
     if (laneCenterX !== undefined) {
       const allowedHalfWidth = (plat.halfWidth ?? track.laneHalfWidth) + PLATFORM_EDGE_SUPPORT_MARGIN;
       if (Math.abs(x - laneCenterX) > allowedHalfWidth) {
         continue;
       }
+    }
+    if (plat.shape === 'CIRCLE' && plat.circleRadius) {
+      const cz = (plat.startZ + plat.endZ) * 0.5;
+      const dist = Math.hypot(x, z - cz);
+      if (dist > plat.circleRadius + PLATFORM_EDGE_SUPPORT_MARGIN) {
+        continue;
+      }
+    } else if (
+      z > plat.startZ + PLATFORM_EDGE_SUPPORT_MARGIN ||
+      z < plat.endZ - PLATFORM_EDGE_SUPPORT_MARGIN
+    ) {
+      continue;
     }
     if (prevY < plat.topY - PLATFORM_STEP_TOLERANCE) {
       continue;
@@ -1143,15 +1252,45 @@ export function buildTrackObstacles(
     );
 
     segPlatforms.forEach((plat, pIdx) => {
+      const platHash = hashObstacleSeed(segHash, idx * 17 + pIdx);
       const safeHighZ = plat.startZ - SAFE_POST_GAP_RUNWAY_METERS;
       const safeLowZ = plat.endZ + SAFE_PRE_GAP_RUNWAY_METERS;
+      const centerZ = Math.round(((plat.startZ + plat.endZ) * 0.5) * 100) / 100;
+
+      // Dedicated Giant Broken-Road Clock Gap hazard centered across BOTH racing lanes
+      if (plat.style === 'CLOCK_ARENA') {
+        const direction: 1 | -1 = ((platHash >>> 18) & 1) === 1 ? -1 : 1;
+        const armCount: 1 | 2 = difficulty === 'easy' ? 1 : 2;
+        const periodSeconds =
+          difficulty === 'hard' ? 7.0 : difficulty === 'medium' ? 7.8 : 6.8;
+        const phase = ((platHash & 0xffff) / 65536) * Math.PI * 2;
+        obstacles.push(
+          createRotatingSweeperObstacle({
+            id: `obs-${idx}-${pIdx}-giant-clock`,
+            segmentIndex: idx,
+            z: centerZ,
+            baseY: plat.topY,
+            laneOffsetX: 0,
+            sweeperSpace: 'COURSE_CENTER',
+            radius: 6.75,
+            hubRadius: 1.4,
+            armRadius: 0.2,
+            armHeight: 0.5,
+            armCount,
+            periodSeconds,
+            phaseOffset: phase,
+            direction,
+          }),
+        );
+        return;
+      }
+
       if (safeHighZ < safeLowZ) {
         return;
       }
 
       const usableSpan = safeHighZ - safeLowZ;
-      const centerZ = Math.round(((safeHighZ + safeLowZ) * 0.5) * 100) / 100;
-      const platHash = hashObstacleSeed(segHash, idx * 17 + pIdx);
+      const seqCenterZ = Math.round(((safeHighZ + safeLowZ) * 0.5) * 100) / 100;
       const maxSweeperRadius = Math.round(((usableSpan * 0.5) - 0.05) * 100) / 100;
       const isLongGauntlet = usableSpan >= balance.sequenceSpacingMeters + 3.2;
 
@@ -1168,7 +1307,7 @@ export function buildTrackObstacles(
         const startOffset = ((count - 1) * step) * 0.5;
 
         selection.kinds.forEach((kind, kIdx) => {
-          const z = Math.round((centerZ + startOffset - kIdx * step) * 100) / 100;
+          const z = Math.round((seqCenterZ + startOffset - kIdx * step) * 100) / 100;
           const slotMaxRadius = Math.min(
             safeHighZ - z - 0.05,
             z - safeLowZ - 0.05,
@@ -1213,7 +1352,7 @@ export function buildTrackObstacles(
           chosenKind,
           `obs-${idx}-${pIdx}`,
           idx,
-          centerZ,
+          seqCenterZ,
           plat.topY,
           platHash,
           pIdx,
@@ -1273,6 +1412,7 @@ export function createTrackConfig(
   const platforms =
     options.platforms ??
     buildCoursePlatforms(checkpoints, startZ, finishZ, seed, courseProfile);
+  const curve = buildCourseCurve(startZ, finishZ, courseProfile, seed);
   const obstacles = buildTrackObstacles(
     checkpoints,
     startZ,
@@ -1298,6 +1438,7 @@ export function createTrackConfig(
     strafeSpeed: DEFAULT_STRAFE_SPEED,
     jumpVelocity: DEFAULT_JUMP_VELOCITY,
     gravity: DEFAULT_GRAVITY,
+    curve,
     checkpoints,
     platforms,
     obstacles,

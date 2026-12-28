@@ -118,7 +118,9 @@ export type ObstacleKind =
 
 export type CourseProfile = 'compact' | 'full';
 
-export type PlatformStyle = 'ANCHOR_ISLAND' | 'FLOATING_ISLAND' | 'SKY_BRIDGE';
+export type PlatformStyle = 'ANCHOR_ISLAND' | 'FLOATING_ISLAND' | 'SKY_BRIDGE' | 'CLOCK_ARENA';
+
+export type PlatformShape = 'RECT' | 'CIRCLE';
 
 export interface TrackPlatform {
   readonly id: string;
@@ -130,6 +132,10 @@ export interface TrackPlatform {
   /** Walkable deck elevation in meters (0 at start and checkpoint anchor platforms). */
   readonly topY: number;
   readonly style: PlatformStyle;
+  /** Geometry footprint shape (`'RECT'` default, or `'CIRCLE'` for giant shared clock arenas). */
+  readonly shape?: PlatformShape;
+  /** Radius in meters when `shape === 'CIRCLE'`, centered at `(0, (startZ + endZ) * 0.5)`. */
+  readonly circleRadius?: number;
   /** Optional half-width override; defaults to `track.laneHalfWidth` when omitted. */
   readonly halfWidth?: number;
   /** True when an open void gap follows immediately past `endZ`. */
@@ -181,11 +187,37 @@ export interface TrackObstacle {
   readonly sweeperPeriodSeconds?: number;
   readonly sweeperPhaseOffset?: number;
   readonly sweeperDirection?: 1 | -1;
+  /** `'LANE'` renders per-lane at `laneCenter + laneOffsetX`; `'COURSE_CENTER'` renders once centrally across both lanes. */
+  readonly sweeperSpace?: 'LANE' | 'COURSE_CENTER';
 }
 
 export interface TrackCheckpoint {
   readonly index: number;
   readonly z: number;
+}
+
+export interface CourseCurveSample {
+  readonly arcS: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export interface CourseCurveData {
+  readonly stepMeters: number;
+  readonly minArcS: number;
+  readonly maxArcS: number;
+  readonly samples: readonly CourseCurveSample[];
+}
+
+export interface CourseWorldFrame {
+  readonly centerPosition: Vec3;
+  readonly worldPosition: Vec3;
+  readonly forward: Vec3;
+  readonly right: Vec3;
+  readonly tangent3D: Vec3;
+  readonly headingRadians: number;
+  readonly pitchRadians: number;
 }
 
 export interface TrackConfig {
@@ -203,6 +235,7 @@ export interface TrackConfig {
   readonly strafeSpeed: number;
   readonly jumpVelocity: number;
   readonly gravity: number;
+  readonly curve: CourseCurveData | null;
   readonly checkpoints: readonly TrackCheckpoint[];
   readonly platforms: readonly TrackPlatform[];
   readonly obstacles: readonly TrackObstacle[];
@@ -249,6 +282,8 @@ export interface PlayerState {
   readonly id: PlayerId;
   readonly label: string;
   readonly position: Vec3;
+  readonly worldPosition: Vec3;
+  readonly headingRadians: number;
   readonly velocityY: number;
   readonly velocityZ: number;
   readonly isGrounded: boolean;

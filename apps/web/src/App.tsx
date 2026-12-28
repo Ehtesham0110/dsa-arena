@@ -118,15 +118,18 @@ export function App() {
     if (!options) {
       return;
     }
-    const perspectiveParam =
+    const searchParams =
       typeof window !== 'undefined'
-        ? new URLSearchParams(window.location.search).get('localPlayer')
+        ? new URLSearchParams(window.location.search)
         : null;
+    const perspectiveParam = searchParams?.get('localPlayer') ?? null;
+    const courseParam = searchParams?.get('course') ?? null;
     const localPlayerId =
       perspectiveParam === 'player2' && options.player2Mode !== 'LOCAL_HUMAN'
         ? 'player2'
         : 'player1';
-    matchStore.initialize({ ...options, localPlayerId });
+    const courseProfile = courseParam === 'compact' ? 'compact' : 'full';
+    matchStore.initialize({ ...options, localPlayerId, courseProfile });
     soundEngine.unlockFromGesture();
     soundEngine.play('race_start');
     setScreen('RACE');

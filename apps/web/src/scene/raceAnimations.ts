@@ -9,14 +9,23 @@ export function getTrackRenderKey(track: TrackConfig): string {
   const checkpointsKey = track.checkpoints
     .map((c) => `${c.index}@${c.z}`)
     .join(',');
+  const platformsKey = track.platforms
+    .map(
+      (p) =>
+        `${p.id}:${p.segmentIndex}:${p.startZ}:${p.endZ}:${p.topY}:${p.halfWidth ?? track.laneHalfWidth}:${p.style}:${p.shape ?? 'RECT'}:${p.circleRadius ?? 0}`,
+    )
+    .join(';');
   const obstaclesKey = track.obstacles
     .map(
       (o) =>
-        `${o.id}:${o.segmentIndex}:${o.kind}:${o.z}:${o.laneOffsetX}:${o.width}:${o.minY ?? 0}:${o.height}:${o.depth}:${o.moveRangeX ?? 0}:${o.movePeriodSeconds ?? 0}:${o.movePhaseOffset !== undefined ? o.movePhaseOffset.toFixed(6) : '0'}`,
+        `${o.id}:${o.segmentIndex}:${o.kind}:${o.z}:${o.laneOffsetX}:${o.width}:${o.minY ?? 0}:${o.height}:${o.depth}:${o.moveRangeX ?? 0}:${o.movePeriodSeconds ?? 0}:${o.movePhaseOffset !== undefined ? o.movePhaseOffset.toFixed(6) : '0'}:${o.sweeperRadius ?? 0}:${o.sweeperArmCount ?? 1}:${o.sweeperPeriodSeconds ?? 0}:${o.sweeperDirection ?? 1}:${o.sweeperPhaseOffset !== undefined ? o.sweeperPhaseOffset.toFixed(6) : '0'}:${o.sweeperSpace ?? 'LANE'}`,
     )
     .join('|');
+  const curveKey = track.curve
+    ? `curved:${track.curve.minArcS}:${track.curve.maxArcS}:${track.curve.samples.length}`
+    : 'straight';
 
-  return `${track.startZ}:${track.finishZ}:${track.laneCenters.player1}:${track.laneCenters.player2}:${track.laneHalfWidth}|${checkpointsKey}|${obstaclesKey}`;
+  return `${track.courseProfile}:${curveKey}:${track.startZ}:${track.finishZ}:${track.laneCenters.player1}:${track.laneCenters.player2}:${track.laneHalfWidth}|${checkpointsKey}|${platformsKey}|${obstaclesKey}`;
 }
 
 export const GATE_CRYSTAL_COUNT = 5;

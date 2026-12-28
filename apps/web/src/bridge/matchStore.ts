@@ -105,6 +105,8 @@ export interface MatchUiSnapshot {
 export interface PlayerRenderSnapshot {
   readonly id: PlayerId;
   readonly position: Vec3;
+  readonly worldPosition: Vec3;
+  readonly headingRadians: number;
   readonly velocityY: number;
   readonly velocityZ: number;
   readonly isGrounded: boolean;
@@ -252,6 +254,14 @@ function cloneTrackConfig(track: TrackConfig): TrackConfig {
     strafeSpeed: track.strafeSpeed,
     jumpVelocity: track.jumpVelocity,
     gravity: track.gravity,
+    curve: track.curve
+      ? {
+          stepMeters: track.curve.stepMeters,
+          minArcS: track.curve.minArcS,
+          maxArcS: track.curve.maxArcS,
+          samples: track.curve.samples.map((s) => ({ ...s })),
+        }
+      : null,
     checkpoints: track.checkpoints.map((cp) => ({ ...cp })),
     platforms: track.platforms.map((plat) => ({ ...plat })),
     obstacles: track.obstacles.map((obs) => ({ ...obs })),
@@ -379,6 +389,8 @@ function buildPlayerRenderSnapshot(
   return {
     id: player.id,
     position: { ...player.position },
+    worldPosition: { ...player.worldPosition },
+    headingRadians: player.headingRadians,
     velocityY: player.velocityY,
     velocityZ: player.velocityZ,
     isGrounded: player.isGrounded,

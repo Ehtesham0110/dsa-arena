@@ -341,4 +341,28 @@ describe('Milestone 4.4B: Interactive World & Dynamic Race Animations', () => {
     expect(rematchTrack.obstacles).not.toEqual(initialTrack.obstacles);
     expect(syncTrackConfigIfChanged(initialTrack, rematchTrack)).toBe(rematchTrack);
   });
+
+  it('includes courseProfile, curve bounds, platforms, and sweeper parameters in getTrackRenderKey', () => {
+    const compactTrack = createTrackConfig({ checkpointCount: 5, seed: 77, courseProfile: 'compact' });
+    const fullTrack = createTrackConfig({ checkpointCount: 5, seed: 77, courseProfile: 'full' });
+
+    expect(getTrackRenderKey(compactTrack)).not.toBe(getTrackRenderKey(fullTrack));
+    expect(getTrackRenderKey(fullTrack)).toBe(
+      getTrackRenderKey(createTrackConfig({ checkpointCount: 5, seed: 77, courseProfile: 'full' })),
+    );
+
+    // Verify fullTrack contains narrowed SKY_BRIDGE, broken-road CLOCK_ARENA disc, and COURSE_CENTER sweeper
+    const hasNarrowBridge = fullTrack.platforms.some(
+      (p) => p.style === 'SKY_BRIDGE' && (p.halfWidth ?? fullTrack.laneHalfWidth) < fullTrack.laneHalfWidth,
+    );
+    const hasClockArena = fullTrack.platforms.some(
+      (p) => p.style === 'CLOCK_ARENA' && p.shape === 'CIRCLE',
+    );
+    const hasCenterSweeper = fullTrack.obstacles.some(
+      (o) => o.kind === 'ROTATING_SWEEPER' && o.sweeperSpace === 'COURSE_CENTER',
+    );
+    expect(hasNarrowBridge).toBe(true);
+    expect(hasClockArena).toBe(true);
+    expect(hasCenterSweeper).toBe(true);
+  });
 });

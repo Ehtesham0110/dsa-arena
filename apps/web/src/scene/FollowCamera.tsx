@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { evaluateCourseFrame } from '@dsa-arena/shared';
 import type { PlayerId } from '@dsa-arena/shared';
 import { getOpponentPlayerId, matchStore } from '../bridge/matchStore';
 import type { MatchRenderSnapshot } from '../bridge/matchStore';
@@ -44,19 +45,24 @@ export function computeFollowCameraTargets(render: MatchRenderSnapshot): FollowC
 
   const aheadBias = zDelta > 0 ? Math.min(zDelta * 0.22, 5.5) : 0;
 
+  const cameraPosition = evaluateCourseFrame(
+    render.track,
+    localPos.z + 9.4 + extraBack,
+    localPos.x * 0.48,
+    5.4 + extraUp,
+  ).worldPosition;
+  const lookAt = evaluateCourseFrame(
+    render.track,
+    localPos.z - 8.5 - aheadBias,
+    localPos.x * 0.35 + opponentPos.x * 0.15,
+    1.35,
+  ).worldPosition;
+
   return {
     localPlayerId,
     opponentId,
-    cameraPosition: {
-      x: localPos.x * 0.48,
-      y: 5.4 + extraUp,
-      z: localPos.z + 9.4 + extraBack,
-    },
-    lookAt: {
-      x: localPos.x * 0.35 + opponentPos.x * 0.15,
-      y: 1.35,
-      z: localPos.z - 8.5 - aheadBias,
-    },
+    cameraPosition,
+    lookAt,
     zDelta,
   };
 }
@@ -158,7 +164,7 @@ export function FollowCamera() {
       aheadTailRef.current.material = opponentLight;
     }
 
-    // Show a compact 3D arrow indicator whenever the non-focused racer falls behind the camera
+    // Show a compact 3D arrow indicator whenever the non-focused racer falls behind camera sight
     if (behindIndicatorRef.current) {
       const trailingId: PlayerId =
         render.players.player1.position.z >= render.players.player2.position.z
@@ -166,27 +172,42 @@ export function FollowCamera() {
           : 'player2';
       const behindPos = isLocalTwoPlayer ? render.players[trailingId].position : opponentPos;
       const behindLane = isLocalTwoPlayer ? trailingId : opponentId;
-      const isRivalBehindCamera = behindPos.z > camera.position.z - 1.2;
+      const refArcZ = isLocalTwoPlayer ? focusRefPos.z : localPos.z;
+      const isRivalBehindCamera = behindPos.z > refArcZ + 8.2;
       behindIndicatorRef.current.visible = isRivalBehindCamera;
       if (isRivalBehindCamera) {
-        behindIndicatorRef.current.position.set(
+        const bf = evaluateCourseFrame(
+          render.track,
+          refArcZ - 4.2 + pulse,
           render.track.laneCenters[behindLane],
           1.45,
-          (isLocalTwoPlayer ? focusRefPos.z : localPos.z) - 4.2 + pulse,
         );
+        behindIndicatorRef.current.position.set(
+          bf.worldPosition.x,
+          bf.worldPosition.y,
+          bf.worldPosition.z,
+        );
+        behindIndicatorRef.current.rotation.y = bf.headingRadians;
       }
     }
 
-    // Show a forward-pointing indicator when opponent pulls far ahead of visible range
+    // Show a forward-pointing indicator when opponent pulls far ahead along the curve
     if (aheadIndicatorRef.current) {
       const isRivalFarAhead = !isLocalTwoPlayer && zDelta > 34;
       aheadIndicatorRef.current.visible = isRivalFarAhead;
       if (isRivalFarAhead) {
-        aheadIndicatorRef.current.position.set(
+        const af = evaluateCourseFrame(
+          render.track,
+          localPos.z - 16 - pulse,
           render.track.laneCenters[opponentId],
           2.2,
-          localPos.z - 16 - pulse,
         );
+        aheadIndicatorRef.current.position.set(
+          af.worldPosition.x,
+          af.worldPosition.y,
+          af.worldPosition.z,
+        );
+        aheadIndicatorRef.current.rotation.y = af.headingRadians;
       }
     }
   });

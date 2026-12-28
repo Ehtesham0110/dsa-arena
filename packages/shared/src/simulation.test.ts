@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { evaluateCourseFrame } from './courseCurve';
 import { MILESTONE_PUZZLES } from './data/milestonePuzzles';
 import {
   AUTO_RIVAL_ACCURACY_BY_DIFFICULTY,
@@ -2838,6 +2839,259 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
           );
         }
       }
+    });
+  });
+
+  describe('Milestone 4.6.3: Curvilinear Floating-Island Course Path', () => {
+    it('keeps compact tracks linear (curve=null, heading=0) and curves full 685m tracks smoothly', () => {
+      const compact = createInitialMatchState({ courseProfile: 'compact', seed: 11 });
+      expect(compact.config.track.curve).toBeNull();
+      expect(compact.players.player1.headingRadians).toBe(0);
+      expect(compact.players.player1.worldPosition.z).toBe(compact.players.player1.position.z);
+
+      const full = createInitialMatchState({ courseProfile: 'full', seed: 11 });
+      const curve = full.config.track.curve;
+      expect(curve).not.toBeNull();
+      expect(curve!.samples.length).toBeGreaterThan(350);
+
+      // Verify smooth turn curvature (no sharp creases: min turn radius >= 15m everywhere)
+      let maxTurnRadPerSample = 0;
+      let prevFrame = evaluateCourseFrame(full.config.track, 0, 0, 0);
+      for (let arcZ = -2; arcZ >= full.config.track.finishZ; arcZ -= 2) {
+        const currFrame = evaluateCourseFrame(full.config.track, arcZ, 0, 0);
+        const dot = Math.max(
+          -1,
+          Math.min(
+            1,
+            prevFrame.forward.x * currFrame.forward.x + prevFrame.forward.z * currFrame.forward.z,
+          ),
+        );
+        const dTheta = Math.acos(dot);
+        if (dTheta > maxTurnRadPerSample) {
+          maxTurnRadPerSample = dTheta;
+        }
+        const ds = Math.hypot(
+          currFrame.centerPosition.x - prevFrame.centerPosition.x,
+          currFrame.centerPosition.z - prevFrame.centerPosition.z,
+        );
+        if (dTheta > 1e-4) {
+          expect(ds / dTheta).toBeGreaterThanOrEqual(15);
+        }
+        prevFrame = currFrame;
+      }
+      expect(maxTurnRadPerSample).toBeGreaterThan(0.02);
+    });
+
+    it('synchronizes worldPosition and headingRadians along curves during movement, fall, respawn, and finish', () => {
+      let state = createInitialMatchState({
+        courseProfile: 'full',
+        player2Mode: 'AUTO_RIVAL',
+        adaptiveDifficulty: { explicitDifficulty: 'easy' },
+        autoRival: { accuracy: 1, minThinkSeconds: 0.4, maxThinkSeconds: 0.4 },
+        seed: 21,
+      });
+
+      // Step until Auto-Rival P2 reaches deep inside the first sweeping turn (arcZ <= -55)
+      for (let i = 0; i < 200 && state.players.player2.position.z > -55; i++) {
+        state = stepSimulation(state, { player1: IDLE_INPUT }, MAX_SIMULATION_DT);
+      }
+
+      const p2Mid = state.players.player2;
+      expect(p2Mid.position.z).toBeLessThanOrEqual(-55);
+      const expectedMid = evaluateCourseFrame(
+        state.config.track,
+        p2Mid.position.z,
+        p2Mid.position.x,
+        p2Mid.position.y,
+      );
+      expect(Math.abs(p2Mid.headingRadians)).toBeGreaterThan(0.08);
+      expect(p2Mid.worldPosition.x).toBeCloseTo(expectedMid.worldPosition.x, 5);
+      expect(p2Mid.worldPosition.y).toBeCloseTo(expectedMid.worldPosition.y, 5);
+      expect(p2Mid.worldPosition.z).toBeCloseTo(expectedMid.worldPosition.z, 5);
+
+      // Simulate P1 stepping off a gap into FALLING then full RESPAWN back onto curved track anchor
+      const firstGapEndZ =
+        state.config.track.platforms.find((p) => p.hasGapAfter)?.endZ ?? -40;
+      const jumpedInGap = {
+        ...state,
+        players: {
+          ...state.players,
+          player1: {
+            ...state.players.player1,
+            position: { x: state.players.player1.position.x, y: 0, z: firstGapEndZ - 1.4 },
+            velocityY: 0,
+            velocityZ: -8,
+            isGrounded: false,
+            fallPhase: 'NONE' as const,
+          },
+        },
+      };
+
+      let fallState: MatchState = jumpedInGap;
+      let sawFalling = false;
+      for (let i = 0; i < 45; i++) {
+        fallState = stepSimulation(fallState, { player1: IDLE_INPUT }, MAX_SIMULATION_DT);
+        if (fallState.players.player1.fallPhase === 'FALLING') {
+          sawFalling = true;
+        }
+        if (fallState.players.player1.lastRespawnedAtSeconds !== null) {
+          break;
+        }
+      }
+      expect(sawFalling).toBe(true);
+      expect(fallState.players.player1.hearts).toBe(STARTING_HEARTS);
+      expect(fallState.players.player1.position.y).toBe(0);
+      const expectedRespawn = evaluateCourseFrame(
+        fallState.config.track,
+        fallState.players.player1.position.z,
+        fallState.players.player1.position.x,
+        fallState.players.player1.position.y,
+      );
+      expect(fallState.players.player1.worldPosition.x).toBeCloseTo(
+        expectedRespawn.worldPosition.x,
+        5,
+      );
+      expect(fallState.players.player1.worldPosition.z).toBeCloseTo(
+        expectedRespawn.worldPosition.z,
+        5,
+      );
+
+      // Continue until Auto-Rival clears all 5 curved checkpoints & gaps to finish at -685
+      for (let i = 0; i < 2000 && fallState.status !== 'FINISHED'; i++) {
+        fallState = stepSimulation(fallState, { player1: IDLE_INPUT }, MAX_SIMULATION_DT);
+      }
+      expect(fallState.status).toBe('FINISHED');
+      expect(fallState.winnerId).toBe('player2');
+      const expectedFinish = evaluateCourseFrame(
+        fallState.config.track,
+        fallState.config.track.finishZ,
+        fallState.players.player2.position.x,
+        fallState.players.player2.position.y,
+      );
+      expect(fallState.players.player2.worldPosition.y).toBeCloseTo(
+        expectedFinish.worldPosition.y,
+        5,
+      );
+      expect(fallState.players.player2.worldPosition.z).toBeCloseTo(
+        expectedFinish.worldPosition.z,
+        5,
+      );
+    });
+
+    it('breaks segment 1 road into separated entry -> giant shared circular clock disc -> exit with 0-heart gap respawn and 2P fairness', () => {
+      const state0 = createInitialMatchState({
+        courseProfile: 'full',
+        player2Mode: 'LOCAL_HUMAN',
+        adaptiveDifficulty: { explicitDifficulty: 'medium' },
+        seed: 77,
+      });
+      const track = state0.config.track;
+      const entryPlat = track.platforms.find((p) => p.id === 'plat-1-anchor')!;
+      const clockPlat = track.platforms.find((p) => p.id === 'plat-1-clock')!;
+      const exitPlat = track.platforms.find((p) => p.id === 'plat-1-exit')!;
+      const giantClock = track.obstacles.find((o) => o.id === 'obs-1-0-giant-clock')!;
+
+      expect(entryPlat.hasGapAfter).toBe(true);
+      expect(clockPlat.style).toBe('CLOCK_ARENA');
+      expect(clockPlat.shape).toBe('CIRCLE');
+      expect(clockPlat.circleRadius).toBeGreaterThanOrEqual(11);
+      expect(clockPlat.hasGapBefore).toBe(true);
+      expect(clockPlat.hasGapAfter).toBe(true);
+      expect(exitPlat.hasGapBefore).toBe(true);
+
+      // Verify clean physical open-sky gaps before and after the circular clock disc across both lanes
+      const gap1MidZ = (entryPlat.endZ + clockPlat.startZ) * 0.5;
+      const gap2MidZ = (clockPlat.endZ + exitPlat.startZ) * 0.5;
+      expect(resolvePlatformSurfaceAt(track, gap1MidZ, -3.5, 0, -3.5)).toBeNull();
+      expect(resolvePlatformSurfaceAt(track, gap1MidZ, 3.5, 0, 3.5)).toBeNull();
+      expect(resolvePlatformSurfaceAt(track, gap2MidZ, -3.5, 0, -3.5)).toBeNull();
+      expect(resolvePlatformSurfaceAt(track, gap2MidZ, 3.5, 0, 3.5)).toBeNull();
+
+      // Verify single central clock spans both P1 (-3.5) and P2 (+3.5) lanes identically
+      expect(giantClock.sweeperSpace).toBe('COURSE_CENTER');
+      expect(giantClock.laneOffsetX).toBe(0);
+      expect(giantClock.sweeperRadius!).toBeGreaterThan(
+        Math.abs(track.laneCenters.player2) + track.laneHalfWidth,
+      );
+      expect(validateTrackObstacles(track)).toEqual([]);
+
+      // Verify symmetrical 2-player arm contact when standing simultaneously at the sweeping arm angle
+      const sw0 = getRotatingSweeperState(giantClock, 0);
+      const hitZ = giantClock.z + 3.5 * Math.tan(sw0.baseAngleRadians);
+      // Only test angle away from +/-90 deg tan blowup; verify by picking elapsedSeconds where baseAngle = 0
+      const targetAngle = 0;
+      const omega = (2 * Math.PI) / sw0.periodSeconds;
+      const alignTime =
+        sw0.direction === 1
+          ? ((targetAngle - sw0.baseAngleRadians + 4 * Math.PI) % (2 * Math.PI)) / omega
+          : ((sw0.baseAngleRadians - targetAngle + 4 * Math.PI) % (2 * Math.PI)) / omega;
+      expect(hitZ).toBeTypeOf('number');
+
+      const p1UnlockedGate0 = state0.players.player1.checkpoints.map((cp, idx) =>
+        idx === 0 ? { ...cp, status: 'UNLOCKED' as const } : cp,
+      );
+      const p2UnlockedGate0 = state0.players.player2.checkpoints.map((cp, idx) =>
+        idx === 0 ? { ...cp, status: 'UNLOCKED' as const } : cp,
+      );
+
+      let dualState: MatchState = {
+        ...state0,
+        elapsedSeconds: alignTime,
+        players: {
+          player1: {
+            ...state0.players.player1,
+            currentCheckpointIndex: 1,
+            checkpoints: p1UnlockedGate0,
+            position: { x: -3.5, y: 0, z: giantClock.z + 0.8 },
+          },
+          player2: {
+            ...state0.players.player2,
+            currentCheckpointIndex: 1,
+            checkpoints: p2UnlockedGate0,
+            position: { x: 3.5, y: 0, z: giantClock.z + 0.8 },
+          },
+        },
+      };
+      // Both players walk forward at ground level into the horizontal arm simultaneously -> both hit cleanly!
+      for (let i = 0; i < 6; i++) {
+        dualState = stepSimulation(
+          dualState,
+          { player1: FORWARD_INPUT, player2: FORWARD_INPUT },
+          MAX_SIMULATION_DT,
+        );
+      }
+      expect(dualState.players.player1.lastHitAtSeconds).not.toBeNull();
+      expect(dualState.players.player2.lastHitAtSeconds).not.toBeNull();
+      // Obstacle contact staggers without deducting DSA hearts
+      expect(dualState.players.player1.hearts).toBe(STARTING_HEARTS);
+      expect(dualState.players.player2.hearts).toBe(STARTING_HEARTS);
+
+      // Stepping into Gap 1 before the clock falls with 0 heart loss and respawns at Checkpoint 1 (-115)
+      let gapFallState: MatchState = {
+        ...state0,
+        players: {
+          ...state0.players,
+          player1: {
+            ...state0.players.player1,
+            currentCheckpointIndex: 1,
+            checkpoints: p1UnlockedGate0,
+            position: { x: -3.5, y: 0, z: entryPlat.endZ + 0.2 },
+          },
+        },
+      };
+      for (let i = 0; i < 50; i++) {
+        gapFallState = stepSimulation(
+          gapFallState,
+          { player1: FORWARD_INPUT },
+          MAX_SIMULATION_DT,
+        );
+        if (gapFallState.players.player1.lastRespawnedAtSeconds !== null) {
+          break;
+        }
+      }
+      expect(gapFallState.players.player1.hearts).toBe(STARTING_HEARTS);
+      expect(gapFallState.players.player1.position.z).toBe(track.checkpoints[0].z);
+      expect(gapFallState.players.player1.isGrounded).toBe(true);
     });
   });
 });

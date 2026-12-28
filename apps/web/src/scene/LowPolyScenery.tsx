@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import { evaluateCourseFrame, resolvePlatformTopYAtZ } from '@dsa-arena/shared';
 import type { TrackConfig } from '@dsa-arena/shared';
 import { matchStore } from '../bridge/matchStore';
 import { WORLD_COLORS, WORLD_MATERIALS } from './worldMaterials';
@@ -52,11 +53,14 @@ interface WaterfallSpec {
   readonly islandZ: number;
   readonly width: number;
   readonly facingRotY: number;
+  readonly inwardX: number;
+  readonly inwardZ: number;
 }
 
 interface SanctuaryWingSpec {
-  readonly x: number;
-  readonly z: number;
+  readonly arcZ: number;
+  readonly lateralX: number;
+  readonly deckY: number;
   readonly topWidth: number;
   readonly topDepth: number;
   readonly underDepth: number;
@@ -65,9 +69,10 @@ interface SanctuaryWingSpec {
 }
 
 interface FloatingIslandSpec {
-  readonly x: number;
-  readonly y: number;
-  readonly z: number;
+  readonly arcZ: number;
+  readonly lateralOffset: number;
+  readonly worldPos: { readonly x: number; readonly y: number; readonly z: number };
+  readonly headingRadians: number;
   readonly rx: number;
   readonly rz: number;
   readonly coneDepth: number;
@@ -108,22 +113,24 @@ export function isSanctuaryCheckpointActivated(
 function AmbientSkyMotes({ track }: { readonly track: TrackConfig }) {
   const { geo, mat, basePositions } = useMemo(() => {
     const rand = seeded(6029);
-    const count = 64;
+    const totalCourse = Math.max(40, Math.abs(track.finishZ - track.startZ));
+    const count = Math.min(140, Math.max(64, Math.round(totalCourse * 0.19)));
     const positions = new Float32Array(count * 3);
     const base = new Float32Array(count * 3);
-    const spanZ = Math.abs(track.finishZ - track.startZ) + 28;
+    const spanZ = totalCourse + 28;
 
     for (let i = 0; i < count; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const x = side * (9.5 + rand() * 24);
-      const y = 1.4 + rand() * 10.5;
-      const z = track.startZ + 8 - rand() * spanZ;
-      positions[i * 3] = x;
-      positions[i * 3 + 1] = y;
-      positions[i * 3 + 2] = z;
-      base[i * 3] = x;
-      base[i * 3 + 1] = y;
-      base[i * 3 + 2] = z;
+      const arcZ = track.startZ + 8 - rand() * spanZ;
+      const lat = side * (11.5 + rand() * 24);
+      const yOffset = 1.4 + rand() * 10.5;
+      const frame = evaluateCourseFrame(track, arcZ, lat, yOffset);
+      positions[i * 3] = frame.worldPosition.x;
+      positions[i * 3 + 1] = frame.worldPosition.y;
+      positions[i * 3 + 2] = frame.worldPosition.z;
+      base[i * 3] = frame.worldPosition.x;
+      base[i * 3 + 1] = frame.worldPosition.y;
+      base[i * 3 + 2] = frame.worldPosition.z;
     }
 
     const geometry = new THREE.BufferGeometry();
@@ -139,7 +146,7 @@ function AmbientSkyMotes({ track }: { readonly track: TrackConfig }) {
     });
 
     return { geo: geometry, mat: material, basePositions: base };
-  }, [track.finishZ, track.startZ]);
+  }, [track]);
 
   useEffect(() => {
     return () => {
@@ -171,18 +178,21 @@ function AmbientSkyMotes({ track }: { readonly track: TrackConfig }) {
  * Pastel sky-blue to lavender vertical gradient dome + zenith star motes.
  */
 function SkyAtmosphere() {
+  const skyAnchorRef = useRef<THREE.Group>(null);
+  const skyRadius = 460;
+
   const skyGeo = useMemo(() => {
-    const geo = new THREE.SphereGeometry(430, 28, 18);
+    const geo = new THREE.SphereGeometry(skyRadius, 28, 18);
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
     const top = new THREE.Color(WORLD_COLORS.skyTop);
     const mid = new THREE.Color(WORLD_COLORS.skyMid);
     const horizon = new THREE.Color(WORLD_COLORS.skyHorizon);
-    const nadir = new THREE.Color('#c7b1e8');
+    const nadir = new THREE.Color('#eeb8ed');
     const c = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
-      const yNorm = THREE.MathUtils.clamp(pos.getY(i) / 430, -1, 1);
+      const yNorm = THREE.MathUtils.clamp(pos.getY(i) / skyRadius, -1, 1);
       if (yNorm >= 0.32) {
         c.copy(top);
       } else if (yNorm >= 0.14) {
@@ -208,10 +218,10 @@ function SkyAtmosphere() {
     for (let i = 0; i < count; i++) {
       const theta = rand() * Math.PI * 2;
       const phi = 0.7 + rand() * 0.68;
-      const r = 385;
+      const r = 415;
       positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
       positions[i * 3 + 1] = r * Math.cos(phi);
-      positions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta) - 85;
+      positions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -251,8 +261,18 @@ function SkyAtmosphere() {
     };
   }, [skyGeo, skyMat, starGeo, starMat]);
 
+  useFrame((state) => {
+    if (skyAnchorRef.current) {
+      skyAnchorRef.current.position.set(
+        state.camera.position.x,
+        0,
+        state.camera.position.z,
+      );
+    }
+  });
+
   return (
-    <group>
+    <group ref={skyAnchorRef}>
       <mesh geometry={skyGeo} material={skyMat} renderOrder={-2} />
       <points geometry={starGeo} material={starMat} renderOrder={-1} />
     </group>
@@ -261,64 +281,116 @@ function SkyAtmosphere() {
 
 /**
  * Three-layer periwinkle-blue & pastel lavender mountain skyline, sunken valley ruins,
- * and far horizon sky spires creating authentic atmospheric parallax.
+ * and distant cloud shelves dynamically scaled around the full course bounds.
  */
-function MountainRingAndAbyss() {
-  const { nearPeaks, midPeaks, farPeaks, skySpires } = useMemo(() => {
+function MountainRingAndAbyss({ track }: { readonly track: TrackConfig }) {
+  const { nearPeaks, midPeaks, farPeaks, skySpires, abyssCloudShelves } = useMemo(() => {
     const rand = seeded(8821);
     const near: PeakSpec[] = [];
     const mid: PeakSpec[] = [];
     const far: PeakSpec[] = [];
-    const centerZ = -95;
 
-    for (let i = 0; i < 24; i++) {
-      const angle = (i / 24) * Math.PI * 2;
-      const dist = 248 + rand() * 24;
+    const startWorld = evaluateCourseFrame(track, track.startZ, 0, 0).centerPosition;
+    const midWorld = evaluateCourseFrame(track, (track.startZ + track.finishZ) * 0.5, 0, 0).centerPosition;
+    const finishWorld = evaluateCourseFrame(track, track.finishZ, 0, 0).centerPosition;
+    const centerX = (startWorld.x + finishWorld.x) * 0.35 + midWorld.x * 0.3;
+    const centerZ = (startWorld.z + finishWorld.z) * 0.5;
+    const halfSpan = Math.max(
+      95,
+      Math.hypot(finishWorld.x - startWorld.x, finishWorld.z - startWorld.z) * 0.54,
+    );
+    const ringScale = halfSpan / 95;
+
+    for (let i = 0; i < 28; i++) {
+      const angle = (i / 28) * Math.PI * 2;
+      const dist = halfSpan + 145 + rand() * 32;
       near.push({
-        x: Math.cos(angle) * dist,
-        y: -30,
+        x: centerX + Math.cos(angle) * dist,
+        y: -28 + (midWorld.y * 0.35),
         z: centerZ + Math.sin(angle) * dist,
-        radius: 62 + rand() * 24,
-        height: 30 + rand() * 14,
+        radius: (62 + rand() * 24) * Math.min(2.1, ringScale),
+        height: (32 + rand() * 14) * Math.min(1.65, 0.75 + ringScale * 0.25),
         rotY: rand() * Math.PI,
       });
     }
 
-    for (let i = 0; i < 24; i++) {
-      const angle = ((i + 0.35) / 24) * Math.PI * 2;
-      const dist = 290 + rand() * 26;
+    for (let i = 0; i < 28; i++) {
+      const angle = ((i + 0.35) / 28) * Math.PI * 2;
+      const dist = halfSpan + 195 + rand() * 34;
       mid.push({
-        x: Math.cos(angle) * dist,
-        y: -31,
+        x: centerX + Math.cos(angle) * dist,
+        y: -29 + (midWorld.y * 0.35),
         z: centerZ + Math.sin(angle) * dist,
-        radius: 74 + rand() * 28,
-        height: 40 + rand() * 18,
+        radius: (74 + rand() * 28) * Math.min(2.2, ringScale),
+        height: (42 + rand() * 18) * Math.min(1.7, 0.75 + ringScale * 0.25),
         rotY: rand() * Math.PI,
       });
     }
 
-    for (let i = 0; i < 26; i++) {
-      const angle = ((i + 0.65) / 26) * Math.PI * 2;
-      const dist = 338 + rand() * 32;
+    for (let i = 0; i < 30; i++) {
+      const angle = ((i + 0.65) / 30) * Math.PI * 2;
+      const dist = halfSpan + 245 + rand() * 38;
       far.push({
-        x: Math.cos(angle) * dist,
-        y: -32,
+        x: centerX + Math.cos(angle) * dist,
+        y: -30 + (midWorld.y * 0.35),
         z: centerZ + Math.sin(angle) * dist,
-        radius: 90 + rand() * 34,
-        height: 50 + rand() * 22,
+        radius: (90 + rand() * 34) * Math.min(2.3, ringScale),
+        height: (54 + rand() * 22) * Math.min(1.75, 0.75 + ringScale * 0.25),
         rotY: rand() * Math.PI,
       });
     }
 
-    const spires = [
-      { x: -128, y: 18, z: -140, w: 6.5, h: 36, rotY: 0.25 },
-      { x: 132, y: 22, z: -158, w: 7.2, h: 42, rotY: -0.2 },
-      { x: -96, y: 26, z: -268, w: 8.5, h: 46, rotY: 0.1 },
-      { x: 108, y: 24, z: -272, w: 7.8, h: 42, rotY: -0.14 },
-    ];
+    const totalCourse = Math.abs(track.finishZ - track.startZ);
+    const spireCount = Math.max(4, Math.round(totalCourse / 95));
+    const spires = Array.from({ length: spireCount }, (_, i) => {
+      const frac = (i + 0.5) / spireCount;
+      const arcZ = track.startZ - frac * totalCourse;
+      const side = i % 2 === 0 ? -1 : 1;
+      const frame = evaluateCourseFrame(
+        track,
+        arcZ,
+        side * (88 + (i % 3) * 18),
+        14 + (i % 3) * 5,
+      );
+      return {
+        x: frame.worldPosition.x,
+        y: frame.worldPosition.y,
+        z: frame.worldPosition.z,
+        w: 6.5 + (i % 3) * 1.1,
+        h: 36 + (i % 3) * 6,
+        rotY: frame.headingRadians + (side > 0 ? -0.2 : 0.22),
+      };
+    });
 
-    return { nearPeaks: near, midPeaks: mid, farPeaks: far, skySpires: spires };
-  }, []);
+    const shelfCount = Math.max(4, Math.round(totalCourse / 55));
+    const shelves = Array.from({ length: shelfCount }, (_, i) => {
+      const frac = (i + 0.3) / shelfCount;
+      const arcZ = track.startZ - frac * totalCourse;
+      const side = i % 2 === 0 ? -1 : 1;
+      const frame = evaluateCourseFrame(
+        track,
+        arcZ,
+        side * (75 + (i % 3) * 20),
+        -24 - (i % 3) * 3,
+      );
+      return {
+        x: frame.worldPosition.x,
+        y: frame.worldPosition.y,
+        z: frame.worldPosition.z,
+        sx: 36 + (i % 3) * 6,
+        sy: 6.5 + (i % 2) * 1.2,
+        sz: 24 + (i % 2) * 4,
+      };
+    });
+
+    return {
+      nearPeaks: near,
+      midPeaks: mid,
+      farPeaks: far,
+      skySpires: spires,
+      abyssCloudShelves: shelves,
+    };
+  }, [track]);
 
   const nearRef = useRef<THREE.InstancedMesh>(null);
   const midRef = useRef<THREE.InstancedMesh>(null);
@@ -341,16 +413,6 @@ function MountainRingAndAbyss() {
     fill(midRef.current, midPeaks);
     fill(farRef.current, farPeaks);
   }, [farPeaks, midPeaks, nearPeaks]);
-
-  const abyssCloudShelves = useMemo(
-    () => [
-      { x: -115, y: -26, z: -75, sx: 38, sy: 6.5, sz: 24 },
-      { x: 118, y: -27, z: -105, sx: 40, sy: 6.8, sz: 26 },
-      { x: -105, y: -28, z: -175, sx: 42, sy: 7.2, sz: 28 },
-      { x: 108, y: -26, z: -205, sx: 38, sy: 6.5, sz: 24 },
-    ],
-    [],
-  );
 
   return (
     <group>
@@ -491,16 +553,37 @@ function FloatingSanctuaryCrystal({
 function TrackSanctuaryIslands({ track }: { readonly track: TrackConfig }) {
   const wings = useMemo<readonly SanctuaryWingSpec[]>(() => {
     const items: SanctuaryWingSpec[] = [
-      { x: -13.2, z: track.startZ - 1, topWidth: 9.2, topDepth: 11.5, underDepth: 10.5, ruinType: 'pillar', checkpointIndex: null },
-      { x: 13.2, z: track.startZ - 1, topWidth: 9.2, topDepth: 11.5, underDepth: 10.5, ruinType: 'none', checkpointIndex: null },
+      {
+        arcZ: track.startZ - 1,
+        lateralX: -14.0,
+        deckY: resolvePlatformTopYAtZ(track, track.startZ - 1),
+        topWidth: 9.2,
+        topDepth: 11.5,
+        underDepth: 10.5,
+        ruinType: 'pillar',
+        checkpointIndex: null,
+      },
+      {
+        arcZ: track.startZ - 1,
+        lateralX: 14.0,
+        deckY: resolvePlatformTopYAtZ(track, track.startZ - 1),
+        topWidth: 9.2,
+        topDepth: 11.5,
+        underDepth: 10.5,
+        ruinType: 'none',
+        checkpointIndex: null,
+      },
     ];
 
     track.checkpoints.forEach((cp, idx) => {
       const heroLeft = idx % 2 === 0;
       const heroSign = heroLeft ? -1 : 1;
+      const cpArcZ = cp.z - 0.65;
+      const cpDeckY = resolvePlatformTopYAtZ(track, cpArcZ);
       items.push({
-        x: heroSign * 14.0,
-        z: cp.z - 0.65,
+        arcZ: cpArcZ,
+        lateralX: heroSign * 14.8,
+        deckY: cpDeckY,
         topWidth: 10.6,
         topDepth: 10.4,
         underDepth: 11.8 + idx * 0.7,
@@ -508,8 +591,9 @@ function TrackSanctuaryIslands({ track }: { readonly track: TrackConfig }) {
         checkpointIndex: cp.index,
       });
       items.push({
-        x: -heroSign * 12.1,
-        z: cp.z - 0.65,
+        arcZ: cpArcZ,
+        lateralX: -heroSign * 13.0,
+        deckY: cpDeckY,
         topWidth: 6.4,
         topDepth: 7.4,
         underDepth: 8.6,
@@ -518,21 +602,56 @@ function TrackSanctuaryIslands({ track }: { readonly track: TrackConfig }) {
       });
     });
 
+    const finishDeckY = resolvePlatformTopYAtZ(track, track.finishZ);
     items.push(
-      { x: -15.4, z: track.finishZ - 3.5, topWidth: 11.6, topDepth: 16.5, underDepth: 15.5, ruinType: 'arch', checkpointIndex: track.checkpoints.length - 1 },
-      { x: 15.4, z: track.finishZ - 3.5, topWidth: 11.6, topDepth: 16.5, underDepth: 15.5, ruinType: 'pillar', checkpointIndex: track.checkpoints.length - 1 },
+      {
+        arcZ: track.finishZ - 3.5,
+        lateralX: -16.2,
+        deckY: finishDeckY,
+        topWidth: 11.6,
+        topDepth: 16.5,
+        underDepth: 15.5,
+        ruinType: 'arch',
+        checkpointIndex: track.checkpoints.length - 1,
+      },
+      {
+        arcZ: track.finishZ - 3.5,
+        lateralX: 16.2,
+        deckY: finishDeckY,
+        topWidth: 11.6,
+        topDepth: 16.5,
+        underDepth: 15.5,
+        ruinType: 'pillar',
+        checkpointIndex: track.checkpoints.length - 1,
+      },
     );
 
     return items;
-  }, [track.checkpoints, track.finishZ, track.startZ]);
+  }, [track]);
+
+  const keepFrame = useMemo(
+    () =>
+      evaluateCourseFrame(
+        track,
+        track.finishZ - 20,
+        22,
+        resolvePlatformTopYAtZ(track, track.finishZ),
+      ),
+    [track],
+  );
 
   return (
     <group>
       {wings.map((wing, idx) => {
-        const outerSign = wing.x < 0 ? -1 : 1;
+        const frame = evaluateCourseFrame(track, wing.arcZ, wing.lateralX, wing.deckY);
+        const outerSign = wing.lateralX < 0 ? -1 : 1;
         const radiusTop = Math.max(wing.topWidth, wing.topDepth) * 0.52;
         return (
-          <group key={idx} position={[wing.x, 0, wing.z]}>
+          <group
+            key={idx}
+            position={[frame.worldPosition.x, frame.worldPosition.y, frame.worldPosition.z]}
+            rotation={[0, frame.headingRadians, 0]}
+          >
             <mesh
               position={[0, -0.36, 0]}
               rotation={[0, (idx * 0.45) % Math.PI, 0]}
@@ -624,7 +743,10 @@ function TrackSanctuaryIslands({ track }: { readonly track: TrackConfig }) {
       })}
 
       {/* Grand Sky Keep Watchtower beyond Finish Citadel */}
-      <group position={[21, 0, track.finishZ - 20]}>
+      <group
+        position={[keepFrame.worldPosition.x, keepFrame.worldPosition.y, keepFrame.worldPosition.z]}
+        rotation={[0, keepFrame.headingRadians, 0]}
+      >
         <mesh position={[0, -0.35, 0]} material={WORLD_MATERIALS.islandGrass}>
           <boxGeometry args={[18, 0.7, 18]} />
         </mesh>
@@ -679,35 +801,92 @@ function TrackSanctuaryIslands({ track }: { readonly track: TrackConfig }) {
  * grass tufts, and drifting clouds.
  */
 function ScenicIslandsFloraAndClouds({ track }: { readonly track: TrackConfig }) {
-  const heroIslands = useMemo<readonly FloatingIslandSpec[]>(
-    () => [
-      { x: -34, y: 1.5, z: -18, rx: 10, rz: 8.5, coneDepth: 14, ruinVariant: 'obelisk', hasWaterfall: true, waterfallSide: 1 },
-      { x: 38, y: 3.5, z: -36, rx: 11, rz: 9, coneDepth: 16, ruinVariant: 'none' },
-      { x: -46, y: 6.2, z: -64, rx: 13.5, rz: 11, coneDepth: 19, ruinVariant: 'arch', hasWaterfall: true, waterfallSide: 1 },
-      { x: 42, y: -2.0, z: -84, rx: 10.5, rz: 9, coneDepth: 14, ruinVariant: 'none' },
-      { x: -36, y: -1.5, z: -112, rx: 11.5, rz: 9.5, coneDepth: 15, ruinVariant: 'none' },
-      { x: 48, y: 5.8, z: -124, rx: 13, rz: 11, coneDepth: 18, ruinVariant: 'obelisk', hasWaterfall: true, waterfallSide: -1 },
-      { x: -52, y: 3.2, z: -148, rx: 12, rz: 10, coneDepth: 17, ruinVariant: 'none' },
-      { x: 36, y: 2.0, z: -162, rx: 10.5, rz: 8.5, coneDepth: 14, ruinVariant: 'none' },
-      { x: -32, y: 8.5, z: -214, rx: 14, rz: 11, coneDepth: 19, ruinVariant: 'arch', hasWaterfall: true, waterfallSide: 1 },
-      { x: 54, y: 7.5, z: -222, rx: 13, rz: 10.5, coneDepth: 18, ruinVariant: 'obelisk' },
-    ],
-    [],
-  );
+  const heroIslands = useMemo<readonly FloatingIslandSpec[]>(() => {
+    const rand = seeded(4109);
+    const totalCourse = Math.max(120, Math.abs(track.finishZ - track.startZ));
+    const count = Math.max(10, Math.min(22, Math.round(totalCourse / 31)));
+    const variants: readonly FloatingIslandSpec['ruinVariant'][] = ['obelisk', 'none', 'arch', 'none', 'none'];
+    const result: FloatingIslandSpec[] = [];
+
+    for (let i = 0; i < count; i++) {
+      const frac = (i + 0.45) / count;
+      const arcZ = track.startZ - frac * (totalCourse + 26);
+      const side = i % 2 === 0 ? -1 : 1;
+      const lateralOffset = side * (36 + (i % 4) * 5.2 + rand() * 5.5);
+      const rx = 10 + (i % 4) * 1.15;
+      const rz = rx * 0.84;
+      const coneDepth = 14 + (i % 4) * 1.65;
+      const deckY = resolvePlatformTopYAtZ(track, arcZ);
+      const elevationDelta = (i % 3 === 0 ? 4.8 : i % 3 === 1 ? -1.4 : 2.1) + rand() * 1.6;
+      const frame = evaluateCourseFrame(track, arcZ, lateralOffset, deckY + elevationDelta);
+
+      let wx = frame.worldPosition.x;
+      const wy = frame.worldPosition.y;
+      let wz = frame.worldPosition.z;
+
+      // Ensure curved turns never let a scenic island clip into an adjacent bridge span
+      if (track.curve) {
+        const samples = track.curve.samples;
+        let closestDistSq = Infinity;
+        let closestX = wx;
+        let closestZ = wz;
+        for (let s = 0; s < samples.length; s++) {
+          const sample = samples[s];
+          const dx = wx - sample.x;
+          const dz = wz - sample.z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < closestDistSq) {
+            closestDistSq = dSq;
+            closestX = sample.x;
+            closestZ = sample.z;
+          }
+        }
+        const minClearance = rx + 22;
+        const dist = Math.sqrt(closestDistSq);
+        if (dist < minClearance) {
+          const nx = dist > 0.01 ? (wx - closestX) / dist : side;
+          const nz = dist > 0.01 ? (wz - closestZ) / dist : 0;
+          wx = closestX + nx * minClearance;
+          wz = closestZ + nz * minClearance;
+        }
+      }
+
+      const hasWaterfall = i % 3 === 0;
+      const ruinVariant = variants[i % variants.length];
+      result.push({
+        arcZ,
+        lateralOffset,
+        worldPos: { x: wx, y: wy, z: wz },
+        headingRadians: frame.headingRadians,
+        rx,
+        rz,
+        coneDepth,
+        ruinVariant,
+        hasWaterfall,
+        waterfallSide: lateralOffset < 0 ? 1 : -1,
+      });
+    }
+    return result;
+  }, [track]);
 
   const waterfalls = useMemo<readonly WaterfallSpec[]>(() => {
     return heroIslands
       .filter((isl) => isl.hasWaterfall)
       .map((isl) => {
-        const inwardSign = isl.waterfallSide ?? (isl.x < 0 ? 1 : -1);
+        const inwardSign = isl.waterfallSide ?? (isl.lateralOffset < 0 ? 1 : -1);
+        const cosH = Math.cos(isl.headingRadians);
+        const sinH = Math.sin(isl.headingRadians);
+        const lx = inwardSign * (isl.rx * 0.985);
+        const lz = isl.rx * 0.28;
         return {
-          // Align parallel to the +X/+Z octagonal rim facet so it spills cleanly toward the camera
-          islandX: isl.x + inwardSign * (isl.rx * 0.985),
-          topY: isl.y + 0.62,
+          islandX: isl.worldPos.x + lx * cosH + lz * sinH,
+          topY: isl.worldPos.y + 0.62,
           fallDrop: 10.8 + isl.coneDepth * 0.42,
-          islandZ: isl.z + isl.rx * 0.28,
+          islandZ: isl.worldPos.z - lx * sinH + lz * cosH,
           width: 2.25,
-          facingRotY: inwardSign > 0 ? -0.39 : 0.39,
+          facingRotY: isl.headingRadians + (inwardSign > 0 ? -0.39 : 0.39),
+          inwardX: inwardSign * cosH,
+          inwardZ: -inwardSign * sinH,
         };
       });
   }, [heroIslands]);
@@ -722,99 +901,130 @@ function ScenicIslandsFloraAndClouds({ track }: { readonly track: TrackConfig })
 
     const tints: readonly TreeSpec['tint'][] = ['gold', 'amber', 'rust'];
 
-    const sanctuarySpots: readonly { x: number; z: number }[] = [
-      { x: -14.8, z: track.startZ + 1.5 },
-      { x: 14.5, z: track.startZ - 2.2 },
+    const sanctuarySpots: readonly { arcZ: number; lateralX: number }[] = [
+      { arcZ: track.startZ + 1.5, lateralX: -15.6 },
+      { arcZ: track.startZ - 2.2, lateralX: 15.2 },
       ...track.checkpoints.flatMap((cp, idx) => {
         const heroSign = idx % 2 === 0 ? -1 : 1;
         return [
-          { x: heroSign * 15.6, z: cp.z + 1.6 },
-          { x: heroSign * 14.0, z: cp.z - 3.4 },
-          { x: -heroSign * 13.0, z: cp.z - 1.2 },
+          { arcZ: cp.z + 1.6, lateralX: heroSign * 16.2 },
+          { arcZ: cp.z - 3.4, lateralX: heroSign * 14.6 },
+          { arcZ: cp.z - 1.2, lateralX: -heroSign * 13.8 },
         ];
       }),
-      { x: -16.8, z: track.finishZ - 2.0 },
-      { x: -14.4, z: track.finishZ - 7.8 },
-      { x: 16.5, z: track.finishZ - 1.5 },
+      { arcZ: track.finishZ - 2.0, lateralX: -17.4 },
+      { arcZ: track.finishZ - 7.8, lateralX: -15.2 },
+      { arcZ: track.finishZ - 1.5, lateralX: 17.2 },
     ];
 
     sanctuarySpots.forEach((spot, idx) => {
+      const deckY = resolvePlatformTopYAtZ(track, spot.arcZ);
+      const frame = evaluateCourseFrame(track, spot.arcZ, spot.lateralX, deckY);
+      const wx = frame.worldPosition.x;
+      const wy = frame.worldPosition.y;
+      const wz = frame.worldPosition.z;
       treeList.push({
-        x: spot.x,
-        y: -0.02,
-        z: spot.z,
+        x: wx,
+        y: wy - 0.02,
+        z: wz,
         scale: 0.92 + rand() * 0.45,
         rotY: rand() * Math.PI * 2,
         tint: tints[idx % tints.length],
       });
       shrubList.push({
-        x: spot.x + (rand() - 0.5) * 3.0,
-        y: 0.02,
-        z: spot.z + (rand() - 0.5) * 3.0,
+        x: wx + (rand() - 0.5) * 3.0,
+        y: wy + 0.02,
+        z: wz + (rand() - 0.5) * 3.0,
         scale: 0.72 + rand() * 0.42,
         rotY: rand() * Math.PI * 2,
       });
       if (idx % 2 === 0) {
+        const sideShift = spot.lateralX < 0 ? -1.4 : 1.4;
         boulderList.push({
-          x: spot.x + (spot.x < 0 ? -1.4 : 1.4),
-          y: 0.05,
-          z: spot.z + (rand() - 0.5) * 2.5,
+          x: wx + sideShift * Math.cos(frame.headingRadians),
+          y: wy + 0.05,
+          z: wz - sideShift * Math.sin(frame.headingRadians),
           scale: 0.75 + rand() * 0.48,
           rotY: rand() * Math.PI,
         });
       }
       for (let g = 0; g < 3; g++) {
         tuftList.push({
-          x: spot.x + (rand() - 0.5) * 4.4,
-          y: 0.02,
-          z: spot.z + (rand() - 0.5) * 4.4,
+          x: wx + (rand() - 0.5) * 4.4,
+          y: wy + 0.02,
+          z: wz + (rand() - 0.5) * 4.4,
           scale: 0.78 + rand() * 0.55,
           rotY: rand() * Math.PI,
         });
       }
     });
 
+    // Subtle trackside grass tufts & small autumn accents on FLOATING_ISLAND grassy margins
+    track.platforms.forEach((plat, pIdx) => {
+      if (plat.style !== 'FLOATING_ISLAND') return;
+      const span = Math.abs(plat.endZ - plat.startZ);
+      const count = Math.max(2, Math.floor(span / 10));
+      for (let i = 0; i < count; i++) {
+        const arcZ = plat.startZ - ((i + 0.5) / count) * span;
+        const side = (i + pIdx) % 2 === 0 ? -1 : 1;
+        const halfW = plat.halfWidth ?? track.laneHalfWidth;
+        const frame = evaluateCourseFrame(
+          track,
+          arcZ,
+          side * (halfW + 1.2 + rand() * 1.4),
+          plat.topY,
+        );
+        tuftList.push({
+          x: frame.worldPosition.x,
+          y: frame.worldPosition.y + 0.02,
+          z: frame.worldPosition.z,
+          scale: 0.8 + rand() * 0.5,
+          rotY: rand() * Math.PI,
+        });
+      }
+    });
+
     heroIslands.forEach((isl, idx) => {
-      const topY = isl.y + 0.55;
+      const topY = isl.worldPos.y + 0.55;
       treeList.push({
-        x: isl.x + (rand() - 0.5) * isl.rx * 0.6,
+        x: isl.worldPos.x + (rand() - 0.5) * isl.rx * 0.6,
         y: topY,
-        z: isl.z + (rand() - 0.5) * isl.rz * 0.6,
+        z: isl.worldPos.z + (rand() - 0.5) * isl.rz * 0.6,
         scale: 1.05 + rand() * 0.48,
         rotY: rand() * Math.PI * 2,
         tint: tints[(idx + 1) % tints.length],
       });
       treeList.push({
-        x: isl.x + (rand() - 0.5) * isl.rx * 0.75,
+        x: isl.worldPos.x + (rand() - 0.5) * isl.rx * 0.75,
         y: topY,
-        z: isl.z + (rand() - 0.5) * isl.rz * 0.75,
+        z: isl.worldPos.z + (rand() - 0.5) * isl.rz * 0.75,
         scale: 0.78 + rand() * 0.35,
         rotY: rand() * Math.PI * 2,
         tint: tints[(idx + 2) % tints.length],
       });
       shrubList.push({
-        x: isl.x + (rand() - 0.5) * isl.rx * 0.85,
+        x: isl.worldPos.x + (rand() - 0.5) * isl.rx * 0.85,
         y: topY + 0.05,
-        z: isl.z + (rand() - 0.5) * isl.rz * 0.85,
+        z: isl.worldPos.z + (rand() - 0.5) * isl.rz * 0.85,
         scale: 0.9 + rand() * 0.55,
         rotY: rand() * Math.PI * 2,
       });
       boulderList.push({
-        x: isl.x + (rand() - 0.5) * isl.rx * 0.75,
+        x: isl.worldPos.x + (rand() - 0.5) * isl.rx * 0.75,
         y: topY + 0.08,
-        z: isl.z + (rand() - 0.5) * isl.rz * 0.75,
+        z: isl.worldPos.z + (rand() - 0.5) * isl.rz * 0.75,
         scale: 1.0 + rand() * 0.65,
         rotY: rand() * Math.PI,
       });
 
-      const baseCloudY = isl.y - isl.coneDepth * 0.52;
+      const baseCloudY = isl.worldPos.y - isl.coneDepth * 0.52;
       for (let p = 0; p < 5; p++) {
         const angle = (p / 5) * Math.PI * 2 + rand() * 0.4;
         const spread = p === 0 ? 0 : 4.2 + rand() * 2.8;
         cloudList.push({
-          x: isl.x + Math.cos(angle) * spread,
+          x: isl.worldPos.x + Math.cos(angle) * spread,
           y: baseCloudY + (p % 2 === 0 ? 0.9 : -0.6) + (rand() - 0.5) * 0.8,
-          z: isl.z + Math.sin(angle) * spread,
+          z: isl.worldPos.z + Math.sin(angle) * spread,
           sx: (p === 0 ? 6.8 : 4.4) + rand() * 2.4,
           sy: (p === 0 ? 3.1 : 2.3) + rand() * 1.1,
           sz: (p === 0 ? 6.2 : 4.2) + rand() * 2.2,
@@ -823,31 +1033,50 @@ function ScenicIslandsFloraAndClouds({ track }: { readonly track: TrackConfig })
       }
     });
 
-    for (let z = -15; z >= -195; z -= 30) {
-      const side = (Math.abs(z) / 30) % 2 === 0 ? -1 : 1;
+    // Billowing corridor clouds below & beside the curved bridges across the entire course
+    const totalCourse = Math.max(120, Math.abs(track.finishZ - track.startZ));
+    const bandSteps = Math.max(7, Math.min(20, Math.round(totalCourse / 34)));
+    for (let step = 0; step < bandSteps; step++) {
+      const arcZ = track.startZ - 12 - (step / bandSteps) * (totalCourse + 12);
+      const side = step % 2 === 0 ? -1 : 1;
+      const deckY = resolvePlatformTopYAtZ(track, arcZ);
       for (let p = 0; p < 3; p++) {
+        const frame = evaluateCourseFrame(
+          track,
+          arcZ + (rand() - 0.5) * 8,
+          side * (19 + p * 7.5) + (rand() - 0.5) * 4,
+          deckY - 11.5 - rand() * 4.5,
+        );
         cloudList.push({
-          x: side * (16 + p * 6) + (rand() - 0.5) * 4,
-          y: -11.5 - rand() * 4,
-          z: z + (rand() - 0.5) * 8,
-          sx: 7.5 + rand() * 4.5,
-          sy: 2.9 + rand() * 1.5,
-          sz: 6.5 + rand() * 3.5,
+          x: frame.worldPosition.x,
+          y: frame.worldPosition.y,
+          z: frame.worldPosition.z,
+          sx: 8.5 + rand() * 5.0,
+          sy: 3.1 + rand() * 1.6,
+          sz: 7.2 + rand() * 3.8,
           soft: p === 2,
         });
       }
     }
 
-    for (let i = 0; i < 24; i++) {
-      const angle = (i / 24) * Math.PI * 2;
-      const r = 135 + rand() * 95;
+    const startWorld = evaluateCourseFrame(track, track.startZ, 0, 0).centerPosition;
+    const finishWorld = evaluateCourseFrame(track, track.finishZ, 0, 0).centerPosition;
+    const horizonCx = (startWorld.x + finishWorld.x) * 0.5;
+    const horizonCz = (startWorld.z + finishWorld.z) * 0.5;
+    const horizonSpan = Math.max(
+      115,
+      Math.hypot(finishWorld.x - startWorld.x, finishWorld.z - startWorld.z) * 0.55,
+    );
+    for (let i = 0; i < 28; i++) {
+      const angle = (i / 28) * Math.PI * 2;
+      const r = horizonSpan + 95 + rand() * 115;
       cloudList.push({
-        x: Math.cos(angle) * r,
-        y: -19 - rand() * 9,
-        z: -95 + Math.sin(angle) * r,
-        sx: 22 + rand() * 16,
-        sy: 5.2 + rand() * 3.6,
-        sz: 16 + rand() * 12,
+        x: horizonCx + Math.cos(angle) * r,
+        y: -18 - rand() * 9,
+        z: horizonCz + Math.sin(angle) * r,
+        sx: 24 + rand() * 16,
+        sy: 5.5 + rand() * 3.6,
+        sz: 18 + rand() * 12,
         soft: i % 2 === 0,
       });
     }
@@ -859,7 +1088,7 @@ function ScenicIslandsFloraAndClouds({ track }: { readonly track: TrackConfig })
       boulders: boulderList,
       clouds: cloudList,
     };
-  }, [heroIslands, track.checkpoints, track.finishZ, track.startZ]);
+  }, [heroIslands, track]);
 
   const goldTrees = useMemo(() => trees.filter((t) => t.tint === 'gold'), [trees]);
   const amberTrees = useMemo(() => trees.filter((t) => t.tint === 'amber'), [trees]);
@@ -918,17 +1147,16 @@ function ScenicIslandsFloraAndClouds({ track }: { readonly track: TrackConfig })
       let dropIdx = 0;
       let foamIdx = 0;
       waterfalls.forEach((wf, wIdx) => {
-        const inwardSign = wf.islandX < 0 ? 1 : -1;
         for (let seg = 0; seg < 6; seg++) {
           const frac = ((t * 0.95 + seg / 6 + wIdx * 0.13) % 1);
           const py = wf.topY - frac * wf.fallDrop;
           const outward = 0.28 + Math.sin(frac * Math.PI * 0.5) * 0.3;
           const laneSpread = ((seg % 3) - 1) * (wf.width * 0.28);
-          const swayX = inwardSign * outward - Math.sin(wf.facingRotY) * laneSpread;
-          const swayZ = wf.islandZ + Math.cos(wf.facingRotY) * laneSpread;
+          const swayX = wf.inwardX * outward - Math.sin(wf.facingRotY) * laneSpread;
+          const swayZ = wf.inwardZ * outward + Math.cos(wf.facingRotY) * laneSpread;
           const scaleD = wf.width * (0.28 + (seg % 2) * 0.12);
           const fadeScaleY = 1.9 * Math.sin(Math.max(0.08, Math.min(0.92, frac)) * Math.PI);
-          animDummy.position.set(wf.islandX + swayX, py, swayZ);
+          animDummy.position.set(wf.islandX + swayX, py, wf.islandZ + swayZ);
           animDummy.rotation.set(0, wf.facingRotY, 0);
           animDummy.scale.set(0.24, Math.max(0.65, fadeScaleY), scaleD);
           animDummy.updateMatrix();
@@ -940,11 +1168,11 @@ function ScenicIslandsFloraAndClouds({ track }: { readonly track: TrackConfig })
           const pulse = (t * 1.25 + fp / 3 + wIdx * 0.3) % 1;
           const r = 0.95 + pulse * 1.45;
           animDummy.position.set(
-            wf.islandX + inwardSign * 0.42,
+            wf.islandX + wf.inwardX * 0.42 - Math.sin(wf.facingRotY) * (fp - 1) * 0.72,
             wf.topY - wf.fallDrop + 0.25 + pulse * 0.6,
-            wf.islandZ + (fp - 1) * 0.72,
+            wf.islandZ + wf.inwardZ * 0.42 + Math.cos(wf.facingRotY) * (fp - 1) * 0.72,
           );
-          animDummy.rotation.set(0, pulse * 2.1, 0);
+          animDummy.rotation.set(0, wf.facingRotY + pulse * 2.1, 0);
           animDummy.scale.set(r, r * 0.55, r);
           animDummy.updateMatrix();
           waterfallFoamRef.current!.setMatrixAt(foamIdx++, animDummy.matrix);
@@ -1043,13 +1271,12 @@ function ScenicIslandsFloraAndClouds({ track }: { readonly track: TrackConfig })
 
     if (waterfallCurtainRef.current) {
       waterfalls.forEach((wf, idx) => {
-        const inwardSign = wf.islandX < 0 ? 1 : -1;
         dummy.position.set(
-          wf.islandX + inwardSign * 0.24,
+          wf.islandX + wf.inwardX * 0.24,
           wf.topY - wf.fallDrop * 0.5,
-          wf.islandZ,
+          wf.islandZ + wf.inwardZ * 0.24,
         );
-        dummy.rotation.set(0, wf.facingRotY, inwardSign * -0.02);
+        dummy.rotation.set(0, wf.facingRotY, 0);
         dummy.scale.set(0.36, wf.fallDrop, wf.width);
         dummy.updateMatrix();
         waterfallCurtainRef.current!.setMatrixAt(idx, dummy.matrix);
@@ -1062,7 +1289,11 @@ function ScenicIslandsFloraAndClouds({ track }: { readonly track: TrackConfig })
     <group>
       {/* Mid-distance Scenic Floating Islands with Tiered Crags, Ruins & Waterfalls */}
       {heroIslands.map((isl, idx) => (
-        <group key={idx} position={[isl.x, isl.y, isl.z]}>
+        <group
+          key={idx}
+          position={[isl.worldPos.x, isl.worldPos.y, isl.worldPos.z]}
+          rotation={[0, isl.headingRadians, 0]}
+        >
           <mesh position={[0, 0.2, 0]} material={WORLD_MATERIALS.islandGrass}>
             <cylinderGeometry args={[isl.rx, isl.rx * 1.04, 0.9, 8]} />
           </mesh>
@@ -1236,7 +1467,7 @@ export function LowPolyScenery({ track }: LowPolySceneryProps) {
   return (
     <group>
       <SkyAtmosphere />
-      <MountainRingAndAbyss />
+      <MountainRingAndAbyss track={track} />
       <TrackSanctuaryIslands track={track} />
       <ScenicIslandsFloraAndClouds track={track} />
       <AmbientSkyMotes track={track} />

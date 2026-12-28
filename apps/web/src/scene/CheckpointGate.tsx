@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import { evaluateCourseFrame, resolvePlatformTopYAtZ } from '@dsa-arena/shared';
 import type { PlayerId, TrackConfig } from '@dsa-arena/shared';
 import { matchStore } from '../bridge/matchStore';
 import {
@@ -12,6 +13,7 @@ import type { GateAnimationState } from './raceAnimations';
 import { WORLD_MATERIALS } from './worldMaterials';
 
 export interface CheckpointGateProps {
+  readonly track: TrackConfig;
   readonly checkpoint: TrackConfig['checkpoints'][number];
   readonly playerId: PlayerId;
   readonly laneCenterX: number;
@@ -52,6 +54,7 @@ interface BurstSeed {
  *   retracts the barrier cleanly, and fires a single lightweight instanced burst.
  */
 export function CheckpointGate({
+  track,
   checkpoint,
   playerId,
   laneCenterX,
@@ -253,8 +256,21 @@ export function CheckpointGate({
     }
   });
 
+  const deckY = resolvePlatformTopYAtZ(track, checkpoint.z);
+  const gateFrame = useMemo(
+    () => evaluateCourseFrame(track, checkpoint.z - 0.65, laneCenterX, deckY),
+    [checkpoint.z, deckY, laneCenterX, track],
+  );
+
   return (
-    <group position={[laneCenterX, 0, checkpoint.z - 0.65]}>
+    <group
+      position={[
+        gateFrame.worldPosition.x,
+        gateFrame.worldPosition.y,
+        gateFrame.worldPosition.z,
+      ]}
+      rotation={[0, gateFrame.headingRadians, 0]}
+    >
       {/* Threshold rune strip inlaid flush at deck level */}
       <mesh position={[0, 0.012, 0.65]} material={gateMats.runeMat}>
         <boxGeometry args={[laneHalfWidth * 2 - 0.04, 0.024, 0.14]} />

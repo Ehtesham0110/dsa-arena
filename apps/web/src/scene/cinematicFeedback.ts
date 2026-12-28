@@ -1,3 +1,4 @@
+import { evaluateCourseFrame } from '@dsa-arena/shared';
 import type { PlayerId } from '@dsa-arena/shared';
 import type { MatchRenderSnapshot } from '../bridge/matchStore';
 
@@ -182,6 +183,11 @@ export function stepCinematicCameraState(
       countUnlocked(render.players.player2.checkpointStatuses)
     : unlockedCount;
 
+  // Respawn teleports the player backward (+Z) to the start or last solved checkpoint
+  const isRespawnSnap =
+    localPlayer.position.z - prev.lastLocalZ > 8 &&
+    prev.initializedForPlayer === localPlayerId;
+
   const isMatchReset =
     (render.elapsedSeconds < prev.lastElapsedSeconds - 0.05) ||
     (render.elapsedSeconds < 0.1 && prev.lastLocalZ < -2 && localPlayer.position.z > -1.5);
@@ -189,7 +195,8 @@ export function stepCinematicCameraState(
   const shouldSnap =
     prev.initializedForPlayer !== localPlayerId ||
     prev.initializedMode !== render.player2Mode ||
-    isMatchReset;
+    isMatchReset ||
+    isRespawnSnap;
 
   const smoothFactor = 1 - Math.exp(-8 * clampedDt);
   const slowFactor = 1 - Math.exp(-4.5 * clampedDt);
@@ -265,17 +272,37 @@ export function stepCinematicCameraState(
     const trailZ = Math.max(p1Pos.z, p2Pos.z);
     const gap = Math.max(0, trailZ - leadZ);
 
-    // Frame symmetrically between both racing lanes, pulling back to keep both visible
+    // Frame symmetrically along the actual curved road tangent, pulling back to keep both lanes visible
     const midX = (p1Pos.x + p2Pos.x) * 0.25 + smoothedLateralOffset;
     const extraBack = Math.min(gap * 0.44, 13.5);
     const extraUp = Math.min(gap * 0.22, 5.0);
+    const camArcZ = trailZ + 10.2 + extraBack + unlockWave * 0.5 + finishFocus * 1.8;
     const lookBlendZ = lerp(trailZ, leadZ, 0.48) - 7.8;
+    const lookArcZ = lerp(
+      lookBlendZ - extraBack * 0.22,
+      render.track.finishZ - 2.5,
+      finishFocus * 0.45,
+    );
     const winnerX =
       render.winnerId === 'player2'
         ? render.track.laneCenters.player2
         : render.winnerId === 'player1'
           ? render.track.laneCenters.player1
           : 0;
+    const lookLateralX = lerp((p1Pos.x + p2Pos.x) * 0.18, winnerX * 0.25, finishFocus);
+
+    const camCurvePos = evaluateCourseFrame(
+      render.track,
+      camArcZ,
+      midX + impactOffsetX * 0.5,
+      5.55 + extraUp - checkpointFocus * 0.1 + finishFocus * 1.1 + impactOffsetY,
+    ).worldPosition;
+    const lookCurvePos = evaluateCourseFrame(
+      render.track,
+      lookArcZ,
+      lookLateralX,
+      1.38 + checkpointFocus * 0.35 + finishFocus * 0.8,
+    ).worldPosition;
 
     return {
       nextState: {
@@ -296,16 +323,8 @@ export function stepCinematicCameraState(
         localPlayerId,
         opponentId,
         shouldSnap,
-        cameraPosition: {
-          x: midX + impactOffsetX * 0.5,
-          y: 5.55 + extraUp - checkpointFocus * 0.1 + finishFocus * 1.1 + impactOffsetY,
-          z: trailZ + 10.2 + extraBack + unlockWave * 0.5 + finishFocus * 1.8,
-        },
-        lookAt: {
-          x: lerp((p1Pos.x + p2Pos.x) * 0.18, winnerX * 0.25, finishFocus),
-          y: 1.38 + checkpointFocus * 0.35 + finishFocus * 0.8,
-          z: lerp(lookBlendZ - extraBack * 0.22, render.track.finishZ - 2.5, finishFocus * 0.45),
-        },
+        cameraPosition: camCurvePos,
+        lookAt: lookCurvePos,
         targetFov:
           BASE_CAMERA_FOV +
           Math.min(gap * 0.18, 4.5) +
@@ -327,10 +346,18 @@ export function stepCinematicCameraState(
   const sprintDropY = Math.max(0, smoothedSpeedRatio) * 0.18;
   const sprintLookZ = Math.max(0, smoothedSpeedRatio) * 1.5;
 
-  const camX = localPlayer.position.x * 0.48 + smoothedLateralOffset * 0.55 + impactOffsetX;
-  const camY =
-    5.4 + gapExtraUp - sprintDropY + checkpointFocus * 0.42 + finishFocus * 1.25 + impactOffsetY;
-  const camZ =
+  const isLocalFalling = localPlayer.fallPhase !== 'NONE';
+  const camLocalOffsetX =
+    localPlayer.position.x * 0.48 + smoothedLateralOffset * 0.55 + impactOffsetX;
+  const camOffsetY =
+    5.4 +
+    gapExtraUp -
+    sprintDropY +
+    checkpointFocus * 0.42 +
+    finishFocus * 1.25 +
+    impactOffsetY +
+    (isLocalFalling ? 1.1 : Math.max(0, localPlayer.position.y) * 0.28);
+  const camArcZ =
     localPlayer.position.z +
     9.4 +
     gapExtraBack +
@@ -339,18 +366,35 @@ export function stepCinematicCameraState(
     unlockWave * 0.8 +
     finishFocus * 2.1;
 
-  const lookX =
+  const lookLocalOffsetX =
     localPlayer.position.x * 0.36 +
     opponent.position.x * 0.14 +
     smoothedLateralOffset * 0.35;
-  const lookY = 1.38 + checkpointFocus * 0.72 + finishFocus * 0.95;
-  const lookZ =
-    localPlayer.position.z -
-    8.6 -
-    aheadBias -
-    sprintLookZ +
-    checkpointFocus * 0.8 -
-    finishFocus * 2.4;
+  // When falling, pitch look-down partially toward the falling player without clipping under clouds
+  const lookOffsetY = isLocalFalling
+    ? Math.max(-2.6, localPlayer.position.y * 0.45) + 0.6
+    : 1.38 + checkpointFocus * 0.72 + finishFocus * 0.95 + Math.max(0, localPlayer.position.y) * 0.22;
+  const lookArcZ = isLocalFalling
+    ? localPlayer.position.z - 2.2
+    : localPlayer.position.z -
+      8.6 -
+      aheadBias -
+      sprintLookZ +
+      checkpointFocus * 0.8 -
+      finishFocus * 2.4;
+
+  const camWorld = evaluateCourseFrame(
+    render.track,
+    camArcZ,
+    camLocalOffsetX,
+    camOffsetY,
+  ).worldPosition;
+  const lookWorld = evaluateCourseFrame(
+    render.track,
+    lookArcZ,
+    lookLocalOffsetX,
+    lookOffsetY,
+  ).worldPosition;
 
   const targetFov =
     BASE_CAMERA_FOV +
@@ -378,8 +422,8 @@ export function stepCinematicCameraState(
       localPlayerId,
       opponentId,
       shouldSnap,
-      cameraPosition: { x: camX, y: camY, z: camZ },
-      lookAt: { x: lookX, y: lookY, z: lookZ },
+      cameraPosition: camWorld,
+      lookAt: lookWorld,
       targetFov,
       zDelta,
     },

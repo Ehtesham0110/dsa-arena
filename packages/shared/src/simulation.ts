@@ -22,9 +22,12 @@ import {
   getObstacleLaneOffsetX,
   getRotatingSweeperState,
   resolveCheckpointRespawnZ,
+  resolvePlatformEdgeAfterZ,
+  resolvePlatformEdgeBeforeZ,
   resolvePlatformSurfaceAt,
   resolvePlatformTopYAtZ,
 } from './constants';
+import { evaluateCourseFrame } from './courseCurve';
 import {
   nextRandom,
   randomRange,
@@ -102,6 +105,23 @@ function createInitialCheckpoints(
   }));
 }
 
+function withCourseTransform(
+  player: PlayerState,
+  track: MatchState['config']['track'],
+): PlayerState {
+  const frame = evaluateCourseFrame(
+    track,
+    player.position.z,
+    player.position.x,
+    player.position.y,
+  );
+  return {
+    ...player,
+    worldPosition: frame.worldPosition,
+    headingRadians: frame.headingRadians,
+  };
+}
+
 function createInitialPlayerState(
   id: PlayerId,
   label: string,
@@ -109,11 +129,15 @@ function createInitialPlayerState(
   startZ: number,
   startY: number,
   puzzles: readonly PuzzleDefinition[],
+  track: MatchState['config']['track'],
 ): PlayerState {
+  const frame = evaluateCourseFrame(track, startZ, laneX, startY);
   return {
     id,
     label,
     position: { x: laneX, y: startY, z: startZ },
+    worldPosition: frame.worldPosition,
+    headingRadians: frame.headingRadians,
     velocityY: 0,
     velocityZ: 0,
     isGrounded: true,
@@ -212,22 +236,25 @@ function applyTimeoutPolicy(
         message: 'Time expired! Returned to segment start.',
       },
     };
-    return {
-      ...player,
-      position: { ...player.position, y: respawnY, z: respawnZ },
-      velocityY: 0,
-      velocityZ: 0,
-      isGrounded: true,
-      fallPhase: 'NONE',
-      fallRespawnRemainingSeconds: 0,
-      fallStartedAtSeconds: null,
-      slideRemainingSeconds: 0,
-      slideCooldownRemainingSeconds: 0,
-      staggerRemainingSeconds: 0,
-      invulnerableRemainingSeconds: 0,
-      status: 'RACING',
-      checkpoints: replaceCheckpointAt(player.checkpoints, cpIndex, resetCheckpoint),
-    };
+    return withCourseTransform(
+      {
+        ...player,
+        position: { ...player.position, y: respawnY, z: respawnZ },
+        velocityY: 0,
+        velocityZ: 0,
+        isGrounded: true,
+        fallPhase: 'NONE',
+        fallRespawnRemainingSeconds: 0,
+        fallStartedAtSeconds: null,
+        slideRemainingSeconds: 0,
+        slideCooldownRemainingSeconds: 0,
+        staggerRemainingSeconds: 0,
+        invulnerableRemainingSeconds: 0,
+        status: 'RACING',
+        checkpoints: replaceCheckpointAt(player.checkpoints, cpIndex, resetCheckpoint),
+      },
+      state.config.track,
+    );
   }
 
   // HARD_EXPIRE
@@ -359,21 +386,24 @@ function completeFallRespawn(
   const respawnZ = resolveCheckpointRespawnZ(track, player.currentCheckpointIndex);
   const respawnY = resolvePlatformTopYAtZ(track, respawnZ);
 
-  return {
-    ...player,
-    position: { x: laneCenter, y: respawnY, z: respawnZ },
-    velocityY: 0,
-    velocityZ: 0,
-    isGrounded: true,
-    fallPhase: 'NONE',
-    fallRespawnRemainingSeconds: 0,
-    fallStartedAtSeconds: null,
-    lastRespawnedAtSeconds: nextElapsedSeconds,
-    slideRemainingSeconds: 0,
-    slideCooldownRemainingSeconds: 0,
-    staggerRemainingSeconds: 0,
-    invulnerableRemainingSeconds: Math.max(invulnRemaining, FALL_RESPAWN_INVULN_SECONDS),
-  };
+  return withCourseTransform(
+    {
+      ...player,
+      position: { x: laneCenter, y: respawnY, z: respawnZ },
+      velocityY: 0,
+      velocityZ: 0,
+      isGrounded: true,
+      fallPhase: 'NONE',
+      fallRespawnRemainingSeconds: 0,
+      fallStartedAtSeconds: null,
+      lastRespawnedAtSeconds: nextElapsedSeconds,
+      slideRemainingSeconds: 0,
+      slideCooldownRemainingSeconds: 0,
+      staggerRemainingSeconds: 0,
+      invulnerableRemainingSeconds: Math.max(invulnRemaining, FALL_RESPAWN_INVULN_SECONDS),
+    },
+    track,
+  );
 }
 
 function distanceSqPointToAabb2D(
@@ -509,7 +539,7 @@ function evaluateRotatingSweeperCollision(
   playerMaxY: number,
 ): SweeperCollisionContact | null {
   const sweeper = getRotatingSweeperState(obs, elapsedSeconds);
-  const cx = laneCenter + obs.laneOffsetX;
+  const cx = obs.sweeperSpace === 'COURSE_CENTER' ? obs.laneOffsetX : laneCenter + obs.laneOffsetX;
   const cz = obs.z;
 
   const broadPad = sweeper.radius + sweeper.armRadius;
@@ -700,22 +730,25 @@ function stepRacingPlayer(
     ) {
       return {
         enteredCheckpoint: true,
-        player: {
-          ...player,
-          position: { x: nextX, y: checkpointDeckY, z: targetCheckpoint.z },
-          velocityY: 0,
-          velocityZ: 0,
-          isGrounded: true,
-          fallPhase: 'NONE',
-          fallRespawnRemainingSeconds: 0,
-          fallStartedAtSeconds: null,
-          slideRemainingSeconds: 0,
-          slideCooldownRemainingSeconds: 0,
-          staggerRemainingSeconds: 0,
-          invulnerableRemainingSeconds: invulnRemaining,
-          lastLandedAtSeconds: player.lastLandedAtSeconds,
-          status: 'AT_CHECKPOINT',
-        },
+        player: withCourseTransform(
+          {
+            ...player,
+            position: { x: nextX, y: checkpointDeckY, z: targetCheckpoint.z },
+            velocityY: 0,
+            velocityZ: 0,
+            isGrounded: true,
+            fallPhase: 'NONE',
+            fallRespawnRemainingSeconds: 0,
+            fallStartedAtSeconds: null,
+            slideRemainingSeconds: 0,
+            slideCooldownRemainingSeconds: 0,
+            staggerRemainingSeconds: 0,
+            invulnerableRemainingSeconds: invulnRemaining,
+            lastLandedAtSeconds: player.lastLandedAtSeconds,
+            status: 'AT_CHECKPOINT',
+          },
+          track,
+        ),
       };
     }
   }
@@ -777,17 +810,19 @@ function stepRacingPlayer(
   // Prevent clipping horizontally into the vertical front face of an elevated platform within its lateral bounds
   if (nextY < 10) {
     for (const plat of track.platforms) {
-      const platHalfWidth = plat.halfWidth ?? track.laneHalfWidth;
       const inPlatformX =
-        Math.abs(nextX - laneCenter) <= platHalfWidth + PLAYER_HITBOX.halfWidth;
+        plat.shape === 'CIRCLE' && plat.circleRadius
+          ? Math.abs(nextX) <= plat.circleRadius + PLAYER_HITBOX.halfWidth
+          : Math.abs(nextX - laneCenter) <= (plat.halfWidth ?? track.laneHalfWidth) + PLAYER_HITBOX.halfWidth;
+      const edgeBeforeZ = resolvePlatformEdgeBeforeZ(plat, nextX);
       if (
         inPlatformX &&
-        prevZ > plat.startZ &&
-        rawNextZ <= plat.startZ &&
+        prevZ > edgeBeforeZ &&
+        rawNextZ <= edgeBeforeZ &&
         nextY < plat.topY - PLATFORM_STEP_TOLERANCE &&
         nextY + PLAYER_HITBOX.height > plat.topY - 2.0
       ) {
-        rawNextZ = Math.max(rawNextZ, plat.startZ + PLAYER_HITBOX.halfDepth + 0.02);
+        rawNextZ = Math.max(rawNextZ, edgeBeforeZ + PLAYER_HITBOX.halfDepth + 0.02);
         velocityZ = 0;
         break;
       }
@@ -811,21 +846,24 @@ function stepRacingPlayer(
     if (track.fallRespawnDelaySeconds > 0) {
       return {
         enteredCheckpoint: false,
-        player: {
-          ...player,
-          position: { x: nextX, y: track.fallThresholdY, z: rawNextZ },
-          velocityY: 0,
-          velocityZ: 0,
-          isGrounded: false,
-          fallPhase: 'RESPAWNING',
-          fallRespawnRemainingSeconds: track.fallRespawnDelaySeconds,
-          fallStartedAtSeconds: nextFallStartedAt ?? nextElapsedSeconds,
-          slideRemainingSeconds: 0,
-          slideCooldownRemainingSeconds: 0,
-          staggerRemainingSeconds: staggerRemaining,
-          invulnerableRemainingSeconds: invulnRemaining,
-          lastLandedAtSeconds: nextLastLandedAt,
-        },
+        player: withCourseTransform(
+          {
+            ...player,
+            position: { x: nextX, y: track.fallThresholdY, z: rawNextZ },
+            velocityY: 0,
+            velocityZ: 0,
+            isGrounded: false,
+            fallPhase: 'RESPAWNING',
+            fallRespawnRemainingSeconds: track.fallRespawnDelaySeconds,
+            fallStartedAtSeconds: nextFallStartedAt ?? nextElapsedSeconds,
+            slideRemainingSeconds: 0,
+            slideCooldownRemainingSeconds: 0,
+            staggerRemainingSeconds: staggerRemaining,
+            invulnerableRemainingSeconds: invulnRemaining,
+            lastLandedAtSeconds: nextLastLandedAt,
+          },
+          track,
+        ),
       };
     }
 
@@ -969,45 +1007,51 @@ function stepRacingPlayer(
 
     return {
       enteredCheckpoint: false,
-      player: {
-        ...player,
-        position: { x: nextX, y: finishDeckY, z: track.finishZ },
-        velocityY: 0,
-        velocityZ: 0,
-        isGrounded: true,
-        fallPhase: 'NONE',
-        fallRespawnRemainingSeconds: 0,
-        fallStartedAtSeconds: null,
-        slideRemainingSeconds: 0,
-        slideCooldownRemainingSeconds: 0,
-        staggerRemainingSeconds: 0,
-        invulnerableRemainingSeconds: nextInvuln,
-        lastLandedAtSeconds: nextLastLandedAt,
-        lastHitAtSeconds: nextLastHitAt,
-        status: 'FINISHED',
-        finishTimeSeconds: exactFinishTime,
-      },
+      player: withCourseTransform(
+        {
+          ...player,
+          position: { x: nextX, y: finishDeckY, z: track.finishZ },
+          velocityY: 0,
+          velocityZ: 0,
+          isGrounded: true,
+          fallPhase: 'NONE',
+          fallRespawnRemainingSeconds: 0,
+          fallStartedAtSeconds: null,
+          slideRemainingSeconds: 0,
+          slideCooldownRemainingSeconds: 0,
+          staggerRemainingSeconds: 0,
+          invulnerableRemainingSeconds: nextInvuln,
+          lastLandedAtSeconds: nextLastLandedAt,
+          lastHitAtSeconds: nextLastHitAt,
+          status: 'FINISHED',
+          finishTimeSeconds: exactFinishTime,
+        },
+        track,
+      ),
     };
   }
 
   return {
     enteredCheckpoint: false,
-    player: {
-      ...player,
-      position: { x: nextX, y: nextY, z: rawNextZ },
-      velocityY: nextVelocityY,
-      velocityZ,
-      isGrounded: nextIsGrounded,
-      fallPhase: nextFallPhase,
-      fallRespawnRemainingSeconds: 0,
-      fallStartedAtSeconds: nextFallStartedAt,
-      slideRemainingSeconds: nextSlideRemaining,
-      slideCooldownRemainingSeconds: nextSlideCooldown,
-      staggerRemainingSeconds: nextStagger,
-      invulnerableRemainingSeconds: nextInvuln,
-      lastLandedAtSeconds: nextLastLandedAt,
-      lastHitAtSeconds: nextLastHitAt,
-    },
+    player: withCourseTransform(
+      {
+        ...player,
+        position: { x: nextX, y: nextY, z: rawNextZ },
+        velocityY: nextVelocityY,
+        velocityZ,
+        isGrounded: nextIsGrounded,
+        fallPhase: nextFallPhase,
+        fallRespawnRemainingSeconds: 0,
+        fallStartedAtSeconds: nextFallStartedAt,
+        slideRemainingSeconds: nextSlideRemaining,
+        slideCooldownRemainingSeconds: nextSlideCooldown,
+        staggerRemainingSeconds: nextStagger,
+        invulnerableRemainingSeconds: nextInvuln,
+        lastLandedAtSeconds: nextLastLandedAt,
+        lastHitAtSeconds: nextLastHitAt,
+      },
+      track,
+    ),
   };
 }
 
@@ -1193,9 +1237,13 @@ function computeAutoRivalInput(
 
     if (obs.kind === 'ROTATING_SWEEPER') {
       const radius = obs.sweeperRadius ?? 1.38;
+      const reachZ =
+        obs.sweeperSpace === 'COURSE_CENTER'
+          ? Math.sqrt(Math.max(0, radius * radius - player.position.x * player.position.x)) || radius
+          : radius;
       if (
-        distanceAhead <= radius + 4.2 &&
-        distanceAhead >= -(radius + PLAYER_HITBOX.halfDepth + 0.1) &&
+        distanceAhead <= reachZ + 4.2 &&
+        distanceAhead >= -(reachZ + PLAYER_HITBOX.halfDepth + 0.1) &&
         (!activeSweeper || distanceAhead < activeSweeper.distanceAhead)
       ) {
         activeSweeper = { obs, distanceAhead };
@@ -1207,19 +1255,24 @@ function computeAutoRivalInput(
   if (activeSweeper && player.staggerRemainingSeconds <= 0) {
     const { obs, distanceAhead } = activeSweeper;
     const sweeper = getRotatingSweeperState(obs, state.elapsedSeconds);
+    const isCourseCentered = obs.sweeperSpace === 'COURSE_CENTER';
     const effectiveSpeed = Math.max(
       0.1,
       track.forwardSpeed * state.config.autoRival.speedFactor,
     );
     const playerOffsetX = player.position.x - laneCenter;
     const maxSafeOffset = Math.max(0.2, track.laneHalfWidth - 0.25);
-    const hubAvoidOffset = Math.min(
-      maxSafeOffset,
-      sweeper.hubRadius + PLAYER_HITBOX.halfWidth + 0.22,
-    );
 
-    if (committedObstacleId !== obs.id || committedTargetOffsetX === null) {
+    if (isCourseCentered) {
+      // Shared central hub lives at course center (X = 0); keep AI cleanly inside its own lane center
       committedObstacleId = obs.id;
+      committedTargetOffsetX = 0;
+    } else if (committedObstacleId !== obs.id || committedTargetOffsetX === null) {
+      committedObstacleId = obs.id;
+      const hubAvoidOffset = Math.min(
+        maxSafeOffset,
+        sweeper.hubRadius + PLAYER_HITBOX.halfWidth + 0.22,
+      );
       const leftCandidate = clamp(obs.laneOffsetX - hubAvoidOffset, -maxSafeOffset, maxSafeOffset);
       const rightCandidate = clamp(obs.laneOffsetX + hubAvoidOffset, -maxSafeOffset, maxSafeOffset);
       committedTargetOffsetX =
@@ -1229,23 +1282,35 @@ function computeAutoRivalInput(
     }
 
     const targetX = clamp(
-      laneCenter + committedTargetOffsetX,
+      laneCenter + (committedTargetOffsetX ?? 0),
       laneCenter - track.laneHalfWidth,
       laneCenter + track.laneHalfWidth,
     );
-    if (committedTargetOffsetX < 0 && player.position.x > targetX + 0.06) {
+    if ((committedTargetOffsetX ?? 0) < 0 && player.position.x > targetX + 0.06) {
       left = true;
-    } else if (committedTargetOffsetX > 0 && player.position.x < targetX - 0.06) {
+    } else if ((committedTargetOffsetX ?? 0) > 0 && player.position.x < targetX - 0.06) {
       right = true;
+    } else if (isCourseCentered) {
+      if (player.position.x > laneCenter + 0.15) left = true;
+      else if (player.position.x < laneCenter - 0.15) right = true;
     }
 
     // Check forward passage samples along deterministic sweeper rotation
-    const passHorizon = (Math.max(0, distanceAhead) + sweeper.radius + PLAYER_HITBOX.halfDepth + 0.5) / effectiveSpeed;
+    const evalCenterX = isCourseCentered ? obs.laneOffsetX : laneCenter;
+    const localReach = isCourseCentered
+      ? Math.sqrt(Math.max(0, sweeper.radius * sweeper.radius - targetX * targetX))
+      : sweeper.radius;
+    const passHorizon = (Math.max(0, distanceAhead) + localReach + PLAYER_HITBOX.halfDepth + 0.5) / effectiveSpeed;
     const sampleStep = 0.04;
     let predictedConflict = false;
-    let imminentConflict = false;
+    let firstConflictTime = Number.POSITIVE_INFINITY;
+    let lastConflictTime = 0;
     for (let t = 0; t <= Math.min(0.85, passHorizon); t += sampleStep) {
       const sampleZ = player.position.z - effectiveSpeed * t;
+      const prevSampleZ =
+        t > 0
+          ? player.position.z - effectiveSpeed * Math.max(0, t - MAX_SIMULATION_DT)
+          : player.position.z;
       const sampleX = clamp(
         player.position.x + Math.sign(targetX - player.position.x) * Math.min(Math.abs(targetX - player.position.x), track.strafeSpeed * t),
         laneCenter - track.laneHalfWidth,
@@ -1254,27 +1319,38 @@ function computeAutoRivalInput(
       const hit = evaluateRotatingSweeperCollision(
         obs,
         state.elapsedSeconds + t,
-        laneCenter,
+        evalCenterX,
         sampleX - PLAYER_HITBOX.halfWidth,
         sampleX + PLAYER_HITBOX.halfWidth,
         sampleZ - PLAYER_HITBOX.halfDepth,
-        sampleZ + PLAYER_HITBOX.halfDepth,
+        prevSampleZ + PLAYER_HITBOX.halfDepth,
         player.position.y,
         player.position.y + PLAYER_HITBOX.height,
       );
       if (hit) {
         predictedConflict = true;
-        if (t <= 0.3) {
-          imminentConflict = true;
+        if (t < firstConflictTime) {
+          firstConflictTime = t;
         }
-        break;
+        lastConflictTime = t;
+        if (!isCourseCentered) {
+          break;
+        }
       }
     }
 
+    const imminentConflict = firstConflictTime <= 0.3;
     const canJumpClear = sweeper.armMaxY <= sweeper.baseY + 1.05;
     const canSlideUnder = sweeper.armMinY >= sweeper.baseY + PLAYER_HITBOX.slideHeight + 0.1;
     if (predictedConflict && canJumpClear && player.isGrounded) {
-      if ((distanceAhead >= 2.25 && distanceAhead <= 3.15) || (imminentConflict && distanceAhead >= 0.35)) {
+      if (isCourseCentered) {
+        // Delay jump until the full swept conflict interval sits comfortably inside the high jump window
+        const clearsFullWindow = firstConflictTime >= 0.08 && lastConflictTime <= 0.48;
+        const emergencyTakeoff = firstConflictTime <= 0.1;
+        if ((clearsFullWindow || emergencyTakeoff) && distanceAhead >= -localReach + 0.35) {
+          jump = true;
+        }
+      } else if ((distanceAhead >= 2.25 && distanceAhead <= 3.15) || (imminentConflict && distanceAhead >= -localReach + 0.35)) {
         jump = true;
       }
     } else if (predictedConflict && canSlideUnder && distanceAhead <= 3.8) {
@@ -1302,7 +1378,8 @@ function computeAutoRivalInput(
     laneCenter,
   );
   if (supportingPlat?.hasGapAfter) {
-    const distToGapEdge = player.position.z - supportingPlat.endZ;
+    const edgeAfterZ = resolvePlatformEdgeAfterZ(supportingPlat, player.position.x);
+    const distToGapEdge = player.position.z - edgeAfterZ;
     if (
       distToGapEdge >= 0.25 &&
       distToGapEdge <= 1.05 &&
@@ -1579,6 +1656,7 @@ export function createInitialMatchState(options: CreateMatchOptions = {}): Match
       track.startZ,
       startY,
       puzzleSelection.puzzles,
+      track,
     ),
     player2: createInitialPlayerState(
       'player2',
@@ -1587,6 +1665,7 @@ export function createInitialMatchState(options: CreateMatchOptions = {}): Match
       track.startZ,
       startY,
       puzzleSelection.puzzles,
+      track,
     ),
   };
 
