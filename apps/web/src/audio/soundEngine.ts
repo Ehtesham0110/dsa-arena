@@ -5,7 +5,10 @@ import type { MatchRenderSnapshot, MatchUiSnapshot } from '../bridge/matchStore'
 export type SoundEffectId =
   | 'race_start'
   | 'jump'
+  | 'land'
   | 'slide'
+  | 'fall'
+  | 'respawn'
   | 'collision'
   | 'correct'
   | 'incorrect'
@@ -78,8 +81,17 @@ const SFX_RECIPES: Readonly<Record<SoundEffectId, readonly ToneStep[]>> = {
   jump: [
     { freqStart: 240, freqEnd: 520, duration: 0.11, delay: 0, type: 'sine', peakGain: 0.075 },
   ],
+  land: [
+    { freqStart: 145, freqEnd: 82, duration: 0.065, delay: 0, type: 'sine', peakGain: 0.042 },
+  ],
   slide: [
     { freqStart: 310, freqEnd: 145, duration: 0.12, delay: 0, type: 'triangle', peakGain: 0.065 },
+  ],
+  fall: [
+    { freqStart: 420, freqEnd: 140, duration: 0.24, delay: 0, type: 'sine', peakGain: 0.05 },
+  ],
+  respawn: [
+    { freqStart: 330, freqEnd: 660, duration: 0.14, delay: 0, type: 'triangle', peakGain: 0.055 },
   ],
   collision: [
     { freqStart: 155, freqEnd: 58, duration: 0.16, delay: 0, type: 'sawtooth', peakGain: 0.09 },
@@ -429,6 +441,26 @@ export function collectFrameAudioEvents(
 
     if (prevP.isGrounded && !currP.isGrounded && currP.velocityY > 0.1) {
       events.push('jump');
+    }
+
+    if (
+      !prevP.isGrounded &&
+      currP.isGrounded &&
+      currP.fallPhase === 'NONE' &&
+      currP.lastRespawnedAtSeconds === prevP.lastRespawnedAtSeconds
+    ) {
+      events.push('land');
+    }
+
+    if (prevP.fallPhase !== 'FALLING' && currP.fallPhase === 'FALLING') {
+      events.push('fall');
+    }
+
+    if (
+      currP.lastRespawnedAtSeconds !== null &&
+      currP.lastRespawnedAtSeconds !== prevP.lastRespawnedAtSeconds
+    ) {
+      events.push('respawn');
     }
 
     if (prevP.slideRemainingSeconds <= 0 && currP.slideRemainingSeconds > 0) {

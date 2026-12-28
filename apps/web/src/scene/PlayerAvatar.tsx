@@ -49,6 +49,7 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
   const rightLegRef = useRef<THREE.Group>(null);
   const markerRef = useRef<THREE.Mesh>(null);
   const stridePhaseRef = useRef(0);
+  const prevLocalXRef = useRef(matchStore.renderRef.current.players[playerId].position.x);
   const prevUnlockedCountRef = useRef(0);
   const unlockAuraRemainingRef = useRef(0);
   const hitElapsedRef = useRef(0);
@@ -111,8 +112,13 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
       unlockAuraRemainingRef.current = 0;
       prevHitAtRef.current = null;
       hitElapsedRef.current = 0;
+      prevLocalXRef.current = player.position.x;
     }
     prevElapsedRef.current = render.elapsedSeconds;
+
+    const lateralSpeed =
+      clampedDt > 0.001 ? (player.position.x - prevLocalXRef.current) / clampedDt : 0;
+    prevLocalXRef.current = player.position.x;
 
     let unlockedCount = 0;
     for (const s of player.checkpointStatuses) {
@@ -181,10 +187,10 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
     const isFinished = player.status === 'FINISHED';
 
     if (isMoving) {
-      stridePhaseRef.current += delta * 12;
+      stridePhaseRef.current += clampedDt * (8.5 + speed * 0.42);
     }
 
-    const damp = 1 - Math.exp(-14 * Math.min(delta, 0.05));
+    const damp = 1 - Math.exp(-14 * clampedDt);
     const fallFlail = isFalling ? Math.sin(render.elapsedSeconds * 18) : 0;
 
     // Leg & arm poses: fall flail vs eliminated sprawl vs low slide vs jumping tuck vs running stride
@@ -287,22 +293,37 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
           ? (1 - timeSinceLand / 0.22) * 0.16
           : 0;
 
+      const timeSinceRespawn =
+        player.lastRespawnedAtSeconds !== null
+          ? render.elapsedSeconds - player.lastRespawnedAtSeconds
+          : 99;
+      const respawnPopScale =
+        timeSinceRespawn >= 0 && timeSinceRespawn < 0.28
+          ? 0.65 + (timeSinceRespawn / 0.28) * 0.35
+          : 1;
+
       const fallTumbleScale = isFalling
         ? Math.max(0.55, 1 - Math.max(0, -player.position.y) * 0.05)
         : 1;
-      const targetScaleY = isSliding
+      const targetScaleY = (isSliding
         ? 0.56
         : isAirborne
           ? 1.07 * fallTumbleScale
-          : 1 - squashAmount;
-      const targetScaleXZ = isSliding
+          : 1 - squashAmount) * respawnPopScale;
+      const targetScaleXZ = (isSliding
         ? 1.04
         : isAirborne
           ? 0.95 * fallTumbleScale
-          : 1 + squashAmount * 0.6;
+          : 1 + squashAmount * 0.6) * respawnPopScale;
       bodyGroupRef.current.scale.set(targetScaleXZ, targetScaleY, targetScaleXZ);
 
       const fallPitch = isFalling ? Math.min(1.4, Math.max(0.35, -player.position.y * 0.26)) : 0;
+      const sprintLeanX = isMoving ? Math.min(0.11, speed * 0.009) : 0;
+      const strafeBankZ =
+        !isFalling && !isEliminated && !isRespawning
+          ? THREE.MathUtils.clamp(-lateralSpeed * 0.018, -0.13, 0.13)
+          : 0;
+
       bodyGroupRef.current.rotation.x = THREE.MathUtils.lerp(
         bodyGroupRef.current.rotation.x,
         isFalling
@@ -315,7 +336,7 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
                 ? 0.22
                 : isAirborne
                   ? -0.1
-                  : 0,
+                  : sprintLeanX,
         damp,
       );
       bodyGroupRef.current.rotation.z = THREE.MathUtils.lerp(
@@ -326,7 +347,7 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
             ? isPlayer1
               ? 1.48
               : -1.48
-            : 0,
+            : strafeBankZ,
         damp,
       );
     }

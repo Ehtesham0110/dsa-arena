@@ -77,6 +77,7 @@ export function FollowCamera() {
   const motionStateRef = useRef<CameraMotionState>(createCameraMotionState());
   const currentLookAtRef = useRef(new THREE.Vector3(0, 1.2, -10));
   const currentFovRef = useRef(BASE_CAMERA_FOV);
+  const currentBankRef = useRef(0);
   const behindIndicatorRef = useRef<THREE.Group>(null);
   const aheadIndicatorRef = useRef<THREE.Group>(null);
   const behindConeRef = useRef<THREE.Mesh>(null);
@@ -95,7 +96,7 @@ export function FollowCamera() {
     );
     motionStateRef.current = nextState;
 
-    const { localPlayerId, opponentId, shouldSnap, zDelta, targetFov } = targets;
+    const { localPlayerId, opponentId, shouldSnap, zDelta, targetFov, bankRadians } = targets;
     const localPos = render.players[localPlayerId].position;
     const opponentPos = render.players[opponentId].position;
 
@@ -110,17 +111,30 @@ export function FollowCamera() {
       camera.position.copy(TEMP_TARGET_POS);
       currentLookAtRef.current.copy(TEMP_TARGET_LOOK);
       currentFovRef.current = targetFov;
+      currentBankRef.current = bankRadians;
       if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
         const persp = camera as THREE.PerspectiveCamera;
         persp.fov = targetFov;
         persp.updateProjectionMatrix();
       }
       camera.lookAt(currentLookAtRef.current);
+      if (Math.abs(currentBankRef.current) > 0.0005) {
+        camera.rotateZ(currentBankRef.current);
+      }
     } else {
       const smooth = 1 - Math.exp(-7.2 * clampedDt);
       camera.position.lerp(TEMP_TARGET_POS, smooth);
       currentLookAtRef.current.lerp(TEMP_TARGET_LOOK, smooth);
       camera.lookAt(currentLookAtRef.current);
+
+      currentBankRef.current = THREE.MathUtils.lerp(
+        currentBankRef.current,
+        bankRadians,
+        1 - Math.exp(-6.5 * clampedDt),
+      );
+      if (Math.abs(currentBankRef.current) > 0.0005) {
+        camera.rotateZ(currentBankRef.current);
+      }
 
       const fovSmooth = 1 - Math.exp(-4.8 * clampedDt);
       const nextFov = THREE.MathUtils.lerp(currentFovRef.current, targetFov, fovSmooth);

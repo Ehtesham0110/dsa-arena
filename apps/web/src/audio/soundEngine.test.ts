@@ -154,6 +154,51 @@ describe('Milestone 4.4C: Procedural Web Audio SFX Engine & Controls', () => {
     const afterSlideRender = store.getRenderSnapshot();
     expect(collectFrameAudioEvents(beforeSlideRender, afterSlideRender)).toContain('slide');
 
+    // Frame cue detects landing after airborne jump and fall/respawn cues cleanly
+    const groundedSnapshot = afterSlideRender;
+    const airborneSnapshot = {
+      ...groundedSnapshot,
+      elapsedSeconds: groundedSnapshot.elapsedSeconds + 0.05,
+      players: {
+        ...groundedSnapshot.players,
+        player1: { ...groundedSnapshot.players.player1, isGrounded: false, velocityY: 5 },
+      },
+    };
+    const landedSnapshot = {
+      ...groundedSnapshot,
+      elapsedSeconds: groundedSnapshot.elapsedSeconds + 0.25,
+      players: {
+        ...groundedSnapshot.players,
+        player1: { ...groundedSnapshot.players.player1, isGrounded: true, velocityY: 0 },
+      },
+    };
+    expect(collectFrameAudioEvents(airborneSnapshot, landedSnapshot)).toContain('land');
+
+    const fallingSnapshot = {
+      ...airborneSnapshot,
+      elapsedSeconds: groundedSnapshot.elapsedSeconds + 0.4,
+      players: {
+        ...airborneSnapshot.players,
+        player1: { ...airborneSnapshot.players.player1, fallPhase: 'FALLING' as const },
+      },
+    };
+    expect(collectFrameAudioEvents(airborneSnapshot, fallingSnapshot)).toContain('fall');
+
+    const respawnedSnapshot = {
+      ...fallingSnapshot,
+      elapsedSeconds: groundedSnapshot.elapsedSeconds + 1.1,
+      players: {
+        ...fallingSnapshot.players,
+        player1: {
+          ...fallingSnapshot.players.player1,
+          fallPhase: 'NONE' as const,
+          isGrounded: true,
+          lastRespawnedAtSeconds: groundedSnapshot.elapsedSeconds + 1.1,
+        },
+      },
+    };
+    expect(collectFrameAudioEvents(fallingSnapshot, respawnedSnapshot)).toContain('respawn');
+
     // Drive forward into Hurdle 1 to verify collision cue
     let prevRender = afterSlideRender;
     let collisionCues: string[] = [];

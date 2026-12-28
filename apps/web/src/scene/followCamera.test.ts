@@ -4,6 +4,7 @@ import { createMatchStore } from '../bridge/matchStore';
 import {
   BASE_CAMERA_FOV,
   COLLISION_IMPULSE_DURATION_SECONDS,
+  MAX_CAMERA_BANK_RADIANS,
   UNLOCK_BOOST_DURATION_SECONDS,
   createCameraMotionState,
   createOvertakeTrackerState,
@@ -321,5 +322,78 @@ describe('Milestone 4.4C: Cinematic Camera & Competitive Feedback', () => {
     };
     const respawnCam = stepCinematicCameraState(fallingCam.nextState, respawnSnapshot, 0.05, 6.6);
     expect(respawnCam.targets.shouldSnap).toBe(true);
+    expect(respawnCam.nextState.respawnSettleRemaining).toBeGreaterThan(0);
+  });
+
+  it('applies bounded curved banking, jump-arc widening, and Giant Clock Arena elevated framing cleanly', () => {
+    const store = createMatchStore({
+      courseProfile: 'full',
+      localPlayerId: 'player1',
+      player2Mode: 'AUTO_RIVAL',
+      adaptiveDifficulty: { explicitDifficulty: 'medium' },
+      puzzlePool: TEST_POOL,
+      seed: 77,
+    });
+
+    let camState = createCameraMotionState();
+    camState = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 0).nextState;
+
+    // 1. High-speed curved sprint produces smooth bounded horizon bank & jump arc widens FOV
+    let maxObservedBank = 0;
+    for (let i = 0; i < 80; i++) {
+      store.step(0.05, {
+        player1: { forward: true, slide: false, left: false, right: false, jump: false },
+      });
+      const stepRes = stepCinematicCameraState(
+        camState,
+        store.renderRef.current,
+        0.05,
+        (i + 1) * 0.05,
+      );
+      camState = stepRes.nextState;
+      maxObservedBank = Math.max(maxObservedBank, Math.abs(stepRes.targets.bankRadians));
+    }
+    expect(maxObservedBank).toBeGreaterThan(0.002);
+    expect(maxObservedBank).toBeLessThanOrEqual(MAX_CAMERA_BANK_RADIANS);
+
+    const preJumpRes = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 4.05);
+    camState = preJumpRes.nextState;
+    for (let i = 0; i < 5; i++) {
+      store.step(0.05, {
+        player1: { forward: true, slide: false, left: false, right: false, jump: i === 0 },
+      });
+      camState = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 4.1 + i * 0.05).nextState;
+    }
+    const airborneRes = stepCinematicCameraState(camState, store.renderRef.current, 0.05, 4.4);
+    expect(airborneRes.nextState.jumpArcFocus).toBeGreaterThan(0.2);
+    expect(airborneRes.targets.targetFov).toBeGreaterThan(preJumpRes.targets.targetFov);
+
+    // 2. Approaching Giant Clock Arena (plat-1-clock) elevates camera & widens FOV without hub clipping
+    const clockPlat = store.renderRef.current.track.platforms.find((p) => p.style === 'CLOCK_ARENA')!;
+    const clockCenterZ = (clockPlat.startZ + clockPlat.endZ) * 0.5;
+    const approachSnapshot = {
+      ...store.renderRef.current,
+      players: {
+        ...store.renderRef.current.players,
+        player1: {
+          ...store.renderRef.current.players.player1,
+          position: { x: -3.5, y: 0, z: clockPlat.startZ + 6 },
+          velocityZ: -11,
+          isGrounded: true,
+          fallPhase: 'NONE' as const,
+        },
+      },
+    };
+    let clockCamState = createCameraMotionState();
+    clockCamState = stepCinematicCameraState(clockCamState, approachSnapshot, 0.05, 0).nextState;
+    for (let i = 0; i < 15; i++) {
+      clockCamState = stepCinematicCameraState(clockCamState, approachSnapshot, 0.05, 0.05 * (i + 1)).nextState;
+    }
+    const clockRes = stepCinematicCameraState(clockCamState, approachSnapshot, 0.05, 1.0);
+    expect(clockRes.nextState.clockArenaFocus).toBeGreaterThan(0.9);
+    // Elevated safely above the 1.65m central hub & widens view to show giant rotating arms across both lanes
+    expect(clockRes.targets.cameraPosition.y).toBeGreaterThan(7.0);
+    expect(clockRes.targets.targetFov).toBeGreaterThan(BASE_CAMERA_FOV + 4.5);
+    expect(Math.hypot(clockRes.targets.cameraPosition.z - clockCenterZ, 0)).toBeGreaterThan(10);
   });
 });
