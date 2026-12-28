@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { matchStore } from '../bridge/matchStore';
-import { MILESTONE_PUZZLES } from '@dsa-arena/shared/data';
+import { OFFLINE_AI_PUZZLES } from '../data/offlineAiPuzzles';
 import { CHECKPOINT_CATEGORY_ORDER, PUZZLE_CATEGORY_LABELS } from '@dsa-arena/shared';
 import type { PuzzleDefinition } from '@dsa-arena/shared';
 import { FloatingPuzzlePanel, RaceHUD, VictoryOverlay } from './index';
@@ -115,7 +115,7 @@ describe('Milestone 2.1 UI: 5-Checkpoint HUD, Categorized Puzzle Panels & Victor
   it('shows Gate 1..5 unlocked explanations between gates without obscuring the next gate puzzle', () => {
     matchStore.initialize({
       player2Mode: 'LOCAL_HUMAN',
-      puzzlePool: MILESTONE_PUZZLES,
+      puzzlePool: OFFLINE_AI_PUZZLES,
       seed: 21,
     });
 
@@ -133,7 +133,7 @@ describe('Milestone 2.1 UI: 5-Checkpoint HUD, Categorized Puzzle Panels & Victor
       // Previous gate's unlock banner never obscures active puzzle panel
       expect(gateHtml).not.toContain('data-testid="unlocked-banner-player1"');
 
-      const fullPuzzle = MILESTONE_PUZZLES.find((p) => p.id === prompt.id)!;
+      const fullPuzzle = OFFLINE_AI_PUZZLES.find((p) => p.id === prompt.id)!;
       if (gate < 2) {
         const wrongIdx = fullPuzzle.correctOptionIndex === 0 ? 1 : 0;
         matchStore.submitAnswer('player1', wrongIdx);

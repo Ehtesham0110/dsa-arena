@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MILESTONE_PUZZLES } from '@dsa-arena/shared/data';
+import { OFFLINE_AI_PUZZLES } from '../data/offlineAiPuzzles';
 import { createMatchStore } from '../bridge/matchStore';
 import {
   BASE_CAMERA_FOV,
@@ -12,7 +12,7 @@ import {
   stepOvertakeTracker,
 } from './cinematicFeedback';
 
-const TEST_POOL = MILESTONE_PUZZLES.slice(0, 5);
+const TEST_POOL = OFFLINE_AI_PUZZLES.slice(0, 5);
 
 describe('Milestone 4.4C: Cinematic Camera & Competitive Feedback', () => {
   it('follows localPlayerId = player1 and player2 with acceleration pullback and lateral weave in AUTO_RIVAL', () => {
@@ -395,5 +395,40 @@ describe('Milestone 4.4C: Cinematic Camera & Competitive Feedback', () => {
     expect(clockRes.targets.cameraPosition.y).toBeGreaterThan(7.0);
     expect(clockRes.targets.targetFov).toBeGreaterThan(BASE_CAMERA_FOV + 4.5);
     expect(Math.hypot(clockRes.targets.cameraPosition.z - clockCenterZ, 0)).toBeGreaterThan(10);
+  });
+
+  it('keeps local player camera strictly independent of remote opponent movement in ONLINE_HUMAN mode', () => {
+    for (const localPlayerId of ['player1', 'player2'] as const) {
+      const remotePlayerId = localPlayerId === 'player1' ? 'player2' : 'player1';
+      const baseStore = createMatchStore({
+        courseProfile: 'full',
+        localPlayerId,
+        player2Mode: 'ONLINE_HUMAN',
+        adaptiveDifficulty: { explicitDifficulty: 'medium' },
+        puzzlePool: TEST_POOL,
+        seed: 55,
+      });
+
+      const baseSnap = baseStore.renderRef.current;
+      const wildOpponentSnap = {
+        ...baseSnap,
+        players: {
+          ...baseSnap.players,
+          [remotePlayerId]: {
+            ...baseSnap.players[remotePlayerId],
+            position: { x: localPlayerId === 'player1' ? 5.2 : -5.2, y: 1.5, z: -320 },
+            velocityZ: -11,
+          },
+        },
+      };
+
+      const camA = stepCinematicCameraState(createCameraMotionState(), baseSnap, 0.05, 0.5);
+      const camB = stepCinematicCameraState(createCameraMotionState(), wildOpponentSnap, 0.05, 0.5);
+
+      expect(camA.targets.cameraPosition).toEqual(camB.targets.cameraPosition);
+      expect(camA.targets.lookAt).toEqual(camB.targets.lookAt);
+      expect(camA.targets.targetFov).toBe(camB.targets.targetFov);
+      expect(camA.targets.bankRadians).toBe(camB.targets.bankRadians);
+    }
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MILESTONE_PUZZLES } from './data/milestonePuzzles';
+import { TEST_PUZZLE_POOL } from './__fixtures__/testPuzzles';
 import {
   DSA_TOPICS,
   createInitialMatchState,
@@ -10,17 +10,17 @@ import {
 import type { PuzzleDefinition } from './index';
 
 describe('Milestone 3.6 & 4.5: Question Intelligence & Quality Validation', () => {
-  it('validates all 31 MILESTONE_PUZZLES strictly with unique IDs, canonical DSA topics, and multi-question coverage', () => {
-    expect(MILESTONE_PUZZLES).toHaveLength(31);
+  it('validates the full 15-slot synthetic fixture bank and rejects omitted puzzlePool in shared engine', () => {
+    expect(TEST_PUZZLE_POOL).toHaveLength(30);
 
-    const result = validatePuzzleBank(MILESTONE_PUZZLES, {
+    const result = validatePuzzleBank(TEST_PUZZLE_POOL, {
       requireCanonicalTopic: true,
     });
     expect(result.valid).toBe(true);
     expect(result.errors).toEqual([]);
 
     const slotCounts = new Map<string, number>();
-    for (const puzzle of MILESTONE_PUZZLES) {
+    for (const puzzle of TEST_PUZZLE_POOL) {
       expect(isCanonicalDsaTopic(puzzle.topic)).toBe(true);
       expect(DSA_TOPICS).toContain(puzzle.topic);
       const slot = `${puzzle.category}:${puzzle.difficulty}`;
@@ -30,6 +30,8 @@ describe('Milestone 3.6 & 4.5: Question Intelligence & Quality Validation', () =
     for (const [, count] of slotCounts) {
       expect(count).toBeGreaterThanOrEqual(2);
     }
+
+    expect(() => createInitialMatchState()).toThrow(/Explicit puzzlePool is required/);
   });
 
   it('rejects duplicate question IDs, blank IDs, invalid category/difficulty, and out-of-range answers', () => {
@@ -80,19 +82,5 @@ describe('Milestone 3.6 & 4.5: Question Intelligence & Quality Validation', () =
     expect(fields.has('timeLimitSeconds')).toBe(true);
 
     expect(() => createInitialMatchState({ puzzlePool: [invalidPuzzle] })).toThrow();
-  });
-
-  it('accurately classifies milestone topics by question subject matter', () => {
-    const byId = new Map(MILESTONE_PUZZLES.map((p) => [p.id, p]));
-    expect(byId.get('trace-easy-stack')?.topic).toBe('Stacks and Queues');
-    expect(byId.get('trace-med-recursion')?.topic).toBe('Recursion');
-    expect(byId.get('ds-easy-bst-inorder')?.topic).toBe('Trees');
-    expect(byId.get('debug-easy-loop-bounds')?.topic).toBe('Arrays');
-    expect(byId.get('debug-med-bsearch-infinite')?.topic).toBe('Searching');
-    expect(byId.get('algo-med-bfs-order')?.topic).toBe('Graphs');
-    expect(byId.get('algo-hard-dp-coins')?.topic).toBe('Dynamic Programming');
-    expect(byId.get('comp-easy-array-access')?.topic).toBe('Time Complexity');
-    expect(byId.get('comp-med-merge-sort')?.topic).toBe('Sorting');
-    expect(byId.get('comp-hard-kahns-topo')?.topic).toBe('Space Complexity');
   });
 });

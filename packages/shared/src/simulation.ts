@@ -30,6 +30,7 @@ import {
 import { evaluateCourseFrame } from './courseCurve';
 import {
   nextRandom,
+  normalizeSeed,
   randomRange,
   resolveMatchSeed,
   selectMatchDifficulty,
@@ -1619,6 +1620,10 @@ export function createInitialMatchState(options: CreateMatchOptions = {}): Match
   const courseProfile: CourseProfile = options.courseProfile ?? DEFAULT_COURSE_PROFILE;
   const difficulty = selectMatchDifficulty(options.adaptiveDifficulty);
   const seed = resolveMatchSeed(options.seed);
+  const puzzleSeed =
+    options.puzzleSeed !== undefined && Number.isFinite(options.puzzleSeed)
+      ? normalizeSeed(options.puzzleSeed)
+      : seed;
   const track = createTrackConfig({
     checkpointCount,
     seed,
@@ -1643,7 +1648,7 @@ export function createInitialMatchState(options: CreateMatchOptions = {}): Match
     difficulty,
     checkpointCount,
     options.puzzlePool,
-    seed,
+    puzzleSeed,
     options.excludePuzzleIds,
   );
 
@@ -1919,5 +1924,6 @@ export function resetMatch(
     puzzlePool: overrides.puzzlePool,
     excludePuzzleIds,
     seed: overrides.seed,
+    ...(overrides.puzzleSeed !== undefined ? { puzzleSeed: overrides.puzzleSeed } : {}),
   });
 }

@@ -26,11 +26,13 @@ import type {
   PlayerStatus,
   PublicPuzzlePrompt,
   PuzzleCategory,
+  PuzzleDefinition,
   SubmitAnswerRejectReason,
   TickAnswerSubmissions,
   TrackConfig,
   Vec3,
 } from '@dsa-arena/shared';
+import { OFFLINE_AI_PUZZLES } from '../data/offlineAiPuzzles';
 import type { CharacterAppearance } from '../profile';
 
 export const DEFAULT_UI_UPDATE_INTERVAL_SECONDS = 0.1;
@@ -598,9 +600,28 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     };
   }
 
-  let activePuzzlePool = matchOptions.puzzlePool;
+  function resolveOfflinePuzzlePool(
+    mode: Player2Mode,
+    explicitPool?: readonly PuzzleDefinition[],
+  ): readonly PuzzleDefinition[] | undefined {
+    if (explicitPool !== undefined) {
+      return explicitPool;
+    }
+    if (mode === 'ONLINE_HUMAN') {
+      return undefined;
+    }
+    return OFFLINE_AI_PUZZLES;
+  }
+
+  let activePuzzlePool: readonly PuzzleDefinition[] | undefined = resolveOfflinePuzzlePool(
+    matchOptions.player2Mode ?? 'AUTO_RIVAL',
+    matchOptions.puzzlePool,
+  );
   let lastMatchPuzzleIds: readonly string[] = [];
-  let state: MatchState = createInitialMatchState(matchOptions);
+  let state: MatchState = createInitialMatchState({
+    ...matchOptions,
+    puzzlePool: activePuzzlePool,
+  });
   let matchMetadata: ActiveMatchMetadata = createMatchMetadata(
     state,
     initialLocalPlayerId,
@@ -769,7 +790,8 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       playerAppearances,
       ...matchCreateOptions
     } = options;
-    activePuzzlePool = matchCreateOptions.puzzlePool;
+    const targetMode: Player2Mode = matchCreateOptions.player2Mode ?? 'AUTO_RIVAL';
+    activePuzzlePool = resolveOfflinePuzzlePool(targetMode, matchCreateOptions.puzzlePool);
     const excludePuzzleIds =
       matchCreateOptions.excludePuzzleIds ??
       (matchCreateOptions.seed === undefined && lastMatchPuzzleIds.length > 0
@@ -777,6 +799,7 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
         : undefined);
     state = createInitialMatchState({
       ...matchCreateOptions,
+      puzzlePool: activePuzzlePool,
       excludePuzzleIds,
     });
     lastMatchPuzzleIds = state.puzzles.map((puzzle) => puzzle.id);
@@ -797,8 +820,13 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       playerAppearances = matchMetadata.playerAppearances,
       ...matchResetOptions
     } = overrides;
+    const targetMode: Player2Mode = matchResetOptions.player2Mode ?? state.player2Mode;
     if (matchResetOptions.puzzlePool !== undefined) {
       activePuzzlePool = matchResetOptions.puzzlePool;
+    } else if (targetMode === 'ONLINE_HUMAN') {
+      activePuzzlePool = undefined;
+    } else if (activePuzzlePool === undefined) {
+      activePuzzlePool = OFFLINE_AI_PUZZLES;
     }
     state = resetMatch(state, {
       ...matchResetOptions,

@@ -7,7 +7,6 @@ import {
   stepOvertakeTracker,
 } from '../scene/cinematicFeedback';
 import type { OvertakeTrackerState } from '../scene/cinematicFeedback';
-import type { Player2Mode } from '@dsa-arena/shared';
 import { useMatchSnapshot } from './useMatchSnapshot';
 
 function formatMatchTime(seconds: number): string {
@@ -238,14 +237,12 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
   const leadGapPercent = Math.round((leftPlayer.progress - rightPlayer.progress) * 100);
   const leftBadge = leftPlayer.id === 'player1' ? 'P1' : 'P2';
   const rightBadge = rightPlayer.id === 'player1' ? 'P1' : 'P2';
-
-  const handleModeChange = (
-    e: React.MouseEvent<HTMLButtonElement>,
-    mode: Player2Mode,
-  ) => {
-    e.currentTarget.blur();
-    matchStore.setPlayer2Mode(mode);
-  };
+  const modeBadgeLabel =
+    snapshot.player2Mode === 'AUTO_RIVAL'
+      ? 'AI Mode'
+      : snapshot.player2Mode === 'ONLINE_HUMAN'
+        ? 'Online 1v1'
+        : '2P Local';
 
   const handleReset = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
@@ -284,25 +281,10 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
         </div>
 
         <div className="hud-center-controls">
-          <div className="hud-mode-switch" role="group" aria-label="Player 2 mode">
-            <button
-              type="button"
-              className={`hud-mode-btn ${
-                snapshot.player2Mode === 'AUTO_RIVAL' ? 'is-active' : ''
-              }`}
-              onClick={(e) => handleModeChange(e, 'AUTO_RIVAL')}
-            >
-              Auto-Rival
-            </button>
-            <button
-              type="button"
-              className={`hud-mode-btn ${
-                snapshot.player2Mode === 'LOCAL_HUMAN' ? 'is-active' : ''
-              }`}
-              onClick={(e) => handleModeChange(e, 'LOCAL_HUMAN')}
-            >
-              2P Local
-            </button>
+          <div className="hud-mode-switch" aria-label="Match mode">
+            <span className="hud-mode-btn is-active" data-testid="hud-mode-badge">
+              {modeBadgeLabel}
+            </span>
           </div>
 
           <button

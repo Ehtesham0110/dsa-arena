@@ -1,4 +1,3 @@
-import { MILESTONE_PUZZLES } from './data/milestonePuzzles';
 import {
   CHECKPOINT_CATEGORY_ORDER,
   DIFFICULTY_PROGRESSION,
@@ -359,12 +358,17 @@ function shuffleWithRng<T>(
 export function selectMatchPuzzles(
   difficulty: Difficulty,
   checkpointCount: number,
-  puzzlePool: readonly PuzzleDefinition[] = MILESTONE_PUZZLES,
+  puzzlePool?: readonly PuzzleDefinition[],
   initialRngState = DEFAULT_SEED,
   excludePuzzleIds: readonly string[] = [],
 ): { readonly puzzles: readonly PuzzleDefinition[]; readonly rngState: number } {
   if (!Number.isInteger(checkpointCount) || checkpointCount < 1) {
     throw new Error(`checkpointCount must be an integer >= 1, received ${checkpointCount}`);
+  }
+  if (!puzzlePool || puzzlePool.length === 0) {
+    throw new Error(
+      'Explicit puzzlePool is required; @dsa-arena/shared does not bundle server-private answer keys.',
+    );
   }
   validatePuzzlePool(puzzlePool);
 

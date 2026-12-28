@@ -1,7 +1,7 @@
 import type { Difficulty } from '@dsa-arena/shared';
 import {
   DIFFICULTY_OPTIONS,
-  GAME_MODE_OPTIONS,
+  PUBLIC_GAME_MODE_OPTIONS,
   formatDifficultyInitial,
   getMatchSummary,
   isSupportedGameMode,
@@ -97,14 +97,18 @@ export function ModeSelectScreen({
             </div>
 
             <div className="mode-grid" role="group" aria-label="Game modes">
-              {GAME_MODE_OPTIONS.map((option) => {
+              {PUBLIC_GAME_MODE_OPTIONS.map((option) => {
                 const isOptionSupported = isSupportedGameMode(option.id, {
                   allowFriendsRace: onlineAvailable,
                 });
                 const isSelected = isOptionSupported && config.mode === option.id;
                 const isDisabled = !isOptionSupported;
                 const badgeText =
-                  option.id === 'FRIENDS_RACE' && onlineAvailable ? 'ONLINE 1V1' : option.badge;
+                  option.id === 'FRIENDS_RACE' && onlineAvailable
+                    ? 'ONLINE 1V1'
+                    : option.id === 'FRIENDS_RACE'
+                      ? 'SERVER OFFLINE'
+                      : option.badge;
                 const testId = `mode-card-${option.id.toLowerCase().replace(/_/g, '-')}`;
 
                 return (
@@ -148,7 +152,7 @@ export function ModeSelectScreen({
                     <p className="mode-card-desc">{option.description}</p>
                     {isDisabled ? (
                       <span className="mode-card-note">
-                        Online multiplayer is not available yet.
+                        Connect to online services to host or join a 1v1 race.
                       </span>
                     ) : null}
                   </button>

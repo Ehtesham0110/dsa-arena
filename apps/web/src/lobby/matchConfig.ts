@@ -7,7 +7,7 @@ import {
 import type { CreateMatchOptions, Difficulty, Player2Mode } from '@dsa-arena/shared';
 
 export type GameModeId = 'SOLO_RACE' | 'LOCAL_2_PLAYER' | 'FRIENDS_RACE';
-export type SupportedGameModeId = 'SOLO_RACE' | 'LOCAL_2_PLAYER';
+export type SupportedGameModeId = 'SOLO_RACE';
 
 export interface GameModeOption {
   readonly id: GameModeId;
@@ -15,6 +15,7 @@ export interface GameModeOption {
   readonly badge: string;
   readonly description: string;
   readonly supported: boolean;
+  readonly hiddenFromPublic?: boolean;
   readonly comingSoon?: boolean;
   readonly player2Mode?: Player2Mode;
   readonly opponentLabel?: string;
@@ -52,10 +53,10 @@ export const LOCAL_HOST_NAME = 'RUNNER_01';
 export const GAME_MODE_OPTIONS: readonly GameModeOption[] = [
   {
     id: 'SOLO_RACE',
-    title: 'SOLO RACE',
+    title: 'AI MODE',
     badge: '1P VS AI',
     description:
-      'Race through 5 DSA checkpoint gates and obstacles against the Auto-Rival.',
+      'Race through 5 DSA checkpoint gates and obstacles against the AI Rival.',
     supported: true,
     player2Mode: 'AUTO_RIVAL',
     opponentLabel: 'Auto-Rival (AI)',
@@ -66,20 +67,25 @@ export const GAME_MODE_OPTIONS: readonly GameModeOption[] = [
     badge: '2P SHARED',
     description:
       'Head-to-head on one keyboard. P1 uses WASD + Space; P2 uses Arrows + R-Shift.',
-    supported: true,
+    supported: false,
+    hiddenFromPublic: true,
     player2Mode: 'LOCAL_HUMAN',
     opponentLabel: 'Player 2 (Local)',
   },
   {
     id: 'FRIENDS_RACE',
-    title: 'FRIENDS RACE',
-    badge: 'COMING SOON',
+    title: 'ONLINE 1V1',
+    badge: 'ONLINE 1V1',
     description:
-      'Online squad races with friends will arrive in a future multiplayer milestone.',
+      'Compete live against a friend or online challenger on separate screens.',
     supported: false,
     comingSoon: true,
+    opponentLabel: 'Online Opponent',
   },
 ] as const;
+
+export const PUBLIC_GAME_MODE_OPTIONS: readonly GameModeOption[] =
+  GAME_MODE_OPTIONS.filter((option) => !option.hiddenFromPublic);
 
 export const DIFFICULTY_OPTIONS: readonly DifficultyOption[] = [
   {

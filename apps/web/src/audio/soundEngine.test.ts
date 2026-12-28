@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { MILESTONE_PUZZLES } from '@dsa-arena/shared/data';
+import { OFFLINE_AI_PUZZLES } from '../data/offlineAiPuzzles';
 import { createMatchStore } from '../bridge/matchStore';
 import { RaceHUD } from '../ui';
 import {
@@ -12,7 +12,7 @@ import {
 } from './soundEngine';
 import type { MinimalAudioContext } from './soundEngine';
 
-const POOL = MILESTONE_PUZZLES.slice(0, 5);
+const POOL = OFFLINE_AI_PUZZLES.slice(0, 5);
 
 function createMockAudioContext(state: AudioContextState = 'running') {
   let oscStarts = 0;

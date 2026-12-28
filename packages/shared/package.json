@@ -7,10 +7,6 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
-    },
-    "./data": {
-      "types": "./src/data/milestonePuzzles.ts",
-      "default": "./src/data/milestonePuzzles.ts"
     }
   },
   "scripts": {

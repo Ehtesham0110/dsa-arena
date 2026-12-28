@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MILESTONE_PUZZLES } from '@dsa-arena/shared/data';
+import { OFFLINE_AI_PUZZLES } from '../data/offlineAiPuzzles';
 import { createTrackConfig } from '@dsa-arena/shared';
 import { createMatchStore } from '../bridge/matchStore';
 import {
@@ -19,7 +19,7 @@ import {
 } from './raceAnimations';
 import { syncTrackConfigIfChanged } from './ArenaCanvas';
 
-const SOLVABLE_POOL = MILESTONE_PUZZLES.slice(0, 5);
+const SOLVABLE_POOL = OFFLINE_AI_PUZZLES.slice(0, 5);
 
 describe('Milestone 4.4B: Interactive World & Dynamic Race Animations', () => {
   it('never triggers gate, pathway, or finish animations while checkpoints remain LOCKED and match is RACING', () => {

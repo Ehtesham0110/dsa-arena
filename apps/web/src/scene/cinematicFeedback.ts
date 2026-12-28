@@ -474,12 +474,16 @@ export function stepCinematicCameraState(
     };
   }
 
-  // Single-player / Perspective Mode (`AUTO_RIVAL` with P1 or P2 local)
-  const absGap = Math.abs(zDelta);
-  const gapExtraBack =
-    zDelta >= 0 ? Math.min(absGap * 0.14, 3.8) : Math.min(absGap * 0.22, 5.8);
-  const gapExtraUp = Math.min(absGap * 0.08, 2.4);
-  const aheadBias = zDelta > 0 ? Math.min(zDelta * 0.2, 5.0) : 0;
+  // Single-player / Perspective Mode (`AUTO_RIVAL` or strictly independent `ONLINE_HUMAN`)
+  const isOnlineMode = render.player2Mode === 'ONLINE_HUMAN';
+  const absGap = isOnlineMode ? 0 : Math.abs(zDelta);
+  const gapExtraBack = isOnlineMode
+    ? 0
+    : zDelta >= 0
+      ? Math.min(absGap * 0.14, 3.8)
+      : Math.min(absGap * 0.22, 5.8);
+  const gapExtraUp = isOnlineMode ? 0 : Math.min(absGap * 0.08, 2.4);
+  const aheadBias = !isOnlineMode && zDelta > 0 ? Math.min(zDelta * 0.2, 5.0) : 0;
 
   const sprintBack = Math.max(0, smoothedSpeedRatio) * 0.85;
   const sprintDropY = Math.max(0, smoothedSpeedRatio) * 0.22;
@@ -517,8 +521,8 @@ export function stepCinematicCameraState(
     respawnWave * 0.9;
 
   const lookLocalOffsetX = lerp(
-    localPlayer.position.x * 0.36 +
-      opponent.position.x * 0.14 +
+    localPlayer.position.x * (isOnlineMode ? 0.5 : 0.36) +
+      (isOnlineMode ? 0 : opponent.position.x * 0.14) +
       smoothedLateralOffset * 0.35 +
       smoothedCurveBiasX,
     0,

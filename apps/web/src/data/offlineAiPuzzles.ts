@@ -1,6 +1,13 @@
-import type { PuzzleDefinition } from '../types';
+import type { PuzzleDefinition } from '@dsa-arena/shared';
 
-export const MILESTONE_PUZZLES: readonly PuzzleDefinition[] = [
+/**
+ * Offline AI Mode / Local practice DSA puzzle bank bundled strictly for client-side
+ * non-online modes (`AUTO_RIVAL` / preserved `LOCAL_HUMAN`).
+ *
+ * Online 1v1 matches must NEVER use this array; they use the separate server-private
+ * pool in `apps/server/src/puzzles/onlinePuzzlePool.ts`.
+ */
+export const OFFLINE_AI_PUZZLES: readonly PuzzleDefinition[] = [
   // =========================================================================
   // 1. CODE TRACING (Easy / Medium / Hard)
   // =========================================================================

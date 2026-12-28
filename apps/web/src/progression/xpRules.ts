@@ -13,6 +13,7 @@ export const MAX_MATCH_HISTORY_RECORDS = 100;
 export const ELIGIBLE_GAME_MODES: readonly EligibleGameMode[] = [
   'AUTO_RIVAL',
   'LOCAL_HUMAN',
+  'ONLINE_HUMAN',
 ] as const;
 
 export const DEFAULT_XP_REWARD_RULES: XpRewardRules = {
@@ -43,7 +44,7 @@ export const LEVEL_REWARD_MILESTONES: readonly LevelRewardMetadata[] = [
 ] as const;
 
 export function isEligibleGameMode(mode: string): mode is EligibleGameMode {
-  return mode === 'AUTO_RIVAL' || mode === 'LOCAL_HUMAN';
+  return mode === 'AUTO_RIVAL' || mode === 'LOCAL_HUMAN' || mode === 'ONLINE_HUMAN';
 }
 
 export function normalizeTotalXp(totalXp: number): number {

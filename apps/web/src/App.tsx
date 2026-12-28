@@ -18,6 +18,7 @@ import {
   toCreateMatchOptions,
 } from './lobby';
 import type { GameModeId, SelectedMatchConfig } from './lobby';
+import { OFFLINE_AI_PUZZLES } from './data/offlineAiPuzzles';
 import './lobby/lobby.css';
 import { onlineStore, useOnlineState } from './online/onlineStore';
 import { profileStore, usePlayerProfile } from './profile';
@@ -129,7 +130,12 @@ export function App() {
         ? 'player2'
         : 'player1';
     const courseProfile = courseParam === 'compact' ? 'compact' : 'full';
-    matchStore.initialize({ ...options, localPlayerId, courseProfile });
+    matchStore.initialize({
+      ...options,
+      puzzlePool: OFFLINE_AI_PUZZLES,
+      localPlayerId,
+      courseProfile,
+    });
     soundEngine.unlockFromGesture();
     soundEngine.play('race_start');
     setScreen('RACE');

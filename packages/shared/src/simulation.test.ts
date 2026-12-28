@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import {
+  containsPrivateMatchSecrets,
+  serializeOnlineMatchSnapshot,
+} from './onlineSnapshot';
 import { evaluateCourseFrame } from './courseCurve';
-import { MILESTONE_PUZZLES } from './data/milestonePuzzles';
+import { TEST_PUZZLE_POOL } from './__fixtures__/testPuzzles';
 import {
   AUTO_RIVAL_ACCURACY_BY_DIFFICULTY,
   CHECKPOINT_CATEGORY_ORDER,
@@ -23,7 +27,7 @@ import {
   STARTING_HEARTS,
   WRONG_ANSWER_COOLDOWN_SECONDS,
   createFullCourseTrackConfig,
-  createInitialMatchState,
+  createInitialMatchState as rawCreateInitialMatchState,
   createRotatingSweeperObstacle,
   createTrackConfig,
   getMaxFlatJumpDistanceMeters,
@@ -31,7 +35,7 @@ import {
   getPlayerActivePuzzlePrompt,
   getPlayerTrackProgress,
   getRotatingSweeperState,
-  resetMatch,
+  resetMatch as rawResetMatch,
   resolveCheckpointRespawnZ,
   resolvePlatformSurfaceAt,
   selectMatchDifficulty,
@@ -43,12 +47,27 @@ import {
   validateTrackObstacles,
 } from './index';
 import type {
+  CreateMatchOptions,
   Difficulty,
   MatchState,
   PlayerId,
   PlayerInput,
   PuzzleDefinition,
-} from './index';
+} from './types';
+
+function createInitialMatchState(options: CreateMatchOptions = {}): MatchState {
+  return rawCreateInitialMatchState({
+    ...options,
+    puzzlePool: options.puzzlePool ?? TEST_PUZZLE_POOL,
+  });
+}
+
+function resetMatch(state: MatchState, overrides: CreateMatchOptions = {}): MatchState {
+  return rawResetMatch(state, {
+    ...overrides,
+    puzzlePool: overrides.puzzlePool ?? TEST_PUZZLE_POOL,
+  });
+}
 
 const FORWARD_INPUT: PlayerInput = {
   forward: true,
@@ -188,7 +207,7 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       const counts = { easy: 0, medium: 0, hard: 0 };
       const categoryCounts = new Map<string, number>();
 
-      for (const puzzle of MILESTONE_PUZZLES) {
+      for (const puzzle of TEST_PUZZLE_POOL) {
         expect(ids.has(puzzle.id)).toBe(false);
         ids.add(puzzle.id);
         expect(puzzle.options.length).toBeGreaterThanOrEqual(4);
@@ -3092,6 +3111,189 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       expect(gapFallState.players.player1.hearts).toBe(STARTING_HEARTS);
       expect(gapFallState.players.player1.position.z).toBe(track.checkpoints[0].z);
       expect(gapFallState.players.player1.isGrounded).toBe(true);
+    });
+  });
+
+  describe('Milestone 4.7.2: ONLINE_HUMAN Mode, Seed Separation & Sanitized Snapshot', () => {
+    it('never triggers Auto-Rival AI movement or answers in ONLINE_HUMAN while preserving AUTO_RIVAL and LOCAL_HUMAN', () => {
+      let online = createInitialMatchState({
+        player2Mode: 'ONLINE_HUMAN',
+        courseProfile: 'compact',
+        seed: 91,
+      });
+      const initialTrackZ = online.players.player2.position.z;
+
+      for (let i = 0; i < 40; i++) {
+        online = stepSimulation(
+          online,
+          { player1: FORWARD_INPUT, player2: IDLE_INPUT },
+          MAX_SIMULATION_DT,
+        );
+      }
+      expect(online.players.player1.position.z).toBeLessThan(0);
+      // Player 2 has zero AI autonomy when idle in ONLINE_HUMAN
+      expect(online.players.player2.position.z).toBe(initialTrackZ);
+
+      // Player 2 responds exclusively to explicit remote/external input
+      online = stepSimulation(
+        online,
+        { player1: IDLE_INPUT, player2: FORWARD_INPUT },
+        MAX_SIMULATION_DT,
+      );
+      expect(online.players.player2.position.z).toBeLessThan(initialTrackZ);
+    });
+
+    it('separates public trackSeed from server-private puzzleSeed while reconstructing identical tracks', () => {
+      const matchA = createInitialMatchState({
+        player2Mode: 'ONLINE_HUMAN',
+        courseProfile: 'full',
+        adaptiveDifficulty: { explicitDifficulty: 'medium' },
+        seed: 4444,
+        puzzleSeed: 10001,
+      });
+      const matchB = createInitialMatchState({
+        player2Mode: 'ONLINE_HUMAN',
+        courseProfile: 'full',
+        adaptiveDifficulty: { explicitDifficulty: 'medium' },
+        seed: 4444,
+        puzzleSeed: 99999,
+      });
+
+      // Same public track seed yields bit-for-bit identical track, curve, platforms & obstacles
+      expect(matchA.seed).toBe(4444);
+      expect(matchA.config.track).toEqual(matchB.config.track);
+
+      // Client reconstructing geometry from public trackSeed matches server track exactly
+      const reconstructedTrack = createTrackConfig({
+        checkpointCount: matchA.config.checkpointCount,
+        seed: 4444,
+        courseProfile: matchA.config.courseProfile,
+        difficulty: matchA.difficulty,
+      });
+      expect(reconstructedTrack).toEqual(matchA.config.track);
+
+      // Independent puzzleSeed alters question order/selection without changing obstacle seed
+      expect(matchA.puzzles.map((p) => p.id)).not.toEqual(
+        matchB.puzzles.map((p) => p.id),
+      );
+    });
+
+    it('serializes sanitized online snapshots without mutating state or leaking private answer keys', () => {
+      let state = createInitialMatchState({
+        player2Mode: 'ONLINE_HUMAN',
+        courseProfile: 'compact',
+        seed: 303,
+        puzzleSeed: 70707,
+      });
+      const frozenBefore = JSON.stringify(state);
+
+      // Advance Player 1 to Checkpoint 1 without solving yet
+      for (let i = 0; i < 90 && state.players.player1.status !== 'AT_CHECKPOINT'; i++) {
+        state = stepSimulation(
+          state,
+          { player1: buildClearInput(state, 'player1') },
+          MAX_SIMULATION_DT,
+        );
+      }
+      expect(state.players.player1.status).toBe('AT_CHECKPOINT');
+
+      const stateCopyBeforeSerialize = JSON.stringify(state);
+      const snapForP1 = serializeOnlineMatchSnapshot(state, {
+        matchId: 'online-match-1',
+        tick: 90,
+        phase: 'RACING',
+        viewerPlayerId: 'player1',
+      });
+      const snapForP2 = serializeOnlineMatchSnapshot(state, {
+        matchId: 'online-match-1',
+        tick: 90,
+        phase: 'RACING',
+        viewerPlayerId: 'player2',
+      });
+
+      // Zero mutation on input MatchState
+      expect(JSON.stringify(state)).toBe(stateCopyBeforeSerialize);
+      expect(JSON.stringify(state)).not.toBe(frozenBefore);
+
+      // Zero answer keys, explanations, or private seeds anywhere in active snapshots
+      expect(containsPrivateMatchSecrets(snapForP1)).toBe(false);
+      expect(containsPrivateMatchSecrets(snapForP2)).toBe(false);
+      const serializedJson = JSON.stringify(snapForP1);
+      expect(serializedJson).not.toContain('correctOptionIndex');
+      expect(serializedJson).not.toContain('puzzleSeed');
+      expect(serializedJson).not.toContain('70707');
+      expect(snapForP1.trackSeed).toBe(303);
+      expect(snapForP1.disclosures).toBeUndefined();
+
+      // P1 sees sanitized prompt for active gate; P2 does not see P1's active puzzle prompt
+      expect(snapForP1.players.player1.activePuzzle).not.toBeNull();
+      expect(snapForP1.players.player1.activePuzzle!.id).toBe(state.puzzles[0].id);
+      expect(snapForP2.players.player1.activePuzzle).toBeNull();
+
+      // Incorrect answer keeps explanation absent; eliminating/finishing exposes disclosures ONLY post-finish
+      const wrongIdx = (state.puzzles[0].correctOptionIndex + 1) % state.puzzles[0].options.length;
+      state = submitPuzzleAnswer(state, 'player1', wrongIdx).state;
+      const afterWrongSnap = serializeOnlineMatchSnapshot(state, {
+        matchId: 'online-match-1',
+        tick: 91,
+        viewerPlayerId: 'player1',
+      });
+      expect(afterWrongSnap.players.player1.hearts).toBe(2);
+      expect(afterWrongSnap.players.player1.checkpoints[0].feedback.explanation).toBeUndefined();
+
+      // Unlocking Gate 1 reveals that gate's explanation to solver only
+      for (let i = 0; i < 20; i++) {
+        state = stepSimulation(state, {}, MAX_SIMULATION_DT);
+      }
+      state = submitPuzzleAnswer(state, 'player1', state.puzzles[0].correctOptionIndex).state;
+      const afterCorrectSnap = serializeOnlineMatchSnapshot(state, {
+        matchId: 'online-match-1',
+        tick: 112,
+        viewerPlayerId: 'player1',
+      });
+      expect(afterCorrectSnap.players.player1.checkpoints[0].status).toBe('UNLOCKED');
+      expect(afterCorrectSnap.players.player1.checkpoints[0].feedback.explanation).toBe(
+        state.puzzles[0].explanation,
+      );
+
+      // Post-match FINISHED snapshot unlocks post-match disclosures
+      const finishedState: MatchState = {
+        ...state,
+        status: 'FINISHED',
+        finishReason: 'RACE_FINISH',
+        winnerId: 'player1',
+      };
+      const finishedSnap = serializeOnlineMatchSnapshot(finishedState, {
+        matchId: 'online-match-1',
+        tick: 500,
+      });
+      expect(finishedSnap.phase).toBe('FINISHED');
+      expect(finishedSnap.disclosures).toHaveLength(finishedState.config.checkpointCount);
+      expect(
+        containsPrivateMatchSecrets(finishedSnap, { allowPostMatchDisclosures: true }),
+      ).toBe(false);
+      // Guard also detects alternate answer-key field names and leaked activePuzzle explanations
+      expect(
+        containsPrivateMatchSecrets({
+          ...snapForP1,
+          nested: { answerKey: 2 },
+        }),
+      ).toBe(true);
+      expect(
+        containsPrivateMatchSecrets({
+          ...snapForP1,
+          players: {
+            ...snapForP1.players,
+            player1: {
+              ...snapForP1.players.player1,
+              activePuzzle: {
+                ...snapForP1.players.player1.activePuzzle!,
+                explanation: 'leaked',
+              },
+            },
+          },
+        }),
+      ).toBe(true);
     });
   });
 });

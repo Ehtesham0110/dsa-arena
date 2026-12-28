@@ -2,7 +2,7 @@ import type { DSA_TOPICS } from './constants';
 
 export type PlayerId = 'player1' | 'player2';
 
-export type Player2Mode = 'AUTO_RIVAL' | 'LOCAL_HUMAN';
+export type Player2Mode = 'AUTO_RIVAL' | 'LOCAL_HUMAN' | 'ONLINE_HUMAN';
 
 export type Difficulty = 'easy' | 'medium' | 'hard';
 
@@ -363,5 +363,8 @@ export interface CreateMatchOptions {
   readonly autoRival?: Partial<AutoRivalConfig>;
   readonly puzzlePool?: readonly PuzzleDefinition[];
   readonly excludePuzzleIds?: readonly string[];
+  /** Public track/obstacle RNG seed (defaults to fresh seed). */
   readonly seed?: number;
+  /** Optional server-private puzzle RNG seed (defaults to `seed` for deterministic offline matches). */
+  readonly puzzleSeed?: number;
 }

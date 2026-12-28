@@ -11,7 +11,9 @@ export interface MatchHistoryDrawerProps {
 }
 
 function formatModeLabel(mode: MatchHistoryRecord['mode']): string {
-  return mode === 'AUTO_RIVAL' ? 'Solo vs AI' : '2P Local';
+  if (mode === 'AUTO_RIVAL') return 'Solo vs AI';
+  if (mode === 'ONLINE_HUMAN') return 'Online 1v1';
+  return '2P Local';
 }
 
 function formatDuration(seconds: number | null): string {
