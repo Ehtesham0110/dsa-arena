@@ -20,6 +20,7 @@ import {
   STARTING_HEARTS,
   createTrackConfig,
   getObstacleLaneOffsetX,
+  getRotatingSweeperState,
   resolveCheckpointRespawnZ,
   resolvePlatformSurfaceAt,
   resolvePlatformTopYAtZ,
@@ -375,6 +376,214 @@ function completeFallRespawn(
   };
 }
 
+function distanceSqPointToAabb2D(
+  px: number,
+  pz: number,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+): number {
+  const cx = clamp(px, minX, maxX);
+  const cz = clamp(pz, minZ, maxZ);
+  const dx = px - cx;
+  const dz = pz - cz;
+  return dx * dx + dz * dz;
+}
+
+function distanceSqPointToSegment2D(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): number {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const lenSq = abx * abx + abz * abz;
+  if (lenSq <= 1e-12) {
+    const dx = px - ax;
+    const dz = pz - az;
+    return dx * dx + dz * dz;
+  }
+  const t = clamp(((px - ax) * abx + (pz - az) * abz) / lenSq, 0, 1);
+  const projX = ax + abx * t;
+  const projZ = az + abz * t;
+  const dx = px - projX;
+  const dz = pz - projZ;
+  return dx * dx + dz * dz;
+}
+
+function segmentIntersectsAabb2D(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+): boolean {
+  let tMin = 0;
+  let tMax = 1;
+  const dx = bx - ax;
+  const dz = bz - az;
+
+  if (Math.abs(dx) <= 1e-12) {
+    if (ax < minX || ax > maxX) return false;
+  } else {
+    const invD = 1 / dx;
+    let t1 = (minX - ax) * invD;
+    let t2 = (maxX - ax) * invD;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return false;
+  }
+
+  if (Math.abs(dz) <= 1e-12) {
+    if (az < minZ || az > maxZ) return false;
+  } else {
+    const invD = 1 / dz;
+    let t1 = (minZ - az) * invD;
+    let t2 = (maxZ - az) * invD;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return false;
+  }
+
+  return tMin <= tMax;
+}
+
+function distanceSqSegmentToAabb2D(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+): number {
+  if (segmentIntersectsAabb2D(ax, az, bx, bz, minX, maxX, minZ, maxZ)) {
+    return 0;
+  }
+  return Math.min(
+    distanceSqPointToAabb2D(ax, az, minX, maxX, minZ, maxZ),
+    distanceSqPointToAabb2D(bx, bz, minX, maxX, minZ, maxZ),
+    distanceSqPointToSegment2D(minX, minZ, ax, az, bx, bz),
+    distanceSqPointToSegment2D(maxX, minZ, ax, az, bx, bz),
+    distanceSqPointToSegment2D(minX, maxZ, ax, az, bx, bz),
+    distanceSqPointToSegment2D(maxX, maxZ, ax, az, bx, bz),
+  );
+}
+
+interface SweeperCollisionContact {
+  readonly contactMinZ: number;
+  readonly contactMaxZ: number;
+}
+
+/**
+ * Evaluates exact XZ hub + rotating-arm collision against a player's 3D swept hitbox
+ * using authoritative `elapsedSeconds`. Returns local contact Z bounds or null.
+ */
+function evaluateRotatingSweeperCollision(
+  obs: MatchState['config']['track']['obstacles'][number],
+  elapsedSeconds: number,
+  laneCenter: number,
+  playerMinX: number,
+  playerMaxX: number,
+  sweptMinZ: number,
+  sweptMaxZ: number,
+  playerMinY: number,
+  playerMaxY: number,
+): SweeperCollisionContact | null {
+  const sweeper = getRotatingSweeperState(obs, elapsedSeconds);
+  const cx = laneCenter + obs.laneOffsetX;
+  const cz = obs.z;
+
+  const broadPad = sweeper.radius + sweeper.armRadius;
+  if (
+    sweptMaxZ < cz - broadPad ||
+    sweptMinZ > cz + broadPad ||
+    playerMaxX < cx - broadPad ||
+    playerMinX > cx + broadPad
+  ) {
+    return null;
+  }
+
+  let hitMinZ = Number.POSITIVE_INFINITY;
+  let hitMaxZ = Number.NEGATIVE_INFINITY;
+
+  // 1. Center pedestal hub cylinder vs swept player hitbox
+  if (
+    sweeper.hubRadius > 0 &&
+    playerMaxY > sweeper.baseY &&
+    playerMinY < sweeper.hubTopY &&
+    distanceSqPointToAabb2D(cx, cz, playerMinX, playerMaxX, sweptMinZ, sweptMaxZ) <=
+      sweeper.hubRadius * sweeper.hubRadius
+  ) {
+    hitMinZ = Math.min(hitMinZ, cz - sweeper.hubRadius);
+    hitMaxZ = Math.max(hitMaxZ, cz + sweeper.hubRadius);
+  }
+
+  // 2. Rotating sweeper arm(s) vs swept player hitbox
+  if (playerMaxY > sweeper.armMinY && playerMinY < sweeper.armMaxY) {
+    const armRadiusSq = sweeper.armRadius * sweeper.armRadius;
+    for (const angle of sweeper.armAnglesRadians) {
+      const ex = cx + Math.cos(angle) * sweeper.radius;
+      const ez = cz + Math.sin(angle) * sweeper.radius;
+      if (
+        distanceSqSegmentToAabb2D(
+          cx,
+          cz,
+          ex,
+          ez,
+          playerMinX,
+          playerMaxX,
+          sweptMinZ,
+          sweptMaxZ,
+        ) <= armRadiusSq
+      ) {
+        // Compute tight Z contact interval along the player's X overlap slice
+        const segDx = ex - cx;
+        let tLo = 0;
+        let tHi = 1;
+        if (Math.abs(segDx) > 1e-6) {
+          let tA = (playerMinX - sweeper.armRadius - cx) / segDx;
+          let tB = (playerMaxX + sweeper.armRadius - cx) / segDx;
+          if (tA > tB) {
+            const tmp = tA;
+            tA = tB;
+            tB = tmp;
+          }
+          tLo = clamp(tA, 0, 1);
+          tHi = clamp(tB, 0, 1);
+        }
+        const zA = cz + (ez - cz) * tLo;
+        const zB = cz + (ez - cz) * tHi;
+        hitMinZ = Math.min(hitMinZ, Math.min(zA, zB) - sweeper.armRadius);
+        hitMaxZ = Math.max(hitMaxZ, Math.max(zA, zB) + sweeper.armRadius);
+      }
+    }
+  }
+
+  if (hitMinZ <= hitMaxZ) {
+    return { contactMinZ: hitMinZ, contactMaxZ: hitMaxZ };
+  }
+  return null;
+}
+
 function stepRacingPlayer(
   state: MatchState,
   player: PlayerState,
@@ -651,6 +860,53 @@ function stepRacingPlayer(
         continue;
       }
 
+      if (obs.kind === 'ROTATING_SWEEPER') {
+        const contact = evaluateRotatingSweeperCollision(
+          obs,
+          nextElapsedSeconds,
+          laneCenter,
+          playerMinX,
+          playerMaxX,
+          sweptMinZ,
+          sweptMaxZ,
+          playerMinY,
+          playerMaxY,
+        );
+        if (!contact) {
+          continue;
+        }
+
+        const approachingFromBehind = prevZ < (contact.contactMinZ + contact.contactMaxZ) * 0.5 - 1e-6;
+        const canTriggerPenalty = !isStaggered && nextInvuln <= 0;
+        const knockbackOffset = canTriggerPenalty ? OBSTACLE_KNOCKBACK_Z : 0;
+
+        if (approachingFromBehind) {
+          const safeBackRecoveryZ = Math.max(
+            segmentEndZ,
+            contact.contactMinZ - PLAYER_HITBOX.halfDepth - 0.08 - knockbackOffset,
+          );
+          rawNextZ = Math.min(rawNextZ, safeBackRecoveryZ);
+        } else {
+          const safeFrontRecoveryZ = Math.min(
+            segmentStartZ,
+            contact.contactMaxZ + PLAYER_HITBOX.halfDepth + 0.08 + knockbackOffset,
+          );
+          rawNextZ = Math.max(rawNextZ, safeFrontRecoveryZ);
+        }
+
+        velocityZ = 0;
+        if (canTriggerPenalty) {
+          nextStagger = OBSTACLE_STAGGER_SECONDS;
+          nextInvuln = OBSTACLE_INVULN_SECONDS;
+          if (nextSlideRemaining > 0) {
+            nextSlideRemaining = 0;
+            nextSlideCooldown = Math.max(nextSlideCooldown, track.slideCooldownSeconds);
+          }
+          nextLastHitAt = nextElapsedSeconds;
+        }
+        break;
+      }
+
       const obsMinZ = obs.z - obs.depth / 2;
       const obsMaxZ = obs.z + obs.depth / 2;
       if (sweptMaxZ < obsMinZ || sweptMinZ > obsMaxZ) {
@@ -756,8 +1012,8 @@ function stepRacingPlayer(
 }
 
 const MOVING_BARRIER_APPROACH_DISTANCE = 7.5;
-const MOVING_BARRIER_SAFE_OFFSET = 1.42;
-const MOVING_BARRIER_INNER_STOP_OFFSET = 1.36;
+const MOVING_BARRIER_SAFE_OFFSET = 1.56;
+const MOVING_BARRIER_INNER_STOP_OFFSET = 1.5;
 const MOVING_BARRIER_CLEAR_BACK_MARGIN = 0.05;
 
 function evaluateMovingBarrierSideClearance(
@@ -801,8 +1057,11 @@ function chooseMovingBarrierTargetOffset(
   );
 
   const overlapHalfZ = obs.depth / 2 + PLAYER_HITBOX.halfDepth;
-  const tStart = Math.max(0, (distanceAhead - overlapHalfZ) / effectiveSpeed);
-  const tEnd = Math.max(tStart, (distanceAhead + overlapHalfZ) / effectiveSpeed);
+  const tStart = Math.max(0, (distanceAhead - overlapHalfZ) / effectiveSpeed - 0.04);
+  const tEnd = Math.max(
+    tStart,
+    (distanceAhead + overlapHalfZ) / effectiveSpeed + MAX_SIMULATION_DT + 0.02,
+  );
 
   const leftOffset = -MOVING_BARRIER_SAFE_OFFSET;
   const rightOffset = MOVING_BARRIER_SAFE_OFFSET;
@@ -876,6 +1135,12 @@ function computeAutoRivalInput(
         readonly distanceAhead: number;
       }
     | null = null;
+  let activeSweeper:
+    | {
+        readonly obs: MatchState['config']['track']['obstacles'][number];
+        readonly distanceAhead: number;
+      }
+    | null = null;
 
   for (const obs of track.obstacles) {
     if (obs.segmentIndex !== cpIndex) {
@@ -925,6 +1190,103 @@ function computeAutoRivalInput(
     ) {
       activeMovingBarrier = { obs, distanceAhead };
     }
+
+    if (obs.kind === 'ROTATING_SWEEPER') {
+      const radius = obs.sweeperRadius ?? 1.38;
+      if (
+        distanceAhead <= radius + 4.2 &&
+        distanceAhead >= -(radius + PLAYER_HITBOX.halfDepth + 0.1) &&
+        (!activeSweeper || distanceAhead < activeSweeper.distanceAhead)
+      ) {
+        activeSweeper = { obs, distanceAhead };
+      }
+    }
+  }
+
+  // Deterministic Rotating Sweeper prediction & avoidance using public elapsedSeconds & arm geometry
+  if (activeSweeper && player.staggerRemainingSeconds <= 0) {
+    const { obs, distanceAhead } = activeSweeper;
+    const sweeper = getRotatingSweeperState(obs, state.elapsedSeconds);
+    const effectiveSpeed = Math.max(
+      0.1,
+      track.forwardSpeed * state.config.autoRival.speedFactor,
+    );
+    const playerOffsetX = player.position.x - laneCenter;
+    const maxSafeOffset = Math.max(0.2, track.laneHalfWidth - 0.25);
+    const hubAvoidOffset = Math.min(
+      maxSafeOffset,
+      sweeper.hubRadius + PLAYER_HITBOX.halfWidth + 0.22,
+    );
+
+    if (committedObstacleId !== obs.id || committedTargetOffsetX === null) {
+      committedObstacleId = obs.id;
+      const leftCandidate = clamp(obs.laneOffsetX - hubAvoidOffset, -maxSafeOffset, maxSafeOffset);
+      const rightCandidate = clamp(obs.laneOffsetX + hubAvoidOffset, -maxSafeOffset, maxSafeOffset);
+      committedTargetOffsetX =
+        Math.abs(playerOffsetX - leftCandidate) <= Math.abs(playerOffsetX - rightCandidate)
+          ? leftCandidate
+          : rightCandidate;
+    }
+
+    const targetX = clamp(
+      laneCenter + committedTargetOffsetX,
+      laneCenter - track.laneHalfWidth,
+      laneCenter + track.laneHalfWidth,
+    );
+    if (committedTargetOffsetX < 0 && player.position.x > targetX + 0.06) {
+      left = true;
+    } else if (committedTargetOffsetX > 0 && player.position.x < targetX - 0.06) {
+      right = true;
+    }
+
+    // Check forward passage samples along deterministic sweeper rotation
+    const passHorizon = (Math.max(0, distanceAhead) + sweeper.radius + PLAYER_HITBOX.halfDepth + 0.5) / effectiveSpeed;
+    const sampleStep = 0.04;
+    let predictedConflict = false;
+    let imminentConflict = false;
+    for (let t = 0; t <= Math.min(0.85, passHorizon); t += sampleStep) {
+      const sampleZ = player.position.z - effectiveSpeed * t;
+      const sampleX = clamp(
+        player.position.x + Math.sign(targetX - player.position.x) * Math.min(Math.abs(targetX - player.position.x), track.strafeSpeed * t),
+        laneCenter - track.laneHalfWidth,
+        laneCenter + track.laneHalfWidth,
+      );
+      const hit = evaluateRotatingSweeperCollision(
+        obs,
+        state.elapsedSeconds + t,
+        laneCenter,
+        sampleX - PLAYER_HITBOX.halfWidth,
+        sampleX + PLAYER_HITBOX.halfWidth,
+        sampleZ - PLAYER_HITBOX.halfDepth,
+        sampleZ + PLAYER_HITBOX.halfDepth,
+        player.position.y,
+        player.position.y + PLAYER_HITBOX.height,
+      );
+      if (hit) {
+        predictedConflict = true;
+        if (t <= 0.3) {
+          imminentConflict = true;
+        }
+        break;
+      }
+    }
+
+    const canJumpClear = sweeper.armMaxY <= sweeper.baseY + 1.05;
+    const canSlideUnder = sweeper.armMinY >= sweeper.baseY + PLAYER_HITBOX.slideHeight + 0.1;
+    if (predictedConflict && canJumpClear && player.isGrounded) {
+      if ((distanceAhead >= 2.25 && distanceAhead <= 3.15) || (imminentConflict && distanceAhead >= 0.35)) {
+        jump = true;
+      }
+    } else if (predictedConflict && canSlideUnder && distanceAhead <= 3.8) {
+      underOverhead = true;
+      if (
+        player.isGrounded &&
+        player.slideRemainingSeconds <= 0 &&
+        player.slideCooldownRemainingSeconds <= 0
+      ) {
+        slide = true;
+      }
+    }
   }
 
   if (underOverhead && slide) {
@@ -952,7 +1314,7 @@ function computeAutoRivalInput(
     }
   }
 
-  if (activeMovingBarrier && player.staggerRemainingSeconds <= 0) {
+  if (!activeSweeper && activeMovingBarrier && player.staggerRemainingSeconds <= 0) {
     const { obs, distanceAhead } = activeMovingBarrier;
     if (committedObstacleId !== obs.id || committedTargetOffsetX === null) {
       committedObstacleId = obs.id;
@@ -980,7 +1342,7 @@ function computeAutoRivalInput(
         right = true;
       }
     }
-  } else {
+  } else if (!activeSweeper) {
     committedObstacleId = null;
     committedTargetOffsetX = null;
   }
@@ -1178,15 +1540,16 @@ function stepAutoRivalPuzzleAttempt(
 export function createInitialMatchState(options: CreateMatchOptions = {}): MatchState {
   const checkpointCount = options.checkpointCount ?? DEFAULT_CHECKPOINT_COUNT;
   const courseProfile: CourseProfile = options.courseProfile ?? DEFAULT_COURSE_PROFILE;
+  const difficulty = selectMatchDifficulty(options.adaptiveDifficulty);
   const seed = resolveMatchSeed(options.seed);
   const track = createTrackConfig({
     checkpointCount,
     seed,
     courseProfile,
+    difficulty,
     ...options.trackOptions,
   });
   const timeoutPolicy = options.timeoutPolicy ?? DEFAULT_TIMEOUT_POLICY;
-  const difficulty = selectMatchDifficulty(options.adaptiveDifficulty);
   const autoRival = resolveAutoRivalConfig(difficulty, options.autoRival);
   const player2Mode: Player2Mode = options.player2Mode ?? 'AUTO_RIVAL';
 

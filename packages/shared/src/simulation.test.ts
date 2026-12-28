@@ -23,11 +23,13 @@ import {
   WRONG_ANSWER_COOLDOWN_SECONDS,
   createFullCourseTrackConfig,
   createInitialMatchState,
+  createRotatingSweeperObstacle,
   createTrackConfig,
   getMaxFlatJumpDistanceMeters,
   getObstacleLaneOffsetX,
   getPlayerActivePuzzlePrompt,
   getPlayerTrackProgress,
+  getRotatingSweeperState,
   resetMatch,
   resolveCheckpointRespawnZ,
   resolvePlatformSurfaceAt,
@@ -36,6 +38,8 @@ import {
   stepSimulation,
   submitPuzzleAnswer,
   submitTickAnswers,
+  validateTrackObstacle,
+  validateTrackObstacles,
 } from './index';
 import type {
   Difficulty,
@@ -85,6 +89,19 @@ function buildClearInput(state: MatchState, id: PlayerId): PlayerInput {
           : laneCenter + state.config.track.laneHalfWidth - 0.35;
       if (p.position.x > targetX + 0.08) left = true;
       else if (p.position.x < targetX - 0.08) right = true;
+    } else if (obs.kind === 'ROTATING_SWEEPER') {
+      const sweeper = getRotatingSweeperState(obs, state.elapsedSeconds);
+      const targetX = laneCenter + (obs.laneOffsetX >= 0 ? -0.92 : 0.92);
+      if (p.position.x > targetX + 0.06) left = true;
+      else if (p.position.x < targetX - 0.06) right = true;
+      if (
+        dist >= 1.9 &&
+        dist <= 3.0 &&
+        p.isGrounded &&
+        sweeper.armMaxY <= sweeper.baseY + 1.05
+      ) {
+        jump = true;
+      }
     }
   }
 
@@ -2277,6 +2294,550 @@ describe('DSA ARENA Pure TypeScript Game Engine', () => {
       expect(resState.players.player1.fallRespawnRemainingSeconds).toBe(0);
       expect(resState.players.player1.velocityY).toBe(0);
       expect(resState.players.player1.velocityZ).toBe(0);
+    });
+  });
+
+  describe('Milestone 4.6.2A: Rotating Sweeper / Clock-Hand Hazard Mechanics', () => {
+    it('drives rotation deterministically from authoritative elapsedSeconds, varies across seeds, and validates placement safety', () => {
+      const compact = createTrackConfig(5, 42);
+      expect(compact.obstacles.some((o) => o.kind === 'ROTATING_SWEEPER')).toBe(false);
+      expect(validateTrackObstacles(compact)).toEqual([]);
+
+      const fullA = createFullCourseTrackConfig(5, 101);
+      const fullB = createFullCourseTrackConfig(5, 101);
+      const fullC = createFullCourseTrackConfig(5, 202);
+
+      const sweepersA = fullA.obstacles.filter((o) => o.kind === 'ROTATING_SWEEPER');
+      const sweepersB = fullB.obstacles.filter((o) => o.kind === 'ROTATING_SWEEPER');
+      const sweepersC = fullC.obstacles.filter((o) => o.kind === 'ROTATING_SWEEPER');
+
+      expect(sweepersA.length).toBeGreaterThanOrEqual(1);
+      expect(sweepersA).toEqual(sweepersB);
+      expect(sweepersA).not.toEqual(sweepersC);
+
+      // Independent matches at identical elapsedSeconds evaluate identical sweeper angles
+      for (const s of sweepersA) {
+        expect(getRotatingSweeperState(s, 3.75)).toEqual(getRotatingSweeperState(s, 3.75));
+        expect(getRotatingSweeperState(s, 3.75).baseAngleRadians).not.toBe(
+          getRotatingSweeperState(s, 4.25).baseAngleRadians,
+        );
+      }
+
+      // Placement validation passes across 20 seeds on full course
+      for (let seed = 1; seed <= 20; seed += 1) {
+        const seededTrack = createFullCourseTrackConfig(5, seed);
+        expect(validateTrackObstacles(seededTrack)).toEqual([]);
+      }
+
+      // Rejects invalid dimensions, unavoidable arm heights, and buffer violations
+      const badParams = createRotatingSweeperObstacle({
+        id: 'bad-sweeper',
+        segmentIndex: 0,
+        z: -5, // violates 12m start buffer
+        radius: 1.5,
+        hubRadius: 1.8, // hub >= radius
+        armHeight: 1.0, // too high for slide (1.0 - 0.14 = 0.86 < 1.05), near jump limit if tall
+        armRadius: 0.65,
+        periodSeconds: -2,
+      });
+      const issues = validateTrackObstacle(badParams, fullA);
+      expect(issues.length).toBeGreaterThanOrEqual(3);
+      expect(issues.some((i) => i.field === 'sweeperHubRadius')).toBe(true);
+      expect(issues.some((i) => i.field === 'sweeperPeriodSeconds')).toBe(true);
+      expect(issues.some((i) => i.field === 'z')).toBe(true);
+    });
+
+    it('detects collisions accurately at multiple rotation angles and hub center, while clearing via jump, slide, or lateral window', () => {
+      const buildSweeperState = (
+        sweeper: ReturnType<typeof createRotatingSweeperObstacle>,
+      ): MatchState => {
+        const state = createInitialMatchState({
+          checkpointCount: 1,
+          player2Mode: 'LOCAL_HUMAN',
+          trackOptions: {
+            segmentLength: 40,
+            finishSegmentLength: 20,
+            platforms: [
+              {
+                id: 'sweeper-arena',
+                segmentIndex: 0,
+                startZ: 0,
+                endZ: -70,
+                topY: 0,
+                style: 'ANCHOR_ISLAND',
+                hasGapBefore: false,
+                hasGapAfter: false,
+              },
+            ],
+          },
+          seed: 3,
+        });
+        return {
+          ...state,
+          config: {
+            ...state.config,
+            track: {
+              ...state.config.track,
+              obstacles: [sweeper],
+            },
+          },
+        };
+      };
+
+      // Test multiple fixed angles via long period (1000s) so arm stays cleanly at chosen test angle:
+      // 1. Angle 0 (pointing right along +X across right half of lane): right-side runner hits, left-side passes hub+arm!
+      const sweeperAngle0 = createRotatingSweeperObstacle({
+        id: 'sw-angle-0',
+        segmentIndex: 0,
+        z: -16,
+        radius: 1.45,
+        hubRadius: 0.3,
+        armRadius: 0.15,
+        armHeight: 0.52,
+        armCount: 1,
+        periodSeconds: 1000,
+        phaseOffset: 0,
+      });
+      const stRightHit = advanceSeconds(
+        advanceSeconds(buildSweeperState(sweeperAngle0), 0.16, () => ({
+          player1: { ...IDLE_INPUT, right: true },
+        })),
+        1.7,
+        () => ({ player1: FORWARD_INPUT }),
+      );
+      expect(stRightHit.players.player1.lastHitAtSeconds).not.toBeNull();
+      expect(stRightHit.players.player1.position.z).toBeGreaterThan(-16);
+
+      const stLeftClear = advanceSeconds(
+        advanceSeconds(buildSweeperState(sweeperAngle0), 0.16, () => ({
+          player1: { ...IDLE_INPUT, left: true },
+        })),
+        1.8,
+        () => ({ player1: FORWARD_INPUT }),
+      );
+      expect(stLeftClear.players.player1.lastHitAtSeconds).toBeNull();
+      expect(stLeftClear.players.player1.position.z).toBeLessThan(-17.5);
+
+      // 2. Angle PI/2 (+Z toward start) & Angle PI*0.25 (diagonal): direct collision when walking into arm
+      for (const phase of [Math.PI / 2, Math.PI * 0.25, Math.PI]) {
+        const sw = createRotatingSweeperObstacle({
+          id: `sw-phase-${phase.toFixed(2)}`,
+          segmentIndex: 0,
+          z: -16,
+          radius: 1.45,
+          hubRadius: 0.32,
+          armRadius: 0.15,
+          armHeight: 0.52,
+          armCount: 1,
+          periodSeconds: 1000,
+          phaseOffset: phase,
+        });
+        // Check hub or diagonal/lateral arm path
+        let state = buildSweeperState(sw);
+        if (phase === Math.PI * 0.25) {
+          state = advanceSeconds(state, 0.12, () => ({
+            player1: { ...IDLE_INPUT, right: true },
+          }));
+        } else if (phase === Math.PI) {
+          state = advanceSeconds(state, 0.12, () => ({
+            player1: { ...IDLE_INPUT, left: true },
+          }));
+        }
+        state = advanceSeconds(state, 1.8, () => ({ player1: FORWARD_INPUT }));
+        expect(state.players.player1.lastHitAtSeconds).not.toBeNull();
+        expect(state.players.player1.position.z).toBeGreaterThan(-16);
+      }
+
+      // 3. Jumping cleanly over a 2-arm sweeper (even with arms pointing directly across +Z/-Z and +X)
+      const doubleSweeper = createRotatingSweeperObstacle({
+        id: 'sw-jump-clear',
+        segmentIndex: 0,
+        z: -16,
+        radius: 1.45,
+        hubRadius: 0.3,
+        armRadius: 0.14,
+        armHeight: 0.52,
+        armCount: 2,
+        periodSeconds: 2.8,
+        phaseOffset: Math.PI / 2,
+      });
+      let jumpClear = buildSweeperState(doubleSweeper);
+      jumpClear = advanceSeconds(jumpClear, 1.2, () => ({ player1: FORWARD_INPUT }));
+      jumpClear = stepSimulation(
+        jumpClear,
+        { player1: { ...FORWARD_INPUT, jump: true } },
+        MAX_SIMULATION_DT,
+      );
+      jumpClear = advanceSeconds(jumpClear, 0.75, () => ({ player1: FORWARD_INPUT }));
+      expect(jumpClear.players.player1.lastHitAtSeconds).toBeNull();
+      expect(jumpClear.players.player1.position.z).toBeLessThan(-18);
+
+      // 4. Sliding cleanly underneath an elevated overhead sweeper (armHeight: 1.32m -> bottom 1.18m > slideHeight 0.95m)
+      const highSweeper = createRotatingSweeperObstacle({
+        id: 'sw-slide-clear',
+        segmentIndex: 0,
+        z: -16,
+        radius: 1.45,
+        hubRadius: 0.3,
+        armRadius: 0.14,
+        armHeight: 1.32,
+        armCount: 2,
+        periodSeconds: 1000,
+        phaseOffset: 0,
+      });
+      let slideClear = buildSweeperState(highSweeper);
+      slideClear = advanceSeconds(slideClear, 0.15, () => ({
+        player1: { ...IDLE_INPUT, right: true },
+      }));
+      slideClear = advanceSeconds(slideClear, 1.2, () => ({ player1: FORWARD_INPUT }));
+      slideClear = advanceSeconds(slideClear, 0.6, () => ({
+        player1: { ...FORWARD_INPUT, slide: true },
+      }));
+      expect(slideClear.players.player1.lastHitAtSeconds).toBeNull();
+      expect(slideClear.players.player1.position.z).toBeLessThan(-17);
+    });
+
+    it('blocks walking through the sweeper during invulnerability, prevents repeated stagger on continuous contact, and preserves simultaneous 2-player fairness', () => {
+      const staticAngleSweeper = createRotatingSweeperObstacle({
+        id: 'sw-blocking-test',
+        segmentIndex: 0,
+        z: -16,
+        radius: 1.45,
+        hubRadius: 0.32,
+        armRadius: 0.15,
+        armHeight: 0.52,
+        armCount: 2,
+        periodSeconds: 1000,
+        phaseOffset: 0,
+      });
+      const base = createInitialMatchState({
+        checkpointCount: 1,
+        player2Mode: 'LOCAL_HUMAN',
+        trackOptions: {
+          segmentLength: 40,
+          finishSegmentLength: 20,
+          platforms: [
+            {
+              id: 'blocking-arena',
+              segmentIndex: 0,
+              startZ: 0,
+              endZ: -70,
+              topY: 0,
+              style: 'ANCHOR_ISLAND',
+              hasGapBefore: false,
+              hasGapAfter: false,
+            },
+          ],
+        },
+        seed: 7,
+      });
+      let state: MatchState = {
+        ...base,
+        config: {
+          ...base.config,
+          track: {
+            ...base.config.track,
+            obstacles: [staticAngleSweeper],
+          },
+        },
+      };
+
+      // Drive BOTH Player 1 and Player 2 identically into the sweeper -> both hit at the exact same tick & position offset!
+      state = advanceSeconds(state, 1.55, () => ({
+        player1: FORWARD_INPUT,
+        player2: FORWARD_INPUT,
+      }));
+      const hitAt = state.players.player1.lastHitAtSeconds!;
+      expect(hitAt).not.toBeNull();
+      expect(state.players.player2.lastHitAtSeconds).toBeCloseTo(hitAt);
+      expect(state.players.player1.position.z).toBeCloseTo(state.players.player2.position.z);
+      expect(state.players.player1.hearts).toBe(STARTING_HEARTS);
+      expect(state.players.player2.hearts).toBe(STARTING_HEARTS);
+
+      // Hold forward continuously while stagger expires and invulnerability remains active:
+      // Must NOT apply repeated stagger or overwrite hitAt, and must NOT allow walking past z = -16 while invulnerable
+      const duringInvulnDt =
+        OBSTACLE_INVULN_SECONDS - (state.elapsedSeconds - hitAt) - 0.1;
+      state = advanceSeconds(state, duringInvulnDt, () => ({
+        player1: FORWARD_INPUT,
+        player2: FORWARD_INPUT,
+      }));
+      expect(state.players.player1.invulnerableRemainingSeconds).toBeGreaterThan(0);
+      expect(state.players.player1.lastHitAtSeconds).toBe(hitAt);
+      expect(state.players.player1.staggerRemainingSeconds).toBe(0);
+      expect(state.players.player1.position.z).toBeGreaterThan(-16);
+      expect(state.players.player2.position.z).toBeGreaterThan(-16);
+
+      // Continuous rotation sweep through stationary invulnerable player never double-staggers
+      const spinningArm = createRotatingSweeperObstacle({
+        id: 'sw-continuous-spin',
+        segmentIndex: 0,
+        z: -16,
+        radius: 1.5,
+        hubRadius: 0.3,
+        armRadius: 0.18,
+        armHeight: 0.52,
+        armCount: 1,
+        periodSeconds: 0.8,
+        phaseOffset: Math.PI * 0.5,
+      });
+      let spinState: MatchState = {
+        ...base,
+        config: {
+          ...base.config,
+          track: { ...base.config.track, obstacles: [spinningArm] },
+        },
+      };
+      spinState = advanceSeconds(spinState, 1.55, () => ({ player1: FORWARD_INPUT }));
+      const firstSpinHit = spinState.players.player1.lastHitAtSeconds!;
+      expect(firstSpinHit).not.toBeNull();
+      // Keep holding forward across a full 0.8s spin while invuln (< 1.05s) remains active
+      spinState = advanceSeconds(spinState, 0.85, () => ({ player1: FORWARD_INPUT }));
+      expect(spinState.players.player1.lastHitAtSeconds).toBe(firstSpinHit);
+      expect(spinState.players.player1.hearts).toBe(STARTING_HEARTS);
+    });
+
+    it('lets Auto-Rival predict and avoid 1-arm and 2-arm rotating sweepers across seeds and all difficulty levels', () => {
+      const seeds = [1, 2, 3, 4, 5, 6, 7, 8];
+      const difficulties: readonly Difficulty[] = ['easy', 'medium', 'hard'];
+
+      for (const difficulty of difficulties) {
+        for (const seed of seeds) {
+          const direction: 1 | -1 = seed % 2 === 0 ? -1 : 1;
+          const armCount: 1 | 2 = seed % 3 === 0 ? 2 : 1;
+          const sweeper = createRotatingSweeperObstacle({
+            id: `ai-sw-${difficulty}-${seed}`,
+            segmentIndex: 0,
+            z: -20,
+            radius: 1.38,
+            hubRadius: 0.32,
+            armRadius: 0.14,
+            armHeight: 0.52,
+            armCount,
+            periodSeconds: 2.5 + (seed % 3) * 0.25,
+            phaseOffset: (seed * 0.9) % (Math.PI * 2),
+            direction,
+          });
+
+          const base = createInitialMatchState({
+            checkpointCount: 1,
+            player2Mode: 'AUTO_RIVAL',
+            adaptiveDifficulty: { explicitDifficulty: difficulty },
+            autoRival: {
+              accuracy: 1,
+              minThinkSeconds: 0.4,
+              maxThinkSeconds: 0.4,
+            },
+            trackOptions: {
+              segmentLength: 40,
+              finishSegmentLength: 15,
+              platforms: [
+                {
+                  id: 'ai-sweeper-deck',
+                  segmentIndex: 0,
+                  startZ: 0,
+                  endZ: -65,
+                  topY: 0,
+                  style: 'ANCHOR_ISLAND',
+                  hasGapBefore: false,
+                  hasGapAfter: false,
+                },
+              ],
+            },
+            seed,
+          });
+
+          let state: MatchState = {
+            ...base,
+            config: {
+              ...base.config,
+              track: {
+                ...base.config.track,
+                obstacles: [sweeper],
+              },
+            },
+          };
+
+          state = advanceSeconds(state, 7.5);
+          expect(state.status).toBe('FINISHED');
+          expect(state.winnerId).toBe('player2');
+          expect(state.players.player2.lastHitAtSeconds).toBeNull();
+        }
+      }
+    });
+  });
+
+  describe('Milestone 4.6.2B: Obstacle Sequences, Difficulty Progression & Fairness Balancing', () => {
+    it('builds varied deterministic multi-obstacle sequences across seeds while matching identical seeds bit-for-bit', () => {
+      const m1 = createInitialMatchState({
+        courseProfile: 'full',
+        adaptiveDifficulty: { explicitDifficulty: 'medium' },
+        seed: 2027,
+      });
+      const m2 = createInitialMatchState({
+        courseProfile: 'full',
+        adaptiveDifficulty: { explicitDifficulty: 'medium' },
+        seed: 2027,
+      });
+      const mOther = createInitialMatchState({
+        courseProfile: 'full',
+        adaptiveDifficulty: { explicitDifficulty: 'medium' },
+        seed: 4049,
+      });
+
+      expect(m1.config.track.platforms).toEqual(m2.config.track.platforms);
+      expect(m1.config.track.obstacles).toEqual(m2.config.track.obstacles);
+      expect(m1.config.track.obstacles).not.toEqual(mOther.config.track.obstacles);
+
+      // Includes single intro, 2-obstacle combo, and 3-obstacle challenge sequence patterns
+      const segmentCounts = new Map<number, number>();
+      for (const obs of m1.config.track.obstacles) {
+        segmentCounts.set(obs.segmentIndex, (segmentCounts.get(obs.segmentIndex) ?? 0) + 1);
+      }
+      const counts = [...segmentCounts.values()];
+      expect(counts.some((c) => c === 2)).toBe(true);
+      expect(counts.some((c) => c >= 3)).toBe(true);
+
+      // Pattern variety across seeds on gauntlet islands
+      const distinctLayouts = new Set<string>();
+      for (const seed of [11, 23, 37, 51, 79, 103]) {
+        const track = createFullCourseTrackConfig(5, seed, 'medium');
+        distinctLayouts.add(
+          track.obstacles.map((o) => `${o.segmentIndex}:${o.kind}:${o.z}`).join('|'),
+        );
+      }
+      expect(distinctLayouts.size).toBeGreaterThanOrEqual(4);
+    });
+
+    it('progresses sequence complexity and timing smoothly from Easy -> Medium -> Hard while staying valid across 25 seeds', () => {
+      const seedSample = Array.from({ length: 25 }, (_, i) => i + 1);
+
+      for (const difficulty of ['easy', 'medium', 'hard'] as const) {
+        for (const seed of seedSample) {
+          const track = createFullCourseTrackConfig(5, seed, difficulty);
+          expect(validateTrackObstacles(track)).toEqual([]);
+        }
+      }
+
+      const easy = createFullCourseTrackConfig(5, 19, 'easy');
+      const medium = createFullCourseTrackConfig(5, 19, 'medium');
+      const hard = createFullCourseTrackConfig(5, 19, 'hard');
+
+      // Segment 1 stays approachable on Easy (1 obstacle), steps up to combo/sequence on Medium/Hard
+      const easySeg1 = easy.obstacles.filter((o) => o.segmentIndex === 1);
+      const medSeg1 = medium.obstacles.filter((o) => o.segmentIndex === 1);
+      const hardSeg1 = hard.obstacles.filter((o) => o.segmentIndex === 1);
+      expect(easySeg1.length).toBeLessThanOrEqual(medSeg1.length);
+      expect(medSeg1.length).toBeLessThanOrEqual(hardSeg1.length + 1);
+
+      // Total hazard count increases monotonically or holds across Easy <= Medium <= Hard
+      expect(easy.obstacles.length).toBeLessThan(medium.obstacles.length);
+      expect(medium.obstacles.length).toBeLessThanOrEqual(hard.obstacles.length);
+
+      // Hard places tighter sequence spacing (~12.6m) vs Easy (~15.2m), while still keeping safe reaction clearance
+      const minConsecutiveGap = (track: ReturnType<typeof createFullCourseTrackConfig>): number => {
+        let minGap = Number.POSITIVE_INFINITY;
+        for (let seg = 0; seg <= track.checkpoints.length; seg += 1) {
+          const segObs = track.obstacles
+            .filter((o) => o.segmentIndex === seg)
+            .sort((a, b) => b.z - a.z);
+          for (let i = 0; i < segObs.length - 1; i += 1) {
+            minGap = Math.min(minGap, segObs[i].z - segObs[i + 1].z);
+          }
+        }
+        return minGap;
+      };
+      expect(minConsecutiveGap(easy)).toBeGreaterThanOrEqual(15);
+      expect(minConsecutiveGap(hard)).toBeGreaterThanOrEqual(12);
+      expect(minConsecutiveGap(hard)).toBeLessThan(minConsecutiveGap(easy));
+
+      // Moving barrier widths & periods scale fairly by difficulty
+      const easyMoving = easy.obstacles.find((o) => o.kind === 'MOVING_BARRIER');
+      const hardMoving = hard.obstacles.find((o) => o.kind === 'MOVING_BARRIER');
+      if (easyMoving && hardMoving) {
+        expect(easyMoving.width).toBeLessThan(hardMoving.width);
+        expect(easyMoving.movePeriodSeconds!).toBeGreaterThan(hardMoving.movePeriodSeconds!);
+      }
+    });
+
+    it('lets Auto-Rival navigate consecutive sequence challenges reliably across Easy, Medium, and Hard over 15 seeds', () => {
+      for (const difficulty of ['easy', 'medium', 'hard'] as const) {
+        for (const seed of [1, 4, 9, 12, 17]) {
+          let state = createInitialMatchState({
+            courseProfile: 'full',
+            player2Mode: 'AUTO_RIVAL',
+            adaptiveDifficulty: { explicitDifficulty: difficulty },
+            autoRival: {
+              accuracy: 1,
+              minThinkSeconds: 0.4,
+              maxThinkSeconds: 0.4,
+            },
+            seed,
+          });
+
+          let fallRespawns = 0;
+          let lastRespawnAt: number | null = null;
+          let obstacleHits = 0;
+          let lastHitAt: number | null = null;
+
+          const maxSteps = Math.round(95 / MAX_SIMULATION_DT);
+          for (let i = 0; i < maxSteps; i += 1) {
+            if (state.status === 'FINISHED') {
+              break;
+            }
+            state = stepSimulation(state, {}, MAX_SIMULATION_DT);
+            const p2 = state.players.player2;
+            if (p2.lastRespawnedAtSeconds !== null && p2.lastRespawnedAtSeconds !== lastRespawnAt) {
+              lastRespawnAt = p2.lastRespawnedAtSeconds;
+              fallRespawns += 1;
+            }
+            if (p2.lastHitAtSeconds !== null && p2.lastHitAtSeconds !== lastHitAt) {
+              lastHitAt = p2.lastHitAtSeconds;
+              obstacleHits += 1;
+            }
+          }
+
+          expect(state.status).toBe('FINISHED');
+          expect(state.winnerId).toBe('player2');
+          expect(state.players.player2.position.z).toBe(-685);
+          expect(fallRespawns).toBe(0);
+          expect(obstacleHits).toBe(0);
+        }
+      }
+    });
+
+    it('preserves checkpoint/respawn/gap safety and resetMatch difficulty sync across full-course sequences', () => {
+      const mEasy = createInitialMatchState({
+        courseProfile: 'full',
+        adaptiveDifficulty: { explicitDifficulty: 'easy' },
+        seed: 88,
+      });
+      const mHard = resetMatch(mEasy, {
+        adaptiveDifficulty: { explicitDifficulty: 'hard' },
+        seed: 88,
+      });
+
+      expect(mHard.config.track.obstacles.length).toBeGreaterThan(
+        mEasy.config.track.obstacles.length,
+      );
+      expect(validateTrackObstacles(mHard.config.track)).toEqual([]);
+
+      // All checkpoints, start, finish, and post-gap landings stay completely free of hazards
+      const respawnAnchors = [
+        mHard.config.track.startZ,
+        ...mHard.config.track.checkpoints.map((c) => c.z),
+      ];
+      for (const anchorZ of respawnAnchors) {
+        for (const obs of mHard.config.track.obstacles) {
+          const reach =
+            obs.kind === 'ROTATING_SWEEPER'
+              ? obs.sweeperRadius ?? 1.38
+              : obs.depth / 2;
+          expect(Math.abs(obs.z - anchorZ) - reach).toBeGreaterThanOrEqual(
+            SAFE_CHECKPOINT_BUFFER_METERS - 1e-6,
+          );
+        }
+      }
     });
   });
 });

@@ -110,7 +110,11 @@ export interface PlayerInput {
   readonly jump?: boolean;
 }
 
-export type ObstacleKind = 'STATIC_HURDLE' | 'MOVING_BARRIER' | 'OVERHEAD_BARRIER';
+export type ObstacleKind =
+  | 'STATIC_HURDLE'
+  | 'MOVING_BARRIER'
+  | 'OVERHEAD_BARRIER'
+  | 'ROTATING_SWEEPER';
 
 export type CourseProfile = 'compact' | 'full';
 
@@ -134,10 +138,17 @@ export interface TrackPlatform {
   readonly hasGapBefore?: boolean;
 }
 
+export type ObstacleSequencePattern =
+  | 'SINGLE_INTRO'
+  | 'DOUBLE_COMBO'
+  | 'TRIPLE_CHALLENGE'
+  | 'FINALE_GAUNTLET';
+
 export interface CreateTrackConfigOptions {
   readonly checkpointCount?: number;
   readonly seed?: number;
   readonly courseProfile?: CourseProfile;
+  readonly difficulty?: Difficulty;
   readonly segmentLength?: number;
   readonly finishSegmentLength?: number;
   readonly platforms?: readonly TrackPlatform[];
@@ -161,6 +172,15 @@ export interface TrackObstacle {
   readonly moveRangeX?: number;
   readonly movePeriodSeconds?: number;
   readonly movePhaseOffset?: number;
+  /** Optional rotating sweeper / clock-hand parameters synchronized to match elapsedSeconds. */
+  readonly sweeperRadius?: number;
+  readonly sweeperHubRadius?: number;
+  readonly sweeperArmRadius?: number;
+  readonly sweeperArmHeight?: number;
+  readonly sweeperArmCount?: 1 | 2;
+  readonly sweeperPeriodSeconds?: number;
+  readonly sweeperPhaseOffset?: number;
+  readonly sweeperDirection?: 1 | -1;
 }
 
 export interface TrackCheckpoint {
