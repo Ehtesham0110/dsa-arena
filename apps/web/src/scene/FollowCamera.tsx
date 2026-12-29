@@ -3,8 +3,9 @@ import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { evaluateCourseFrame } from '@dsa-arena/shared';
 import type { PlayerId } from '@dsa-arena/shared';
-import { getOpponentPlayerId, matchStore } from '../bridge/matchStore';
+import { getOpponentPlayerId } from '../bridge/matchStore';
 import type { MatchRenderSnapshot } from '../bridge/matchStore';
+import { getActiveRaceRenderSnapshot } from '../bridge/raceSessionSource';
 import {
   BASE_CAMERA_FOV,
   createCameraMotionState,
@@ -86,7 +87,7 @@ export function FollowCamera() {
   const aheadTailRef = useRef<THREE.Mesh>(null);
 
   useFrame((state, delta) => {
-    const render = matchStore.renderRef.current;
+    const render = getActiveRaceRenderSnapshot();
     const clampedDt = Math.min(delta, 0.05);
     const { nextState, targets } = stepCinematicCameraState(
       motionStateRef.current,

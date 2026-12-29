@@ -1,8 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { collectFrameAudioEvents, soundEngine } from '../audio/soundEngine';
-import { matchStore } from '../bridge/matchStore';
 import type { MatchRenderSnapshot } from '../bridge/matchStore';
+import {
+  attachActiveRaceKeyboardListeners,
+  getActiveRaceMode,
+  getActiveRaceRenderSnapshot,
+  getActiveRaceUiSnapshot,
+  stepActiveRaceFrame,
+  subscribeActiveRaceUi,
+} from '../bridge/raceSessionSource';
 import type { TrackConfig } from '@dsa-arena/shared';
 import { FollowCamera } from './FollowCamera';
 import { LowPolyScenery } from './LowPolyScenery';
@@ -15,9 +22,8 @@ function SimulationStepper() {
   const prevRenderRef = useRef<MatchRenderSnapshot | null>(null);
 
   useFrame((_, delta) => {
-    const before = prevRenderRef.current ?? matchStore.getRenderSnapshot();
-    matchStore.step(delta);
-    const after = matchStore.getRenderSnapshot();
+    const before = prevRenderRef.current ?? getActiveRaceRenderSnapshot();
+    const after = stepActiveRaceFrame(delta);
 
     const cues = collectFrameAudioEvents(before, after);
     for (const cue of cues) {
@@ -38,20 +44,25 @@ export function syncTrackConfigIfChanged(
 
 export function ArenaCanvas() {
   const [track, setTrack] = useState<TrackConfig>(
-    () => matchStore.getRenderSnapshot().track,
+    () => getActiveRaceRenderSnapshot().track,
   );
+  const [raceMode, setRaceMode] = useState(() => getActiveRaceMode());
 
   useEffect(() => {
-    const detachKeyboard = matchStore.attachKeyboardListeners();
-    const unsubscribe = matchStore.subscribe((snapshot) => {
-      setTrack((prev) => syncTrackConfigIfChanged(prev, snapshot.track));
+    const unsubscribe = subscribeActiveRaceUi(() => {
+      const nextUi = getActiveRaceUiSnapshot();
+      setTrack((prev) => syncTrackConfigIfChanged(prev, nextUi.track));
+      setRaceMode(getActiveRaceMode());
     });
 
     return () => {
-      detachKeyboard();
       unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    return attachActiveRaceKeyboardListeners();
+  }, [raceMode]);
 
   return (
     <Canvas

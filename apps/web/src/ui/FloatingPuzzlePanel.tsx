@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
-import { matchStore } from '../bridge/matchStore';
 import type { PlayerUiSnapshot } from '../bridge/matchStore';
+import { submitActiveRaceAnswer } from '../bridge/raceSessionSource';
+import { useOnlineState } from '../online/onlineStore';
 import { PUZZLE_CATEGORY_LABELS } from '@dsa-arena/shared';
 import type { PlayerId } from '@dsa-arena/shared';
 import { useMatchSnapshot } from './useMatchSnapshot';
@@ -12,6 +13,7 @@ interface PlayerPuzzleCardProps {
   readonly playerId: PlayerId;
   readonly totalCheckpoints: number;
   readonly enableNumberHotkeys: boolean;
+  readonly externalSubmissionLocked?: boolean;
 }
 
 function PlayerPuzzleCard({
@@ -19,6 +21,7 @@ function PlayerPuzzleCard({
   playerId,
   totalCheckpoints,
   enableNumberHotkeys,
+  externalSubmissionLocked = false,
 }: PlayerPuzzleCardProps) {
   const isAtCheckpoint =
     player.status === 'AT_CHECKPOINT' && player.activePuzzle !== null;
@@ -30,7 +33,8 @@ function PlayerPuzzleCard({
   const optionCount = player.activePuzzle?.options.length ?? 0;
   const isCooldown = player.cooldownRemainingSeconds > 0;
   const isExpired = player.timeRemainingSeconds <= 0 && !isCooldown;
-  const submissionsLocked = !isAtCheckpoint || isCooldown || isExpired;
+  const submissionsLocked =
+    !isAtCheckpoint || isCooldown || isExpired || externalSubmissionLocked;
 
   useEffect(() => {
     if (
@@ -47,7 +51,7 @@ function PlayerPuzzleCard({
       if (event.repeat) return;
       const num = Number(event.key);
       if (Number.isInteger(num) && num >= 1 && num <= optionCount) {
-        matchStore.submitAnswer(playerId, num - 1);
+        submitActiveRaceAnswer(playerId, num - 1);
       }
     };
 
@@ -176,7 +180,7 @@ function PlayerPuzzleCard({
               disabled={submissionsLocked}
               onClick={(e) => {
                 e.currentTarget.blur();
-                matchStore.submitAnswer(playerId, index);
+                submitActiveRaceAnswer(playerId, index);
               }}
               className={`puzzle-option-btn ${wasLastWrong ? 'is-wrong' : ''}`}
               data-testid={`option-${playerId}-${index}`}
@@ -205,12 +209,21 @@ function PlayerPuzzleCard({
 
 export function FloatingPuzzlePanel() {
   const snapshot = useMatchSnapshot();
+  const online = useOnlineState();
 
   if (snapshot.status === 'FINISHED') {
     return null;
   }
 
   const isLocalTwoPlayer = snapshot.player2Mode === 'LOCAL_HUMAN';
+  const isOnlineMatch = snapshot.player2Mode === 'ONLINE_HUMAN';
+  const localPlayerId = snapshot.localPlayerId;
+  const localPlayer = snapshot.players[localPlayerId];
+  const onlineLocked =
+    isOnlineMatch &&
+    (online.activeMatch.phase !== 'RACING' ||
+      online.activeMatch.pendingAnswerCheckpointIndex ===
+        localPlayer.currentCheckpointIndex);
   if (isLocalTwoPlayer) {
     return (
       <div className="puzzle-overlay puzzle-overlay--dual">
@@ -235,8 +248,6 @@ export function FloatingPuzzlePanel() {
     );
   }
 
-  const localPlayerId = snapshot.localPlayerId;
-  const localPlayer = snapshot.players[localPlayerId];
   const slotVariant = localPlayerId === 'player1' ? 'p1' : 'p2';
 
   return (
@@ -247,6 +258,7 @@ export function FloatingPuzzlePanel() {
           playerId={localPlayerId}
           totalCheckpoints={snapshot.checkpointCount}
           enableNumberHotkeys
+          externalSubmissionLocked={onlineLocked}
         />
       </div>
     </div>

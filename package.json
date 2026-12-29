@@ -8,7 +8,7 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "npm run dev --workspace=@dsa-arena/web",
+    "dev": "node scripts/dev.mjs",
     "dev:web": "npm run dev --workspace=@dsa-arena/web",
     "dev:server": "npm run dev --workspace=@dsa-arena/server",
     "build": "npm run typecheck && npm run build --workspace=@dsa-arena/shared && npm run build --workspace=@dsa-arena/server && npm run build --workspace=@dsa-arena/web",

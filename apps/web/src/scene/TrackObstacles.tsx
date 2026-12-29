@@ -9,7 +9,7 @@ import {
   resolvePlatformTopYAtZ,
 } from '@dsa-arena/shared';
 import type { TrackConfig } from '@dsa-arena/shared';
-import { matchStore } from '../bridge/matchStore';
+import { getActiveRaceRenderSnapshot } from '../bridge/raceSessionSource';
 import { WORLD_MATERIALS } from './worldMaterials';
 
 function StaticHurdle({
@@ -106,7 +106,7 @@ function MovingBarrier({
     if (!sliderRef.current) {
       return;
     }
-    const elapsed = matchStore.renderRef.current.elapsedSeconds;
+    const elapsed = getActiveRaceRenderSnapshot().elapsedSeconds;
     sliderRef.current.position.x = getObstacleLaneOffsetX(obstacle, elapsed);
   });
 
@@ -270,7 +270,7 @@ function RotatingSweeper({
     if (!rotorRef.current) {
       return;
     }
-    const elapsed = matchStore.renderRef.current.elapsedSeconds;
+    const elapsed = getActiveRaceRenderSnapshot().elapsedSeconds;
     const runtime = getRotatingSweeperState(obstacle, elapsed);
     // Negative rotation around +Y maps local +X arm along (cos(angle), +sin(angle)) in lane XZ
     rotorRef.current.rotation.y = -runtime.baseAngleRadians;

@@ -137,8 +137,39 @@ export function createOnlineStore(options?: {
   let token: string | null = loadStoredSession(storage)?.token ?? null;
   let socket: Socket | null = null;
   let bootstrapPromise: Promise<void> | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryDelayMs = 3000;
+  let lastBootstrapProfile: {
+    readonly username?: string;
+    readonly appearance?: CharacterAppearance;
+  } | undefined;
+  let disposed = false;
   const listeners = new Set<OnlineListener>();
   const matchBridge = createOnlineMatchBridge();
+
+  const clearRetryTimer = () => {
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+
+  const scheduleBootstrapRetry = () => {
+    if (disposed || retryTimer !== null || typeof window === 'undefined') {
+      return;
+    }
+    const delay = retryDelayMs;
+    retryDelayMs = Math.min(retryDelayMs * 2, 15000);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (!disposed && state.status === 'UNAVAILABLE') {
+        void bootstrapSession(lastBootstrapProfile);
+      }
+    }, delay);
+    if (typeof retryTimer === 'object' && retryTimer !== null && 'unref' in retryTimer) {
+      (retryTimer as { unref?: () => void }).unref?.();
+    }
+  };
 
   const setState = (updater: (prev: OnlineState) => OnlineState) => {
     const next = updater(state);
@@ -236,6 +267,8 @@ export function createOnlineStore(options?: {
       };
 
       client.on('connect', () => {
+        clearRetryTimer();
+        retryDelayMs = 3000;
         setState((prev) => ({ ...prev, status: 'CONNECTED', error: null }));
         void refreshFriends();
         client.emit('room:get_state', (ack: SocketAck<{ room: OnlineRoomSnapshot | null }>) => {
@@ -248,6 +281,7 @@ export function createOnlineStore(options?: {
 
       client.on('connect_error', () => {
         setState((prev) => ({ ...prev, status: 'UNAVAILABLE' }));
+        scheduleBootstrapRetry();
         finish();
       });
 
@@ -312,9 +346,15 @@ export function createOnlineStore(options?: {
     readonly username?: string;
     readonly appearance?: CharacterAppearance;
   }): Promise<void> {
+    if (initialProfile !== undefined) {
+      lastBootstrapProfile = initialProfile;
+    }
     if (bootstrapPromise) {
       return bootstrapPromise;
     }
+
+    disposed = false;
+    clearRetryTimer();
 
     bootstrapPromise = (async () => {
       setState((prev) => ({ ...prev, status: 'CONNECTING', error: null }));
@@ -361,6 +401,7 @@ export function createOnlineStore(options?: {
         await refreshFriends();
       } catch {
         setState((prev) => ({ ...prev, status: 'UNAVAILABLE' }));
+        scheduleBootstrapRetry();
       } finally {
         bootstrapPromise = null;
       }
@@ -562,6 +603,8 @@ export function createOnlineStore(options?: {
   }
 
   function disconnect(): void {
+    disposed = true;
+    clearRetryTimer();
     if (socket) {
       matchBridge.detachSocket();
       socket.removeAllListeners();

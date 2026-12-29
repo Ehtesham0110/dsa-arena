@@ -3,7 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { evaluateCourseFrame, resolvePlatformTopYAtZ } from '@dsa-arena/shared';
 import type { PlayerId, TrackConfig } from '@dsa-arena/shared';
-import { matchStore } from '../bridge/matchStore';
+import { getActiveRaceRenderSnapshot } from '../bridge/raceSessionSource';
 import {
   GATE_CRYSTAL_COUNT,
   createGateAnimationState,
@@ -149,7 +149,7 @@ export function CheckpointGate({
   }, [gateMats]);
 
   useFrame((state, delta) => {
-    const player = matchStore.renderRef.current.players[playerId];
+    const player = getActiveRaceRenderSnapshot().players[playerId];
     const status = player.checkpointStatuses[checkpoint.index] ?? 'LOCKED';
     const isPuzzleActiveHere =
       player.status === 'AT_CHECKPOINT' &&

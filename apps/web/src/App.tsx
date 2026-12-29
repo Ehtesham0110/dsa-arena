@@ -5,6 +5,7 @@ import {
 } from './audio/soundEngine';
 import { matchStore } from './bridge/matchStore';
 import type { MatchUiSnapshot } from './bridge/matchStore';
+import { getActiveRaceMode, setActiveRaceMode } from './bridge/raceSessionSource';
 import type { Difficulty } from '@dsa-arena/shared';
 import {
   GarageScreen,
@@ -20,6 +21,7 @@ import {
 import type { GameModeId, SelectedMatchConfig } from './lobby';
 import { OFFLINE_AI_PUZZLES } from './data/offlineAiPuzzles';
 import './lobby/lobby.css';
+import { onlineRaceRuntime } from './online/onlineRaceRuntime';
 import { onlineStore, useOnlineState } from './online/onlineStore';
 import { profileStore, usePlayerProfile } from './profile';
 import type { CharacterAppearance } from './profile';
@@ -42,12 +44,50 @@ export function App() {
   const [garageRotationOffset, setGarageRotationOffset] = useState(0);
 
   const prevSnapshotRef = useRef<MatchUiSnapshot>(matchStore.getUiSnapshot());
+  const prevOnlineSnapshotRef = useRef<MatchUiSnapshot>(
+    onlineRaceRuntime.getUiSnapshot(),
+  );
+  const lastLaunchedOnlineMatchIdRef = useRef<string | null>(null);
+  const wasInOnlineRaceRef = useRef(false);
   const screenRef = useRef<AppScreen>(screen);
   screenRef.current = screen;
 
   // Record genuinely completed matches exactly once, connect online session, and trigger SFX cues
   useEffect(() => {
     const detachAudio = soundEngine.attachGestureUnlocker();
+    const syncOnlineLifecycle = (nextOnline: ReturnType<typeof onlineStore.getState>) => {
+      const activeMatch = nextOnline.activeMatch;
+      if (
+        activeMatch.matchId &&
+        (activeMatch.phase === 'COUNTDOWN' || activeMatch.phase === 'RACING')
+      ) {
+        onlineRaceRuntime.syncFromOnlineState(nextOnline);
+        setActiveRaceMode('ONLINE');
+        wasInOnlineRaceRef.current = true;
+        if (lastLaunchedOnlineMatchIdRef.current !== activeMatch.matchId) {
+          lastLaunchedOnlineMatchIdRef.current = activeMatch.matchId;
+          soundEngine.unlockFromGesture();
+          soundEngine.play('race_start');
+        }
+        if (screenRef.current !== 'RACE') {
+          setScreen('RACE');
+        }
+        return;
+      }
+
+      if (activeMatch.phase === 'IDLE') {
+        lastLaunchedOnlineMatchIdRef.current = null;
+        if (wasInOnlineRaceRef.current) {
+          wasInOnlineRaceRef.current = false;
+          onlineRaceRuntime.resetRuntime();
+          if (screenRef.current === 'RACE' && getActiveRaceMode() === 'ONLINE') {
+            setActiveRaceMode('OFFLINE');
+            setScreen('LOBBY');
+          }
+        }
+      }
+    };
+
     if (typeof window !== 'undefined') {
       void onlineStore.bootstrapSession({
         username: profile.username,
@@ -59,11 +99,12 @@ export function App() {
     if (initial.status === 'FINISHED') {
       progressionStore.recordMatchSnapshot(initial, initial.localPlayerId);
     }
-    const unsubscribe = matchStore.subscribe((snapshot) => {
+    syncOnlineLifecycle(onlineStore.getState());
+    const unsubscribeOffline = matchStore.subscribe((snapshot) => {
       if (snapshot.status === 'FINISHED') {
         progressionStore.recordMatchSnapshot(snapshot, snapshot.localPlayerId);
       }
-      if (screenRef.current === 'RACE') {
+      if (screenRef.current === 'RACE' && getActiveRaceMode() === 'OFFLINE') {
         const cues = collectUiMatchAudioEvents(prevSnapshotRef.current, snapshot);
         for (const cue of cues) {
           soundEngine.play(cue);
@@ -71,9 +112,21 @@ export function App() {
       }
       prevSnapshotRef.current = snapshot;
     });
+    const unsubscribeOnlineUi = onlineRaceRuntime.subscribe((snapshot) => {
+      if (screenRef.current === 'RACE' && getActiveRaceMode() === 'ONLINE') {
+        const cues = collectUiMatchAudioEvents(prevOnlineSnapshotRef.current, snapshot);
+        for (const cue of cues) {
+          soundEngine.play(cue);
+        }
+      }
+      prevOnlineSnapshotRef.current = snapshot;
+    });
+    const unsubscribeOnlineStore = onlineStore.subscribe(syncOnlineLifecycle);
     return () => {
       detachAudio();
-      unsubscribe();
+      unsubscribeOffline();
+      unsubscribeOnlineUi();
+      unsubscribeOnlineStore();
     };
   }, []);
 
@@ -130,6 +183,7 @@ export function App() {
         ? 'player2'
         : 'player1';
     const courseProfile = courseParam === 'compact' ? 'compact' : 'full';
+    setActiveRaceMode('OFFLINE');
     matchStore.initialize({
       ...options,
       puzzlePool: OFFLINE_AI_PUZZLES,
@@ -142,6 +196,16 @@ export function App() {
   };
 
   const handleReturnToLobby = () => {
+    if (getActiveRaceMode() === 'ONLINE' || online.activeMatch.phase !== 'IDLE') {
+      wasInOnlineRaceRef.current = false;
+      lastLaunchedOnlineMatchIdRef.current = null;
+      onlineStore.clearActiveMatch();
+      if (online.activeRoom) {
+        void onlineStore.leaveRoom();
+      }
+      onlineRaceRuntime.resetRuntime();
+    }
+    setActiveRaceMode('OFFLINE');
     matchStore.clearInputs();
     setScreen('LOBBY');
   };

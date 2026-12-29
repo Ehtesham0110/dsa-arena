@@ -3,7 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { evaluateCourseFrame, resolvePlatformTopYAtZ } from '@dsa-arena/shared';
 import type { TrackConfig } from '@dsa-arena/shared';
-import { matchStore } from '../bridge/matchStore';
+import { getActiveRaceRenderSnapshot } from '../bridge/raceSessionSource';
 import { WORLD_COLORS, WORLD_MATERIALS } from './worldMaterials';
 
 export interface LowPolySceneryProps {
@@ -515,7 +515,7 @@ function FloatingSanctuaryCrystal({
     if (!ref.current) return;
     const clampedDt = Math.min(delta, 0.05);
     const t = state.clock.elapsedTime;
-    const render = matchStore.renderRef.current;
+    const render = getActiveRaceRenderSnapshot();
     const activated = isSanctuaryCheckpointActivated(
       render.players.player1.checkpointStatuses,
       render.players.player2.checkpointStatuses,

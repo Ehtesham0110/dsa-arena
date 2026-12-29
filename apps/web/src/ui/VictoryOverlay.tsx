@@ -30,6 +30,7 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
     return null;
   }
 
+  const isOnlineMatch = snapshot.player2Mode === 'ONLINE_HUMAN';
   const isElimination = snapshot.finishReason === 'ELIMINATION';
   const localPlayerId = snapshot.localPlayerId;
   const winnerId = snapshot.winnerId;
@@ -38,35 +39,45 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
   const isP1Winner = winnerId === 'player1';
   const isLocalWinner = winnerId !== null && winnerId === localPlayerId;
 
-  // Use the persisted record when App has already recorded this match, or derive
+  // Use the persisted record when App has already recorded this offline match, or derive
   // deterministically via the pure progression processor if rendered standalone.
-  const recordedMatch = progression.state.history.find(
-    (entry) => entry.matchId === snapshot.matchId,
-  );
-  const derivedPreview = recordedMatch
+  const recordedMatch = isOnlineMatch
+    ? undefined
+    : progression.state.history.find((entry) => entry.matchId === snapshot.matchId);
+  const derivedPreview =
+    isOnlineMatch || recordedMatch
+      ? null
+      : processCompletedMatch(
+          progression.state,
+          buildCompletedMatchInput(snapshot, localPlayerId),
+        );
+
+  const outcome = isOnlineMatch
+    ? isDraw
+      ? 'DRAW'
+      : isLocalWinner
+        ? 'WIN'
+        : 'LOSS'
+    : (recordedMatch?.result ??
+      derivedPreview?.record?.result ??
+      (isDraw ? 'DRAW' : isLocalWinner ? 'WIN' : 'LOSS'));
+  const xpBreakdown = isOnlineMatch
     ? null
-    : processCompletedMatch(
-        progression.state,
-        buildCompletedMatchInput(snapshot, localPlayerId),
-      );
+    : (recordedMatch?.xpBreakdown ?? derivedPreview?.xpBreakdown ?? null);
+  const levelProgress =
+    !isOnlineMatch && recordedMatch
+      ? progression.levelProgress
+      : derivedPreview?.rewarded
+        ? getLevelProgress(derivedPreview.state.totalXp)
+        : progression.levelProgress;
 
-  const outcome =
-    recordedMatch?.result ??
-    derivedPreview?.record?.result ??
-    (isDraw ? 'DRAW' : isLocalWinner ? 'WIN' : 'LOSS');
-  const xpBreakdown = recordedMatch?.xpBreakdown ?? derivedPreview?.xpBreakdown ?? null;
-  const levelProgress = recordedMatch
-    ? progression.levelProgress
-    : derivedPreview?.rewarded
-      ? getLevelProgress(derivedPreview.state.totalXp)
-      : progression.levelProgress;
-
-  const previousLevel = recordedMatch
-    ? getLevelProgress(
-        Math.max(0, progression.levelProgress.totalXp - recordedMatch.xpAwarded),
-      ).level
-    : (derivedPreview?.previousLevel ?? progression.levelProgress.level);
-  const leveledUp = levelProgress.level > previousLevel;
+  const previousLevel =
+    !isOnlineMatch && recordedMatch
+      ? getLevelProgress(
+          Math.max(0, progression.levelProgress.totalXp - recordedMatch.xpAwarded),
+        ).level
+      : (derivedPreview?.previousLevel ?? progression.levelProgress.level);
+  const leveledUp = !isOnlineMatch && levelProgress.level > previousLevel;
 
   const localPlayer = snapshot.players[localPlayerId];
   const opponentPlayerId = getOpponentPlayerId(localPlayerId);
@@ -80,9 +91,13 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
     recordedMatch?.questionsAttempted ??
     localPlayer.checkpoints.reduce((sum, c) => sum + c.attempts, 0);
   const localCorrectAnswers = recordedMatch?.correctAnswers ?? localGatesCleared;
-  const completedInput = recordedMatch
-    ? null
-    : buildCompletedMatchInput(snapshot, localPlayerId);
+  const hasDisclosures = snapshot.checkpointPuzzles.some(
+    (meta) => meta.explanation !== undefined,
+  );
+  const completedInput =
+    recordedMatch || (isOnlineMatch && !hasDisclosures)
+      ? null
+      : buildCompletedMatchInput(snapshot, localPlayerId);
   const learningSummary = summarizeMatchLearning(
     recordedMatch?.questionOutcomes ??
       derivedPreview?.record?.questionOutcomes ??
@@ -366,14 +381,16 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
         </div>
 
         <div className={onReturnToLobby ? 'victory-actions' : undefined}>
-          <button
-            type="button"
-            className="victory-rematch-btn"
-            onClick={handleRematch}
-            data-testid="victory-rematch-btn"
-          >
-            Play Again
-          </button>
+          {!isOnlineMatch ? (
+            <button
+              type="button"
+              className="victory-rematch-btn"
+              onClick={handleRematch}
+              data-testid="victory-rematch-btn"
+            >
+              Play Again
+            </button>
+          ) : null}
 
           {onReturnToLobby ? (
             <button

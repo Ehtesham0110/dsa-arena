@@ -20,6 +20,7 @@ export function RacePrepScreen({
 }: RacePrepScreenProps) {
   const online = useOnlineState();
   const [joinCode, setJoinCode] = useState('');
+  const [isStartingOnline, setIsStartingOnline] = useState(false);
   const summary = getMatchSummary(config, playerName);
   const isLocal2P = config.mode === 'LOCAL_2_PLAYER';
   const isFriendsRace = config.mode === 'FRIENDS_RACE';
@@ -35,6 +36,33 @@ export function RacePrepScreen({
     effectiveDifficulty === summary.difficulty
       ? summary
       : getMatchSummary({ ...config, difficulty: effectiveDifficulty }, playerName);
+
+  const onlineErrorText = online.activeMatch.error?.message ?? online.error;
+  const isRoomReady = room?.status === 'READY';
+  const canHostStart = Boolean(
+    isFriendsRace &&
+      isHost &&
+      isRoomReady &&
+      online.activeMatch.phase === 'IDLE' &&
+      !isStartingOnline,
+  );
+  const onlineStartLabel = isStartingOnline
+    ? 'STARTING RACE...'
+    : isRoomReady
+      ? isHost
+        ? 'START ONLINE RACE'
+        : 'WAITING FOR HOST TO START'
+      : 'WAITING FOR PLAYERS (1V1)';
+
+  const handleStartOnlineRace = async () => {
+    if (!room || !canHostStart) return;
+    setIsStartingOnline(true);
+    try {
+      await onlineStore.startMatch(room.roomId);
+    } finally {
+      setIsStartingOnline(false);
+    }
+  };
 
   return (
     <div className="setup-overlay" data-testid="race-prep-screen">
@@ -256,6 +284,16 @@ export function RacePrepScreen({
             </div>
           </div>
 
+          {isFriendsRace && onlineErrorText ? (
+            <div
+              className="friends-feedback is-error"
+              role="alert"
+              data-testid="prep-online-error"
+            >
+              {onlineErrorText}
+            </div>
+          ) : null}
+
           <div className="prep-actions">
             <button
               type="button"
@@ -269,13 +307,18 @@ export function RacePrepScreen({
               <button
                 type="button"
                 className="prep-confirm-btn"
-                disabled
-                title="Real-time online race synchronization arrives in Milestone 4.4."
+                disabled={!canHostStart}
+                onClick={() => void handleStartOnlineRace()}
+                title={
+                  isRoomReady
+                    ? isHost
+                      ? 'Start the server-authoritative online 1v1 race.'
+                      : 'Only the room host can launch the online race.'
+                    : 'Waiting for both players to join and ready up.'
+                }
                 data-testid="prep-confirm-race-btn"
               >
-                {room?.status === 'READY'
-                  ? 'ROOM READY · SYNC IN M4.4'
-                  : 'WAITING FOR PLAYERS (1V1)'}
+                {onlineStartLabel}
               </button>
             ) : (
               <button

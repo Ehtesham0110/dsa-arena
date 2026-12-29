@@ -6,7 +6,7 @@ import {
   resolvePlatformTopYAtZ,
 } from '@dsa-arena/shared';
 import type { TrackConfig, TrackPlatform } from '@dsa-arena/shared';
-import { matchStore } from '../bridge/matchStore';
+import { getActiveRaceRenderSnapshot } from '../bridge/raceSessionSource';
 import { CheckpointGate } from './CheckpointGate';
 import { TrackObstacles } from './TrackObstacles';
 import { buildMergedCurvedRibbonGeometry } from './curvedTrackGeometry';
@@ -633,7 +633,7 @@ export function RaceTrack({ track }: RaceTrackProps) {
   ]);
 
   useFrame((state, delta) => {
-    const render = matchStore.renderRef.current;
+    const render = getActiveRaceRenderSnapshot();
     const t = state.clock.elapsedTime;
     const clampedDt = Math.min(delta, 0.05);
 

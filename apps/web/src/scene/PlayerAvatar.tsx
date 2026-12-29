@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { resolvePlatformSurfaceAt } from '@dsa-arena/shared';
-import { matchStore } from '../bridge/matchStore';
 import type { PlayerAppearanceMap } from '../bridge/matchStore';
+import { getActiveRaceRenderSnapshot } from '../bridge/raceSessionSource';
 import type { PlayerId } from '@dsa-arena/shared';
 import { usePlayerProfile } from '../profile';
 import type { CharacterAppearance } from '../profile';
@@ -49,7 +49,7 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
   const rightLegRef = useRef<THREE.Group>(null);
   const markerRef = useRef<THREE.Mesh>(null);
   const stridePhaseRef = useRef(0);
-  const prevLocalXRef = useRef(matchStore.renderRef.current.players[playerId].position.x);
+  const prevLocalXRef = useRef(getActiveRaceRenderSnapshot().players[playerId].position.x);
   const prevUnlockedCountRef = useRef(0);
   const unlockAuraRemainingRef = useRef(0);
   const hitElapsedRef = useRef(0);
@@ -97,7 +97,7 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
   }, [feedbackMats]);
 
   useFrame((state, delta) => {
-    const render = matchStore.renderRef.current;
+    const render = getActiveRaceRenderSnapshot();
     const player = render.players[playerId];
     if (!rootRef.current) {
       return;
@@ -437,13 +437,14 @@ export function PlayerAvatar({ playerId }: PlayerAvatarProps) {
     }
   });
 
-  const initialWorldPos = matchStore.renderRef.current.players[playerId].worldPosition;
+  const initialRender = getActiveRaceRenderSnapshot();
+  const initialWorldPos = initialRender.players[playerId].worldPosition;
 
   return (
     <group
       ref={rootRef}
       position={[initialWorldPos.x, initialWorldPos.y, initialWorldPos.z]}
-      rotation={[0, matchStore.renderRef.current.players[playerId].headingRadians, 0]}
+      rotation={[0, initialRender.players[playerId].headingRadians, 0]}
     >
       {/* Ground-locked contact shadow disc */}
       <mesh

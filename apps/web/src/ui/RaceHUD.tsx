@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { getOpponentPlayerId, matchStore } from '../bridge/matchStore';
 import type { PlayerUiSnapshot } from '../bridge/matchStore';
+import { useOnlineState } from '../online/onlineStore';
 import { soundEngine, useSoundMuted } from '../audio/soundEngine';
 import {
   createOvertakeTrackerState,
@@ -209,6 +210,7 @@ export interface RaceHUDProps {
 
 export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
   const snapshot = useMatchSnapshot();
+  const online = useOnlineState();
   const isMuted = useSoundMuted();
   const overtakeRef = useRef<OvertakeTrackerState>(createOvertakeTrackerState());
   const prevElapsedRef = useRef(snapshot.elapsedSeconds);
@@ -230,6 +232,20 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
   }, [snapshot.matchId]);
 
   const isLocalTwoPlayer = snapshot.player2Mode === 'LOCAL_HUMAN';
+  const isOnlineMode = snapshot.player2Mode === 'ONLINE_HUMAN';
+  const isCountdown =
+    isOnlineMode &&
+    online.activeMatch.phase === 'COUNTDOWN' &&
+    online.activeMatch.countdownRemainingMs > 0;
+  const countdownSeconds = isCountdown
+    ? Math.max(1, Math.ceil(online.activeMatch.countdownRemainingMs / 1000))
+    : 0;
+  const onlineStatusNote =
+    isOnlineMode && online.activeMatch.error
+      ? online.activeMatch.error.message
+      : isOnlineMode && online.status !== 'CONNECTED'
+        ? `Connection: ${online.status}`
+        : null;
   const leftId = isLocalTwoPlayer ? 'player1' : snapshot.localPlayerId;
   const rightId = getOpponentPlayerId(leftId);
   const leftPlayer = snapshot.players[leftId];
@@ -287,14 +303,16 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
             </span>
           </div>
 
-          <button
-            type="button"
-            className="hud-reset-btn"
-            onClick={handleReset}
-            data-testid="hud-reset-btn"
-          >
-            Reset
-          </button>
+          {!isOnlineMode ? (
+            <button
+              type="button"
+              className="hud-reset-btn"
+              onClick={handleReset}
+              data-testid="hud-reset-btn"
+            >
+              Reset
+            </button>
+          ) : null}
 
           <button
             type="button"
@@ -327,7 +345,18 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
         </div>
 
         <div className="hud-center-sub hud-center-sub--clean">
-          {overtakeBanner ? (
+          {isCountdown ? (
+            <span
+              className="hud-overtake-pill hud-overtake-pill--p1"
+              data-testid="hud-countdown-badge"
+            >
+              RACE STARTS IN {countdownSeconds}...
+            </span>
+          ) : onlineStatusNote ? (
+            <span className="hud-gap-indicator" data-testid="hud-online-status">
+              {onlineStatusNote}
+            </span>
+          ) : overtakeBanner ? (
             <span
               className={`hud-overtake-pill hud-overtake-pill--${
                 overtakeBanner.overtakenBy === 'player1' ? 'p1' : 'p2'
