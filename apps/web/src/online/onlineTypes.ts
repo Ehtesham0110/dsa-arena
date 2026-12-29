@@ -2,6 +2,7 @@ import type {
   CourseProfile,
   Difficulty,
   MatchFinishReason,
+  OnlinePlayerConnectionState,
   PlayerId,
   SanitizedOnlineMatchSnapshot,
 } from '@dsa-arena/shared';
@@ -104,9 +105,12 @@ export interface OnlineMatchInitPayload {
   readonly courseProfile: CourseProfile;
   readonly trackSeed: number;
   readonly countdownMs: number;
+  readonly countdownRemainingMs?: number;
   readonly serverTimeMs: number;
   readonly startAtServerMs: number;
   readonly localPlayerId: PlayerId;
+  readonly lastInputSeq?: number;
+  readonly connections?: Readonly<Record<PlayerId, OnlinePlayerConnectionState>>;
   readonly players: {
     readonly player1: OnlineMatchParticipantInfo;
     readonly player2: OnlineMatchParticipantInfo;
@@ -120,6 +124,7 @@ export interface OnlineMatchStatePayload {
   readonly serverTimeMs: number;
   readonly countdownRemainingMs: number;
   readonly localPlayerId: PlayerId;
+  readonly connections?: Readonly<Record<PlayerId, OnlinePlayerConnectionState>>;
   readonly snapshot: SanitizedOnlineMatchSnapshot;
 }
 
@@ -131,11 +136,25 @@ export interface OnlineMatchFinishedPayload {
   readonly finishReason: MatchFinishReason | null;
   readonly winnerId: PlayerId | null;
   readonly localPlayerId: PlayerId;
+  readonly connections?: Readonly<Record<PlayerId, OnlinePlayerConnectionState>>;
   readonly players: {
     readonly player1: OnlineMatchParticipantInfo;
     readonly player2: OnlineMatchParticipantInfo;
   };
   readonly snapshot: SanitizedOnlineMatchSnapshot;
+}
+
+export interface OnlineMatchConnectionStatusPayload {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly serverTimeMs: number;
+  readonly graceMs: number;
+  readonly connections: Readonly<Record<PlayerId, OnlinePlayerConnectionState>>;
+}
+
+export interface OnlineReconnectMatchResult {
+  readonly match: OnlineMatchInitPayload;
+  readonly restored: true;
 }
 
 export type OnlineClientMatchPhase = 'IDLE' | 'COUNTDOWN' | 'RACING' | 'FINISHED';
@@ -163,6 +182,11 @@ export interface OnlineMatchClientState {
   } | null;
   readonly latestSnapshot: SanitizedOnlineMatchSnapshot | null;
   readonly finishedResult: OnlineMatchFinishedPayload | null;
+  readonly connections: Readonly<Record<PlayerId, OnlinePlayerConnectionState>> | null;
+  readonly reconnecting: boolean;
+  readonly localReconnectDeadlineMs: number | null;
+  readonly localGraceRemainingMs: number;
+  readonly recoveryNotice: string | null;
   readonly lastInputSeq: number;
   readonly pendingAnswerCheckpointIndex: number | null;
   readonly error: OnlineMatchClientError | null;

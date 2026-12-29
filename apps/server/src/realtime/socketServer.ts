@@ -7,6 +7,7 @@ import { UserModel } from '../models/User';
 import type { PresenceRegistry } from '../presence/PresenceRegistry';
 import type {
   OnlineMatchManager,
+  ReconnectMatchResult,
   StartMatchResult,
   SubmitAnswerAckResult,
 } from '../matches/OnlineMatchManager';
@@ -19,6 +20,7 @@ import {
   JoinRoomSchema,
   MatchInputSchema,
   MatchSubmitAnswerSchema,
+  ReconnectMatchSchema,
   RespondInviteSchema,
   SetDifficultySchema,
   SetReadySchema,
@@ -146,6 +148,22 @@ export function attachSocketServer(
       }
       io.to(userChannel(targetUserId)).emit('match:finished', payload);
     },
+    emitConnectionStatus(targetUserId, payload, socketId) {
+      if (socketId) {
+        io.to(socketId).emit('match:connection_status', payload);
+        return;
+      }
+      io.to(userChannel(targetUserId)).emit('match:connection_status', payload);
+    },
+  });
+
+  deps.matchManager.setForfeitListener((info) => {
+    const cleanedUsers = deps.roomManager.cleanupMatchRoom(info.roomId);
+    for (const uid of cleanedUsers) {
+      activeRoomSocketByUser.delete(uid);
+      void syncSocketsRoomMembership(uid, null, info.roomId).catch(() => undefined);
+      void broadcastPresenceToFriends(uid).catch(() => undefined);
+    }
   });
 
   const syncSocketsRoomMembership = async (
@@ -251,6 +269,15 @@ export function attachSocketServer(
       if (currentRoom) {
         await socket.join(roomChannel(currentRoom.roomId));
         socket.emit('room:state', { room: currentRoom });
+      }
+
+      if (deps.matchManager.hasDisconnectedSlotForUser(userId)) {
+        try {
+          deps.matchManager.reconnectPlayer(userId, socket.id);
+          recordActiveRoomSocket(userId, socket.id);
+        } catch {
+          // Grace period may have expired concurrently or slot already owned
+        }
       }
 
       if (transition.becameOnline) {
@@ -524,6 +551,36 @@ export function attachSocketServer(
     );
 
     socket.on(
+      'match:reconnect',
+      async (
+        payloadOrAck?: unknown,
+        maybeAck?: (res: SocketAck<ReconnectMatchResult>) => void,
+      ) => {
+        const ack = typeof payloadOrAck === 'function'
+          ? (payloadOrAck as (res: SocketAck<ReconnectMatchResult>) => void)
+          : maybeAck;
+        const payload = typeof payloadOrAck === 'function' ? undefined : payloadOrAck;
+
+        try {
+          const parsed = ReconnectMatchSchema.parse(payload);
+          const result = deps.matchManager.reconnectPlayer(
+            userId,
+            socket.id,
+            parsed?.matchId,
+          );
+          recordActiveRoomSocket(userId, socket.id);
+          const currentRoom = deps.roomManager.getRoomForUser(userId);
+          if (currentRoom) {
+            await socket.join(roomChannel(currentRoom.roomId));
+          }
+          ack?.({ ok: true, ...result });
+        } catch (err) {
+          ack?.({ ok: false, error: toAckError(err) });
+        }
+      },
+    );
+
+    socket.on(
       'room:leave',
       async (ack?: (res: SocketAck<{ leftRoomId: string | null }>) => void) => {
         try {
@@ -552,14 +609,17 @@ export function attachSocketServer(
       if (activeRoomSocketByUser.get(userId) === socket.id) {
         activeRoomSocketByUser.delete(userId);
       }
+      deps.matchManager.handlePlayerDisconnect(userId, socket.id);
       void (async () => {
         const transition = deps.presence.removeConnection(userId, socket.id);
         if (transition.wentOffline) {
           await UserModel.updateOne({ userId }, { $set: { lastSeenAt: new Date() } }).catch(
             () => undefined,
           );
-          const outcome = deps.roomManager.leaveRoom(userId);
-          await notifyLeaveOutcome(userId, outcome);
+          if (!deps.matchManager.hasActiveMatchForUser(userId)) {
+            const outcome = deps.roomManager.leaveRoom(userId);
+            await notifyLeaveOutcome(userId, outcome);
+          }
           await broadcastPresenceToFriends(userId).catch(() => undefined);
         }
       })().catch(() => undefined);

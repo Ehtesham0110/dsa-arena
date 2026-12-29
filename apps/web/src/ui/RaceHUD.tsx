@@ -233,6 +233,7 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
 
   const isLocalTwoPlayer = snapshot.player2Mode === 'LOCAL_HUMAN';
   const isOnlineMode = snapshot.player2Mode === 'ONLINE_HUMAN';
+  const isFinished = snapshot.status === 'FINISHED';
   const isCountdown =
     isOnlineMode &&
     online.activeMatch.phase === 'COUNTDOWN' &&
@@ -240,14 +241,34 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
   const countdownSeconds = isCountdown
     ? Math.max(1, Math.ceil(online.activeMatch.countdownRemainingMs / 1000))
     : 0;
+  const leftId = isLocalTwoPlayer ? 'player1' : snapshot.localPlayerId;
+  const rightId = getOpponentPlayerId(leftId);
+  const opponentConn =
+    isOnlineMode && online.activeMatch.connections
+      ? online.activeMatch.connections[rightId]
+      : null;
+  const isLocalReconnecting = isOnlineMode && online.activeMatch.reconnecting;
+  const localReconnectSeconds = isLocalReconnecting
+    ? Math.max(1, Math.ceil(online.activeMatch.localGraceRemainingMs / 1000))
+    : 0;
+  const isOpponentDisconnected =
+    isOnlineMode && !isFinished && opponentConn !== null && !opponentConn.connected;
+  const opponentGraceSeconds = isOpponentDisconnected && opponentConn
+    ? Math.max(0, Math.ceil(opponentConn.graceRemainingMs / 1000))
+    : 0;
   const onlineStatusNote =
     isOnlineMode && online.activeMatch.error
       ? online.activeMatch.error.message
-      : isOnlineMode && online.status !== 'CONNECTED'
+      : isOnlineMode && !isLocalReconnecting && online.status !== 'CONNECTED'
         ? `Connection: ${online.status}`
         : null;
-  const leftId = isLocalTwoPlayer ? 'player1' : snapshot.localPlayerId;
-  const rightId = getOpponentPlayerId(leftId);
+  const recoveryNotice =
+    isOnlineMode &&
+    !isLocalReconnecting &&
+    !isOpponentDisconnected &&
+    !onlineStatusNote
+      ? online.activeMatch.recoveryNotice
+      : null;
   const leftPlayer = snapshot.players[leftId];
   const rightPlayer = snapshot.players[rightId];
   const leadGapPercent = Math.round((leftPlayer.progress - rightPlayer.progress) * 100);
@@ -265,7 +286,6 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
     matchStore.reset();
   };
 
-  const isFinished = snapshot.status === 'FINISHED';
   const showP1Controls =
     !isFinished &&
     (isLocalTwoPlayer || snapshot.localPlayerId === 'player1') &&
@@ -345,16 +365,37 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
         </div>
 
         <div className="hud-center-sub hud-center-sub--clean">
-          {isCountdown ? (
+          {isLocalReconnecting ? (
+            <span
+              className="hud-overtake-pill hud-overtake-pill--p2"
+              data-testid="hud-reconnecting-badge"
+            >
+              RECONNECTING... ({localReconnectSeconds}s)
+            </span>
+          ) : onlineStatusNote ? (
+            <span className="hud-gap-indicator" data-testid="hud-online-status">
+              {onlineStatusNote}
+            </span>
+          ) : isOpponentDisconnected ? (
+            <span
+              className="hud-overtake-pill hud-overtake-pill--p2"
+              data-testid="hud-opponent-disconnected"
+            >
+              OPPONENT DISCONNECTED · {opponentGraceSeconds}s GRACE
+            </span>
+          ) : isCountdown ? (
             <span
               className="hud-overtake-pill hud-overtake-pill--p1"
               data-testid="hud-countdown-badge"
             >
               RACE STARTS IN {countdownSeconds}...
             </span>
-          ) : onlineStatusNote ? (
-            <span className="hud-gap-indicator" data-testid="hud-online-status">
-              {onlineStatusNote}
+          ) : recoveryNotice ? (
+            <span
+              className="hud-overtake-pill hud-overtake-pill--p1"
+              data-testid="hud-recovery-notice"
+            >
+              {recoveryNotice}
             </span>
           ) : overtakeBanner ? (
             <span

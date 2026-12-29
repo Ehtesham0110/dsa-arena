@@ -18,6 +18,13 @@ import type {
 
 export type OnlineMatchPhase = 'COUNTDOWN' | 'RACING' | 'FINISHED';
 
+export interface OnlinePlayerConnectionState {
+  readonly connected: boolean;
+  readonly disconnectedAtMs: number | null;
+  readonly reconnectDeadlineMs: number | null;
+  readonly graceRemainingMs: number;
+}
+
 export interface OnlinePlayerIdentity {
   readonly userId: string;
   readonly username: string;

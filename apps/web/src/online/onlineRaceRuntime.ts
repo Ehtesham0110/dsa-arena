@@ -657,6 +657,10 @@ export function createOnlineRaceRuntime(
     };
 
     if (active.phase === 'IDLE' || !active.matchId || !snap) {
+      if (active.reconnecting && activeMatchId !== null) {
+        emitUi();
+        return;
+      }
       if (activeMatchId !== null) {
         activeMatchId = null;
         lastAcceptedTick = -1;
@@ -686,9 +690,10 @@ export function createOnlineRaceRuntime(
     cachedParticipants = active.players;
     cachedAppearances = buildAppearanceMap(active.players);
 
-    // Reject out-of-order / duplicate ticks so remote player never snaps backwards.
-    if (snap.tick > lastAcceptedTick) {
-      lastAcceptedTick = snap.tick;
+    // Reject out-of-order ticks so remote player never snaps backwards;
+    // allow refreshing buffer when restoring same tick cleanly.
+    if (snap.tick > lastAcceptedTick || snapshotBuffer.length === 0) {
+      lastAcceptedTick = Math.max(lastAcceptedTick, snap.tick);
       snapshotBuffer = [
         ...snapshotBuffer.slice(-(MAX_SNAPSHOT_BUFFER_SIZE - 1)),
         {
@@ -786,7 +791,11 @@ export function createOnlineRaceRuntime(
 
     const flushInput = (force = false): void => {
       const online = store.getState();
-      if (online.activeMatch.phase !== 'RACING') {
+      if (
+        online.activeMatch.phase !== 'RACING' ||
+        online.activeMatch.reconnecting ||
+        online.status !== 'CONNECTED'
+      ) {
         if (!inputsEqual(lastSent, IDLE_INPUT)) {
           lastSent = { ...IDLE_INPUT };
         }
@@ -874,7 +883,13 @@ export function createOnlineRaceRuntime(
   async function submitAnswer(optionIndex: number): Promise<boolean> {
     const online = store.getState();
     const active = online.activeMatch;
-    if (active.phase !== 'RACING' || !active.latestSnapshot || !active.localPlayerId) {
+    if (
+      active.phase !== 'RACING' ||
+      active.reconnecting ||
+      online.status !== 'CONNECTED' ||
+      !active.latestSnapshot ||
+      !active.localPlayerId
+    ) {
       return false;
     }
     const localPlayer = active.latestSnapshot.players[active.localPlayerId];

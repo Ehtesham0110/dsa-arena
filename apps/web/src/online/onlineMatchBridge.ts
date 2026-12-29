@@ -2,9 +2,11 @@ import type { PlayerInput } from '@dsa-arena/shared';
 import type {
   OnlineMatchClientError,
   OnlineMatchClientState,
+  OnlineMatchConnectionStatusPayload,
   OnlineMatchFinishedPayload,
   OnlineMatchInitPayload,
   OnlineMatchStatePayload,
+  OnlineReconnectMatchResult,
   OnlineStartMatchResult,
   OnlineSubmitAnswerAck,
 } from './onlineTypes';
@@ -40,6 +42,11 @@ export const INITIAL_ONLINE_MATCH_STATE: OnlineMatchClientState = {
   players: null,
   latestSnapshot: null,
   finishedResult: null,
+  connections: null,
+  reconnecting: false,
+  localReconnectDeadlineMs: null,
+  localGraceRemainingMs: 0,
+  recoveryNotice: null,
   lastInputSeq: 0,
   pendingAnswerCheckpointIndex: null,
   error: null,
@@ -51,6 +58,7 @@ export interface OnlineMatchBridge {
   attachSocket(socket: OnlineMatchSocketLike): void;
   detachSocket(): void;
   startMatch(roomId?: string): Promise<OnlineSocketAck<{ match: OnlineStartMatchResult }>>;
+  reconnectMatch(matchId?: string): Promise<OnlineSocketAck<OnlineReconnectMatchResult>>;
   sendInput(
     input: PlayerInput,
     options?: { readonly acknowledge?: boolean },
@@ -60,7 +68,9 @@ export interface OnlineMatchBridge {
     explicitCheckpointIndex?: number,
   ): Promise<OnlineSocketAck<OnlineSubmitAnswerAck>>;
   handleRoomClosed(): void;
-  handleDisconnect(): void;
+  handleTransientDisconnect(nowMs?: number, graceMs?: number): void;
+  updateReconnectCountdown(nowMs?: number): boolean;
+  handleDisconnect(customMessage?: string, errorCode?: string): void;
   reset(): void;
 }
 
@@ -98,8 +108,34 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
     if (!payload || typeof payload.matchId !== 'string' || !payload.snapshot) {
       return;
     }
-    nextInputSeq = 0;
+    const isSameMatch = state.matchId === payload.matchId;
+    const prevTick = isSameMatch ? (state.latestSnapshot?.tick ?? -1) : -1;
+    const wasReconnecting = state.reconnecting;
+    const isRecovered = wasReconnecting || (!isSameMatch && payload.snapshot.tick > 0);
+    const restoredSeq = Math.max(
+      isSameMatch ? nextInputSeq : 0,
+      payload.lastInputSeq ?? 0,
+    );
+    nextInputSeq = restoredSeq;
+
+    if (isSameMatch && payload.snapshot.tick < prevTick) {
+      setState((prev) => ({
+        ...prev,
+        reconnecting: false,
+        localReconnectDeadlineMs: null,
+        localGraceRemainingMs: 0,
+        connections: payload.connections ?? prev.connections,
+        recoveryNotice: isRecovered ? 'Reconnected to active race!' : prev.recoveryNotice,
+        error: null,
+      }));
+      return;
+    }
+
     const initialPhase = payload.snapshot.phase === 'RACING' ? 'RACING' : 'COUNTDOWN';
+    const remainingMs =
+      payload.countdownRemainingMs ??
+      (initialPhase === 'COUNTDOWN' ? payload.countdownMs : 0);
+
     setState(() => ({
       phase: initialPhase,
       matchId: payload.matchId,
@@ -108,14 +144,19 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
       courseProfile: payload.courseProfile,
       trackSeed: payload.trackSeed,
       countdownMs: payload.countdownMs,
-      countdownRemainingMs: initialPhase === 'COUNTDOWN' ? payload.countdownMs : 0,
+      countdownRemainingMs: remainingMs,
       serverTimeMs: payload.serverTimeMs,
       startAtServerMs: payload.startAtServerMs,
       localPlayerId: payload.localPlayerId,
       players: payload.players,
       latestSnapshot: payload.snapshot,
       finishedResult: null,
-      lastInputSeq: 0,
+      connections: payload.connections ?? null,
+      reconnecting: false,
+      localReconnectDeadlineMs: null,
+      localGraceRemainingMs: 0,
+      recoveryNotice: isRecovered ? 'Reconnected to active race!' : null,
+      lastInputSeq: restoredSeq,
       pendingAnswerCheckpointIndex: null,
       error: null,
     }));
@@ -155,10 +196,29 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
       serverTimeMs: payload.serverTimeMs,
       localPlayerId: localSlot,
       latestSnapshot: payload.snapshot,
+      connections: payload.connections ?? prev.connections,
+      reconnecting: false,
+      localReconnectDeadlineMs: null,
+      localGraceRemainingMs: 0,
       pendingAnswerCheckpointIndex: stillAtPendingCheckpoint
         ? prev.pendingAnswerCheckpointIndex
         : null,
     }));
+  };
+
+  const onConnectionStatus = (payload: OnlineMatchConnectionStatusPayload) => {
+    if (!payload || payload.matchId !== state.matchId) {
+      return;
+    }
+    setState((prev) => {
+      const localConn = prev.localPlayerId ? payload.connections[prev.localPlayerId] : null;
+      return {
+        ...prev,
+        serverTimeMs: payload.serverTimeMs,
+        connections: payload.connections,
+        reconnecting: localConn ? !localConn.connected && prev.reconnecting : prev.reconnecting,
+      };
+    });
   };
 
   const onMatchFinished = (payload: OnlineMatchFinishedPayload) => {
@@ -174,6 +234,10 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
       players: payload.players ?? prev.players,
       latestSnapshot: payload.snapshot,
       finishedResult: payload,
+      connections: payload.connections ?? prev.connections,
+      reconnecting: false,
+      localReconnectDeadlineMs: null,
+      localGraceRemainingMs: 0,
       pendingAnswerCheckpointIndex: null,
     }));
   };
@@ -183,6 +247,7 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
     attachedSocket.off('match:init', onMatchInit);
     attachedSocket.off('match:state', onMatchState);
     attachedSocket.off('match:finished', onMatchFinished);
+    attachedSocket.off('match:connection_status', onConnectionStatus);
     attachedSocket = null;
   }
 
@@ -195,6 +260,7 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
     socket.on('match:init', onMatchInit);
     socket.on('match:state', onMatchState);
     socket.on('match:finished', onMatchFinished);
+    socket.on('match:connection_status', onConnectionStatus);
   }
 
   function emitAck<T>(event: string, payload?: unknown): Promise<OnlineSocketAck<T>> {
@@ -236,6 +302,30 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
   ): Promise<OnlineSocketAck<{ match: OnlineStartMatchResult }>> {
     const payload = roomId ? { roomId } : undefined;
     return emitAck<{ match: OnlineStartMatchResult }>('match:start', payload);
+  }
+
+  async function reconnectMatch(
+    matchId?: string,
+  ): Promise<OnlineSocketAck<OnlineReconnectMatchResult>> {
+    const payload = matchId ? { matchId } : undefined;
+    const res = await emitAck<OnlineReconnectMatchResult>('match:reconnect', payload);
+    if (res.ok) {
+      onMatchInit(res.match);
+      return res;
+    }
+    if (
+      res.error.code === 'RECONNECT_EXPIRED' ||
+      res.error.code === 'MATCH_FINISHED' ||
+      res.error.code === 'MATCH_NOT_FOUND' ||
+      res.error.code === 'UNAUTHORIZED_MATCH_ACCESS'
+    ) {
+      nextInputSeq = 0;
+      setState(() => ({
+        ...INITIAL_ONLINE_MATCH_STATE,
+        error: res.error,
+      }));
+    }
+    return res;
   }
 
   async function sendInput(
@@ -351,14 +441,59 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
     }
   }
 
-  function handleDisconnect(): void {
+  function handleTransientDisconnect(
+    nowMs: number = Date.now(),
+    graceMs: number = 30_000,
+  ): void {
+    if (state.phase !== 'COUNTDOWN' && state.phase !== 'RACING') {
+      return;
+    }
+    const deadline = state.localReconnectDeadlineMs ?? nowMs + graceMs;
+    setState((prev) => ({
+      ...prev,
+      reconnecting: true,
+      localReconnectDeadlineMs: deadline,
+      localGraceRemainingMs: Math.max(0, deadline - nowMs),
+      recoveryNotice: null,
+      error: null,
+    }));
+  }
+
+  function updateReconnectCountdown(nowMs: number = Date.now()): boolean {
+    if (!state.reconnecting || state.localReconnectDeadlineMs === null) {
+      return false;
+    }
+    const remaining = Math.max(0, state.localReconnectDeadlineMs - nowMs);
+    if (remaining <= 0) {
+      handleDisconnect(
+        'Reconnection failed: 30-second grace period expired.',
+        'RECONNECT_EXPIRED',
+      );
+      return true;
+    }
+    setState((prev) =>
+      prev.localGraceRemainingMs === remaining
+        ? prev
+        : { ...prev, localGraceRemainingMs: remaining },
+    );
+    return false;
+  }
+
+  function handleDisconnect(
+    customMessage = 'Disconnected from online match server.',
+    errorCode = 'DISCONNECTED',
+  ): void {
     nextInputSeq = 0;
-    if (state.phase === 'COUNTDOWN' || state.phase === 'RACING') {
+    if (
+      state.phase === 'COUNTDOWN' ||
+      state.phase === 'RACING' ||
+      state.reconnecting
+    ) {
       setState(() => ({
         ...INITIAL_ONLINE_MATCH_STATE,
         error: {
-          code: 'DISCONNECTED',
-          message: 'Disconnected from online match server.',
+          code: errorCode,
+          message: customMessage,
         },
       }));
     }
@@ -373,9 +508,12 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
     attachSocket,
     detachSocket,
     startMatch,
+    reconnectMatch,
     sendInput,
     submitAnswer,
     handleRoomClosed,
+    handleTransientDisconnect,
+    updateReconnectCountdown,
     handleDisconnect,
     reset: clearActiveMatch,
   };

@@ -25,13 +25,16 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
     return null;
   }
 
-  const isDraw = snapshot.finishReason === 'DRAW';
+  const isDraw =
+    snapshot.finishReason === 'DRAW' ||
+    (snapshot.finishReason === 'DISCONNECT_FORFEIT' && snapshot.winnerId === null);
   if (!isDraw && !snapshot.winnerId) {
     return null;
   }
 
   const isOnlineMatch = snapshot.player2Mode === 'ONLINE_HUMAN';
   const isElimination = snapshot.finishReason === 'ELIMINATION';
+  const isDisconnectForfeit = snapshot.finishReason === 'DISCONNECT_FORFEIT';
   const localPlayerId = snapshot.localPlayerId;
   const winnerId = snapshot.winnerId;
   const winner = winnerId ? snapshot.players[winnerId] : null;
@@ -121,14 +124,22 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
       : 'victory-card--p2';
   const outcomePillClass =
     outcome === 'WIN' ? 'is-win' : outcome === 'DRAW' ? 'is-draw' : 'is-loss';
-  const kickerText = isDraw
-    ? 'MUTUAL ELIMINATION'
-    : isElimination
-      ? 'KNOCKOUT ELIMINATION'
-      : 'MATCH COMPLETE';
-  const titleText = isDraw
-    ? 'Mutual Elimination — Draw!'
-    : `${winner!.label} Wins!`;
+  const kickerText = isDisconnectForfeit
+    ? isDraw
+      ? 'MUTUAL DISCONNECT FORFEIT'
+      : 'DISCONNECT FORFEIT'
+    : isDraw
+      ? 'MUTUAL ELIMINATION'
+      : isElimination
+        ? 'KNOCKOUT ELIMINATION'
+        : 'MATCH COMPLETE';
+  const titleText = isDisconnectForfeit
+    ? isDraw
+      ? 'Mutual Disconnect — Draw!'
+      : `${winner!.label} Wins by Forfeit!`
+    : isDraw
+      ? 'Mutual Elimination — Draw!'
+      : `${winner!.label} Wins!`;
   const difficultyBadge = <strong>{snapshot.difficulty.toUpperCase()}</strong>;
 
   return (
@@ -146,7 +157,20 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
 
         <h1 className="victory-title">{titleText}</h1>
         <p className="victory-subtitle">
-          {isDraw ? (
+          {isDisconnectForfeit ? (
+            isDraw ? (
+              <>Both racers failed to reconnect within 30s · Difficulty: {difficultyBadge}</>
+            ) : isLocalWinner ? (
+              <>
+                Opponent failed to reconnect within the 30s grace period · Difficulty:{' '}
+                {difficultyBadge}
+              </>
+            ) : (
+              <>
+                Disconnected beyond the 30s grace period · Difficulty: {difficultyBadge}
+              </>
+            )
+          ) : isDraw ? (
             <>Both racers lost all 3 hearts · Difficulty: {difficultyBadge}</>
           ) : isElimination && loser ? (
             <>

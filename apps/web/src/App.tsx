@@ -77,7 +77,11 @@ export function App() {
 
       if (activeMatch.phase === 'IDLE') {
         lastLaunchedOnlineMatchIdRef.current = null;
-        if (wasInOnlineRaceRef.current) {
+        if (wasInOnlineRaceRef.current && !activeMatch.reconnecting) {
+          if (activeMatch.error) {
+            // Keep screen in RACE so RaceHUD surfaces the exact recovery/grace failure banner
+            return;
+          }
           wasInOnlineRaceRef.current = false;
           onlineRaceRuntime.resetRuntime();
           if (screenRef.current === 'RACE' && getActiveRaceMode() === 'ONLINE') {

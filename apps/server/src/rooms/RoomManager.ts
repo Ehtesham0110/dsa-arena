@@ -349,6 +349,27 @@ export class RoomManager {
     return this.roomsById.size;
   }
 
+  /**
+   * Silently removes a room and clears participant-to-room mappings once a match
+   * terminates via disconnect forfeit without emitting pre-match leave side effects.
+   */
+  cleanupMatchRoom(roomId: string): readonly string[] {
+    const room = this.roomsById.get(roomId);
+    if (!room) {
+      return [];
+    }
+    const userIds: string[] = [];
+    for (const participant of [room.slots.player1, room.slots.player2]) {
+      if (participant) {
+        this.roomIdByUser.delete(participant.userId);
+        userIds.push(participant.userId);
+      }
+    }
+    this.roomsById.delete(room.roomId);
+    this.roomIdByCode.delete(room.roomCode);
+    return userIds;
+  }
+
   clear(): void {
     this.roomsById.clear();
     this.roomIdByCode.clear();

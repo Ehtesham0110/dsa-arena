@@ -103,3 +103,10 @@ export const MatchSubmitAnswerSchema = z
     checkpointIndex: z.number().int().min(0).max(10),
   })
   .strict();
+
+export const ReconnectMatchSchema = z
+  .object({
+    matchId: z.string().uuid('Invalid matchId.').optional(),
+  })
+  .strict()
+  .optional();

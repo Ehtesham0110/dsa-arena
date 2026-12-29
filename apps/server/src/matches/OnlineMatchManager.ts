@@ -11,6 +11,7 @@ import type {
   Difficulty,
   MatchFinishReason,
   MatchState,
+  OnlinePlayerConnectionState,
   PlayerId,
   PlayerInput,
   SanitizedOnlineMatchSnapshot,
@@ -30,6 +31,7 @@ export const ONLINE_SIMULATION_TICK_MS = 1000 / ONLINE_SIMULATION_HZ;
 export const ONLINE_SNAPSHOT_HZ = 20;
 export const ONLINE_SNAPSHOT_INTERVAL_MS = 1000 / ONLINE_SNAPSHOT_HZ;
 export const DEFAULT_MATCH_COUNTDOWN_MS = 3000;
+export const DEFAULT_RECONNECT_GRACE_MS = 30_000;
 export const ONLINE_COURSE_PROFILE: CourseProfile = 'full';
 
 const MAX_INPUTS_PER_SECOND = 90;
@@ -57,9 +59,12 @@ export interface MatchInitPayload {
   readonly courseProfile: CourseProfile;
   readonly trackSeed: number;
   readonly countdownMs: number;
+  readonly countdownRemainingMs?: number;
   readonly serverTimeMs: number;
   readonly startAtServerMs: number;
   readonly localPlayerId: PlayerId;
+  readonly lastInputSeq?: number;
+  readonly connections?: Readonly<Record<PlayerId, OnlinePlayerConnectionState>>;
   readonly players: {
     readonly player1: OnlineMatchParticipantInfo;
     readonly player2: OnlineMatchParticipantInfo;
@@ -73,6 +78,7 @@ export interface MatchStatePayload {
   readonly serverTimeMs: number;
   readonly countdownRemainingMs: number;
   readonly localPlayerId: PlayerId;
+  readonly connections?: Readonly<Record<PlayerId, OnlinePlayerConnectionState>>;
   readonly snapshot: SanitizedOnlineMatchSnapshot;
 }
 
@@ -84,6 +90,7 @@ export interface MatchFinishedPayload {
   readonly finishReason: MatchFinishReason | null;
   readonly winnerId: PlayerId | null;
   readonly localPlayerId: PlayerId;
+  readonly connections?: Readonly<Record<PlayerId, OnlinePlayerConnectionState>>;
   readonly players: {
     readonly player1: OnlineMatchParticipantInfo;
     readonly player2: OnlineMatchParticipantInfo;
@@ -91,23 +98,53 @@ export interface MatchFinishedPayload {
   readonly snapshot: SanitizedOnlineMatchSnapshot;
 }
 
+export interface MatchConnectionStatusPayload {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly serverTimeMs: number;
+  readonly graceMs: number;
+  readonly connections: Readonly<Record<PlayerId, OnlinePlayerConnectionState>>;
+}
+
+export interface ReconnectMatchResult {
+  readonly match: MatchInitPayload;
+  readonly restored: true;
+}
+
+export interface MatchForfeitInfo {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly winnerId: PlayerId | null;
+  readonly userIds: readonly [string, string];
+}
+
 export interface MatchRuntimeEmitter {
   emitMatchInit(userId: string, payload: MatchInitPayload, socketId?: string | null): void;
   emitMatchState(userId: string, payload: MatchStatePayload, socketId?: string | null): void;
   emitMatchFinished(userId: string, payload: MatchFinishedPayload, socketId?: string | null): void;
+  emitConnectionStatus?(
+    userId: string,
+    payload: MatchConnectionStatusPayload,
+    socketId?: string | null,
+  ): void;
 }
 
 export interface OnlineMatchManagerOptions {
   readonly now?: () => number;
   readonly countdownMs?: number;
+  readonly reconnectGraceMs?: number;
   readonly autoScheduleLoops?: boolean;
   readonly trackSeedFactory?: () => number;
   readonly puzzleSeedFactory?: () => number;
+  readonly onMatchForfeit?: (info: MatchForfeitInfo) => void;
 }
 
 interface SlotRuntimeState {
   readonly identity: OnlineMatchParticipantInfo;
   controllingSocketId: string | null;
+  connected: boolean;
+  disconnectedAtMs: number | null;
+  reconnectDeadlineMs: number | null;
   lastInputSeq: number;
   latestInput: PlayerInput;
   inputTimestampsMs: number[];
@@ -214,25 +251,61 @@ export class OnlineMatchManager {
   private readonly finishedMatchIds = new Set<string>();
   private readonly now: () => number;
   private readonly countdownMs: number;
+  private readonly reconnectGraceMs: number;
   private readonly autoScheduleLoops: boolean;
   private readonly trackSeedFactory: () => number;
   private readonly puzzleSeedFactory: () => number;
   private emitter: MatchRuntimeEmitter | null = null;
+  private forfeitListener: ((info: MatchForfeitInfo) => void) | null = null;
 
   constructor(options: OnlineMatchManagerOptions = {}) {
     this.now = options.now ?? (() => Date.now());
     this.countdownMs = Math.max(0, options.countdownMs ?? DEFAULT_MATCH_COUNTDOWN_MS);
+    this.reconnectGraceMs = Math.max(
+      0,
+      options.reconnectGraceMs ?? DEFAULT_RECONNECT_GRACE_MS,
+    );
     this.autoScheduleLoops = options.autoScheduleLoops ?? true;
     this.trackSeedFactory = options.trackSeedFactory ?? generateFreshSeed;
     this.puzzleSeedFactory = options.puzzleSeedFactory ?? generateFreshSeed;
+    this.forfeitListener = options.onMatchForfeit ?? null;
   }
 
   setEmitter(emitter: MatchRuntimeEmitter): void {
     this.emitter = emitter;
   }
 
+  setForfeitListener(listener: (info: MatchForfeitInfo) => void): void {
+    this.forfeitListener = listener;
+  }
+
   hasActiveMatchForRoom(roomId: string): boolean {
     return this.matchIdByRoomId.has(roomId);
+  }
+
+  hasActiveMatchForUser(userId: string): boolean {
+    const matchId = this.matchIdByUserId.get(userId);
+    if (!matchId) return false;
+    const match = this.matchesById.get(matchId);
+    return Boolean(match && match.phase !== 'FINISHED');
+  }
+
+  hasDisconnectedSlotForUser(userId: string): boolean {
+    const matchId = this.matchIdByUserId.get(userId);
+    if (!matchId) return false;
+    const match = this.matchesById.get(matchId);
+    if (!match || match.phase === 'FINISHED') return false;
+    const slot = this.resolveSlotForUser(match, userId);
+    return slot ? !match.slots[slot].connected : false;
+  }
+
+  getConnectionSnapshot(
+    matchId: string,
+    nowMs: number = this.now(),
+  ): Readonly<Record<PlayerId, OnlinePlayerConnectionState>> | null {
+    const match = this.matchesById.get(matchId);
+    if (!match) return null;
+    return this.buildConnectionsSnapshot(match, nowMs);
   }
 
   getActiveMatchCount(): number {
@@ -351,6 +424,9 @@ export class OnlineMatchManager {
         player1: {
           identity: p1Info,
           controllingSocketId: controllingSocketIds?.player1 ?? null,
+          connected: true,
+          disconnectedAtMs: null,
+          reconnectDeadlineMs: null,
           lastInputSeq: 0,
           latestInput: { ...IDLE_INPUT },
           inputTimestampsMs: [],
@@ -359,6 +435,9 @@ export class OnlineMatchManager {
         player2: {
           identity: p2Info,
           controllingSocketId: controllingSocketIds?.player2 ?? null,
+          connected: true,
+          disconnectedAtMs: null,
+          reconnectDeadlineMs: null,
           lastInputSeq: 0,
           latestInput: { ...IDLE_INPUT },
           inputTimestampsMs: [],
@@ -539,6 +618,136 @@ export class OnlineMatchManager {
   }
 
   /**
+   * Marks the owning socket's match slot disconnected and opens the 30-second
+   * grace window without resetting position, hearts, checkpoint, or match timer.
+   * Ignores unowned tabs, already-finished matches, and repeated disconnects.
+   */
+  handlePlayerDisconnect(userId: string, socketId: string): boolean {
+    const matchId = this.matchIdByUserId.get(userId);
+    if (!matchId) return false;
+    const match = this.matchesById.get(matchId);
+    if (!match || match.phase === 'FINISHED') return false;
+
+    const slot = this.resolveSlotForUser(match, userId);
+    if (!slot) return false;
+
+    const slotState = match.slots[slot];
+    // Strict ownership: an unrelated tab or duplicate disconnect cannot mark the active slot disconnected.
+    if (slotState.controllingSocketId !== socketId) {
+      return false;
+    }
+
+    const currentNowMs = this.now();
+    slotState.controllingSocketId = null;
+    slotState.connected = false;
+    slotState.latestInput = { ...IDLE_INPUT };
+    if (slotState.disconnectedAtMs === null) {
+      slotState.disconnectedAtMs = currentNowMs;
+      slotState.reconnectDeadlineMs = currentNowMs + this.reconnectGraceMs;
+    }
+
+    this.emitConnectionStatusToPlayers(match, currentNowMs);
+    return true;
+  }
+
+  /**
+   * Securely rebinds an authenticated participant's new socket to their disconnected
+   * match slot within the grace period and sends the authoritative state snapshot.
+   */
+  reconnectPlayer(
+    userId: string,
+    newSocketId: string,
+    expectedMatchId?: string,
+  ): ReconnectMatchResult {
+    if (expectedMatchId && this.finishedMatchIds.has(expectedMatchId)) {
+      throw new AppError(409, 'MATCH_FINISHED', 'Match has already finished.');
+    }
+
+    const matchId = this.matchIdByUserId.get(userId);
+    if (!matchId) {
+      if (expectedMatchId && this.matchesById.has(expectedMatchId)) {
+        throw new AppError(
+          403,
+          'UNAUTHORIZED_MATCH_ACCESS',
+          'You are not a participant in this match.',
+        );
+      }
+      throw new AppError(
+        404,
+        'MATCH_NOT_FOUND',
+        'No active online match found to reconnect.',
+      );
+    }
+
+    if (expectedMatchId && expectedMatchId !== matchId) {
+      throw new AppError(
+        403,
+        'UNAUTHORIZED_MATCH_ACCESS',
+        'Requested match does not belong to your active session.',
+      );
+    }
+
+    const match = this.matchesById.get(matchId);
+    if (!match || match.phase === 'FINISHED') {
+      throw new AppError(409, 'MATCH_FINISHED', 'Match has already finished.');
+    }
+
+    const slot = this.resolveSlotForUser(match, userId);
+    if (!slot) {
+      throw new AppError(
+        403,
+        'UNAUTHORIZED_MATCH_ACCESS',
+        'You are not a participant in this match.',
+      );
+    }
+
+    const slotState = match.slots[slot];
+    if (
+      slotState.connected &&
+      slotState.controllingSocketId !== null &&
+      slotState.controllingSocketId !== newSocketId
+    ) {
+      throw new AppError(
+        403,
+        'SOCKET_OWNERSHIP_MISMATCH',
+        'Another active connection already owns this match slot.',
+      );
+    }
+
+    const currentNowMs = this.now();
+    if (
+      !slotState.connected &&
+      slotState.reconnectDeadlineMs !== null &&
+      currentNowMs >= slotState.reconnectDeadlineMs
+    ) {
+      this.checkDisconnectExpiration(match, currentNowMs);
+      throw new AppError(
+        409,
+        'RECONNECT_EXPIRED',
+        'The 30-second reconnection grace period has expired.',
+      );
+    }
+
+    slotState.controllingSocketId = newSocketId;
+    slotState.connected = true;
+    slotState.disconnectedAtMs = null;
+    slotState.reconnectDeadlineMs = null;
+    slotState.latestInput = { ...IDLE_INPUT };
+
+    const payload = this.buildMatchInitPayload(match, slot, currentNowMs);
+    assertNoPrivateLeaks(payload);
+    if (this.emitter) {
+      this.emitter.emitMatchInit(userId, payload, newSocketId);
+    }
+    this.emitConnectionStatusToPlayers(match, currentNowMs);
+
+    return {
+      match: payload,
+      restored: true,
+    };
+  }
+
+  /**
    * Advances simulation/snapshot scheduling for a match up to `currentNowMs`.
    * Exported for deterministic unit tests and invoked periodically by the runtime loop.
    */
@@ -546,6 +755,10 @@ export class OnlineMatchManager {
     const match = this.matchesById.get(matchId);
     if (!match || match.phase === 'FINISHED') {
       return false;
+    }
+
+    if (this.checkDisconnectExpiration(match, currentNowMs)) {
+      return true;
     }
 
     if (match.phase === 'COUNTDOWN' && currentNowMs >= match.racingStartMs) {
@@ -656,33 +869,128 @@ export class OnlineMatchManager {
     match.tick += 1;
   }
 
+  private buildSlotConnectionState(
+    slotState: SlotRuntimeState,
+    serverTimeMs: number,
+  ): OnlinePlayerConnectionState {
+    const graceRemainingMs =
+      !slotState.connected && slotState.reconnectDeadlineMs !== null
+        ? Math.max(0, slotState.reconnectDeadlineMs - serverTimeMs)
+        : 0;
+    return {
+      connected: slotState.connected,
+      disconnectedAtMs: slotState.disconnectedAtMs,
+      reconnectDeadlineMs: slotState.reconnectDeadlineMs,
+      graceRemainingMs,
+    };
+  }
+
+  private buildConnectionsSnapshot(
+    match: ActiveOnlineMatch,
+    serverTimeMs: number,
+  ): Readonly<Record<PlayerId, OnlinePlayerConnectionState>> {
+    return {
+      player1: this.buildSlotConnectionState(match.slots.player1, serverTimeMs),
+      player2: this.buildSlotConnectionState(match.slots.player2, serverTimeMs),
+    };
+  }
+
+  private buildMatchInitPayload(
+    match: ActiveOnlineMatch,
+    slot: PlayerId,
+    serverTimeMs: number,
+  ): MatchInitPayload {
+    const snapshot = serializeSafeViewerSnapshot(match.state, {
+      matchId: match.matchId,
+      tick: match.tick,
+      phase: match.phase === 'RUNNING' ? 'RACING' : 'COUNTDOWN',
+      viewerPlayerId: slot,
+    });
+    const countdownRemainingMs =
+      match.phase === 'COUNTDOWN' ? Math.max(0, match.racingStartMs - serverTimeMs) : 0;
+    return {
+      matchId: match.matchId,
+      roomId: match.roomId,
+      difficulty: match.state.difficulty,
+      courseProfile: match.state.config.courseProfile,
+      trackSeed: match.state.seed,
+      countdownMs: match.countdownMs,
+      countdownRemainingMs,
+      serverTimeMs,
+      startAtServerMs: match.racingStartMs,
+      localPlayerId: slot,
+      lastInputSeq: match.slots[slot].lastInputSeq,
+      connections: this.buildConnectionsSnapshot(match, serverTimeMs),
+      players: {
+        player1: match.slots.player1.identity,
+        player2: match.slots.player2.identity,
+      },
+      snapshot,
+    };
+  }
+
+  private emitConnectionStatusToPlayers(
+    match: ActiveOnlineMatch,
+    serverTimeMs: number,
+  ): void {
+    if (!this.emitter?.emitConnectionStatus || match.phase === 'FINISHED') {
+      return;
+    }
+    const payload: MatchConnectionStatusPayload = {
+      matchId: match.matchId,
+      roomId: match.roomId,
+      serverTimeMs,
+      graceMs: this.reconnectGraceMs,
+      connections: this.buildConnectionsSnapshot(match, serverTimeMs),
+    };
+    for (const slot of ['player1', 'player2'] as const) {
+      const slotState = match.slots[slot];
+      if (!slotState.connected) continue;
+      this.emitter.emitConnectionStatus(
+        slotState.identity.userId,
+        payload,
+        slotState.controllingSocketId,
+      );
+    }
+  }
+
+  private checkDisconnectExpiration(
+    match: ActiveOnlineMatch,
+    currentNowMs: number,
+  ): boolean {
+    const p1 = match.slots.player1;
+    const p2 = match.slots.player2;
+    const p1Expired =
+      !p1.connected &&
+      p1.reconnectDeadlineMs !== null &&
+      currentNowMs >= p1.reconnectDeadlineMs;
+    const p2Expired =
+      !p2.connected &&
+      p2.reconnectDeadlineMs !== null &&
+      currentNowMs >= p2.reconnectDeadlineMs;
+
+    if (!p1Expired && !p2Expired) {
+      return false;
+    }
+
+    const winnerId: PlayerId | null =
+      p1Expired && p2Expired ? null : p1Expired ? 'player2' : 'player1';
+
+    match.state = {
+      ...match.state,
+      status: 'FINISHED',
+      finishReason: 'DISCONNECT_FORFEIT',
+      winnerId,
+    };
+    this.finishMatch(match, currentNowMs, true);
+    return true;
+  }
+
   private emitInitToPlayers(match: ActiveOnlineMatch, serverTimeMs: number): void {
     if (!this.emitter) return;
-    const players = {
-      player1: match.slots.player1.identity,
-      player2: match.slots.player2.identity,
-    };
 
     for (const slot of ['player1', 'player2'] as const) {
-      const snapshot = serializeSafeViewerSnapshot(match.state, {
-        matchId: match.matchId,
-        tick: match.tick,
-        phase: match.phase === 'RUNNING' ? 'RACING' : 'COUNTDOWN',
-        viewerPlayerId: slot,
-      });
-      const payload: MatchInitPayload = {
-        matchId: match.matchId,
-        roomId: match.roomId,
-        difficulty: match.state.difficulty,
-        courseProfile: match.state.config.courseProfile,
-        trackSeed: match.state.seed,
-        countdownMs: match.countdownMs,
-        serverTimeMs,
-        startAtServerMs: match.racingStartMs,
-        localPlayerId: slot,
-        players,
-        snapshot,
-      };
+      const payload = this.buildMatchInitPayload(match, slot, serverTimeMs);
       assertNoPrivateLeaks(payload);
       this.emitter.emitMatchInit(
         match.slots[slot].identity.userId,
@@ -696,8 +1004,11 @@ export class OnlineMatchManager {
     if (!this.emitter || match.phase === 'FINISHED') return;
     const countdownRemainingMs =
       match.phase === 'COUNTDOWN' ? Math.max(0, match.racingStartMs - serverTimeMs) : 0;
+    const connections = this.buildConnectionsSnapshot(match, serverTimeMs);
 
     for (const slot of ['player1', 'player2'] as const) {
+      const slotState = match.slots[slot];
+      if (!slotState.connected) continue;
       const snapshot = serializeSafeViewerSnapshot(match.state, {
         matchId: match.matchId,
         tick: match.tick,
@@ -710,23 +1021,37 @@ export class OnlineMatchManager {
         serverTimeMs,
         countdownRemainingMs,
         localPlayerId: slot,
+        connections,
         snapshot,
       };
       assertNoPrivateLeaks(payload);
       this.emitter.emitMatchState(
-        match.slots[slot].identity.userId,
+        slotState.identity.userId,
         payload,
-        match.slots[slot].controllingSocketId,
+        slotState.controllingSocketId,
       );
     }
   }
 
-  private finishMatch(match: ActiveOnlineMatch, serverTimeMs: number): void {
+  private finishMatch(
+    match: ActiveOnlineMatch,
+    serverTimeMs: number,
+    isDisconnectForfeit = false,
+  ): void {
     match.phase = 'FINISHED';
     const players = {
       player1: match.slots.player1.identity,
       player2: match.slots.player2.identity,
     };
+    const connections = this.buildConnectionsSnapshot(match, serverTimeMs);
+    const forfeitInfo: MatchForfeitInfo | null = isDisconnectForfeit
+      ? {
+          matchId: match.matchId,
+          roomId: match.roomId,
+          winnerId: match.state.winnerId,
+          userIds: [players.player1.userId, players.player2.userId],
+        }
+      : null;
 
     if (this.emitter) {
       for (const slot of ['player1', 'player2'] as const) {
@@ -744,6 +1069,7 @@ export class OnlineMatchManager {
           finishReason: match.state.finishReason,
           winnerId: match.state.winnerId,
           localPlayerId: slot,
+          connections,
           players,
           snapshot,
         };
@@ -758,6 +1084,9 @@ export class OnlineMatchManager {
 
     this.recordFinishedMatchId(match.matchId);
     this.destroyMatchRuntime(match);
+    if (forfeitInfo) {
+      this.forfeitListener?.(forfeitInfo);
+    }
   }
 
   private recordFinishedMatchId(matchId: string): void {
@@ -781,6 +1110,9 @@ export class OnlineMatchManager {
     }
     for (const slot of ['player1', 'player2'] as const) {
       match.slots[slot].controllingSocketId = null;
+      match.slots[slot].connected = false;
+      match.slots[slot].disconnectedAtMs = null;
+      match.slots[slot].reconnectDeadlineMs = null;
       const uid = match.slots[slot].identity.userId;
       if (this.matchIdByUserId.get(uid) === match.matchId) {
         this.matchIdByUserId.delete(uid);

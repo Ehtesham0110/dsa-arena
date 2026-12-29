@@ -138,6 +138,7 @@ export function createOnlineStore(options?: {
   let socket: Socket | null = null;
   let bootstrapPromise: Promise<void> | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectCountdownTimer: ReturnType<typeof setInterval> | null = null;
   let retryDelayMs = 3000;
   let lastBootstrapProfile: {
     readonly username?: string;
@@ -146,6 +147,30 @@ export function createOnlineStore(options?: {
   let disposed = false;
   const listeners = new Set<OnlineListener>();
   const matchBridge = createOnlineMatchBridge();
+
+  const clearReconnectCountdownTimer = () => {
+    if (reconnectCountdownTimer !== null) {
+      clearInterval(reconnectCountdownTimer);
+      reconnectCountdownTimer = null;
+    }
+  };
+
+  const ensureReconnectCountdownTimer = () => {
+    if (disposed || reconnectCountdownTimer !== null) return;
+    reconnectCountdownTimer = setInterval(() => {
+      const expired = matchBridge.updateReconnectCountdown(Date.now());
+      if (expired || !matchBridge.getState().reconnecting) {
+        clearReconnectCountdownTimer();
+      }
+    }, 500);
+    if (
+      typeof reconnectCountdownTimer === 'object' &&
+      reconnectCountdownTimer !== null &&
+      'unref' in reconnectCountdownTimer
+    ) {
+      (reconnectCountdownTimer as { unref?: () => void }).unref?.();
+    }
+  };
 
   const clearRetryTimer = () => {
     if (retryTimer !== null) {
@@ -252,7 +277,9 @@ export function createOnlineStore(options?: {
         auth: { token: authToken },
         transports: ['websocket', 'polling'],
         reconnection: true,
-        reconnectionAttempts: 3,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 1000,
+        reconnectionDelayMax: 3000,
         timeout: 4000,
       });
       socket = client;
@@ -268,7 +295,10 @@ export function createOnlineStore(options?: {
 
       client.on('connect', () => {
         clearRetryTimer();
+        clearReconnectCountdownTimer();
         retryDelayMs = 3000;
+        const wasMatchReconnecting = matchBridge.getState().reconnecting;
+        const pendingMatchId = matchBridge.getState().matchId ?? undefined;
         setState((prev) => ({ ...prev, status: 'CONNECTED', error: null }));
         void refreshFriends();
         client.emit('room:get_state', (ack: SocketAck<{ room: OnlineRoomSnapshot | null }>) => {
@@ -276,16 +306,40 @@ export function createOnlineStore(options?: {
             setState((prev) => ({ ...prev, activeRoom: ack.room }));
           }
         });
+        if (wasMatchReconnecting) {
+          void matchBridge.reconnectMatch(pendingMatchId).then((res) => {
+            if (!res.ok) {
+              setState((prev) => ({ ...prev, error: res.error.message }));
+            }
+          });
+        }
         finish();
       });
 
       client.on('connect_error', () => {
-        setState((prev) => ({ ...prev, status: 'UNAVAILABLE' }));
-        scheduleBootstrapRetry();
+        if (matchBridge.getState().reconnecting) {
+          setState((prev) => ({ ...prev, status: 'DISCONNECTED' }));
+        } else {
+          setState((prev) => ({ ...prev, status: 'UNAVAILABLE' }));
+          scheduleBootstrapRetry();
+        }
         finish();
       });
 
-      client.on('disconnect', () => {
+      client.on('disconnect', (reason: string) => {
+        const active = matchBridge.getState();
+        if (
+          reason !== 'io client disconnect' &&
+          (active.phase === 'COUNTDOWN' || active.phase === 'RACING')
+        ) {
+          matchBridge.handleTransientDisconnect(Date.now());
+          ensureReconnectCountdownTimer();
+          setState((prev) => ({
+            ...prev,
+            status: 'DISCONNECTED',
+          }));
+          return;
+        }
         matchBridge.handleDisconnect();
         setState((prev) => ({
           ...prev,
@@ -605,6 +659,7 @@ export function createOnlineStore(options?: {
   function disconnect(): void {
     disposed = true;
     clearRetryTimer();
+    clearReconnectCountdownTimer();
     if (socket) {
       matchBridge.detachSocket();
       socket.removeAllListeners();

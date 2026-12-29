@@ -29,7 +29,11 @@ export interface PuzzleValidationResult {
 
 export type MatchStatus = 'RACING' | 'FINISHED';
 
-export type MatchFinishReason = 'RACE_FINISH' | 'ELIMINATION' | 'DRAW';
+export type MatchFinishReason =
+  | 'RACE_FINISH'
+  | 'ELIMINATION'
+  | 'DRAW'
+  | 'DISCONNECT_FORFEIT';
 
 export type PlayerStatus = 'RACING' | 'AT_CHECKPOINT' | 'FINISHED' | 'ELIMINATED';
 

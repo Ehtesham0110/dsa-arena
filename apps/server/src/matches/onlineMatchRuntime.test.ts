@@ -931,12 +931,16 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     expect(server.matchManager.hasActiveMatchForRoom(ctx.roomId)).toBe(true);
     expect(server.matchManager.getActiveMatchCount()).toBe(1);
 
-    // Host disconnects -> room closes and cleans up match runtime cleanly
+    // Host leaves explicitly -> room closes and cleans up match runtime cleanly
     const closedPromise = waitForEvent<{ roomId: string; reason: string }>(
       ctx.guestSock,
       'room:closed',
     );
-    ctx.hostSock.close();
+    const leaveAck = await emitAck<{ ok: boolean; leftRoomId: string | null }>(
+      ctx.hostSock,
+      'room:leave',
+    );
+    expect(leaveAck.ok).toBe(true);
     const closed = await closedPromise;
     expect(closed.roomId).toBe(ctx.roomId);
     expect(server.matchManager.hasActiveMatchForRoom(ctx.roomId)).toBe(false);

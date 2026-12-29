@@ -31,7 +31,11 @@ import { resolvePlayerAvatarAppearance } from '../scene/PlayerAvatar';
 import { FloatingPuzzlePanel } from '../ui/FloatingPuzzlePanel';
 import { RaceHUD } from '../ui/RaceHUD';
 import { VictoryOverlay } from '../ui/VictoryOverlay';
-import { INITIAL_ONLINE_MATCH_STATE } from './onlineMatchBridge';
+import {
+  INITIAL_ONLINE_MATCH_STATE,
+  createOnlineMatchBridge,
+} from './onlineMatchBridge';
+import type { OnlineMatchSocketLike } from './onlineMatchBridge';
 import {
   REMOTE_INTERPOLATION_BUFFER_MS,
   createOnlineRaceRuntime,
@@ -676,5 +680,142 @@ describe('M4.7.4B Live Online 3D Race Integration', () => {
     const puzzleHtml = renderToStaticMarkup(<FloatingPuzzlePanel />);
     expect(puzzleHtml).not.toContain('data-testid="puzzle-panel-player1"');
     expect(puzzleHtml).not.toContain('data-testid="puzzle-panel-player2"');
+  });
+
+  it('handles transient disconnect countdown, opponent grace indicator, recovery, and disconnect forfeit UI', () => {
+    const engine = createInitialMatchState({
+      seed: 808,
+      adaptiveDifficulty: { explicitDifficulty: 'medium' },
+      courseProfile: 'compact',
+      player2Mode: 'ONLINE_HUMAN',
+      puzzlePool: TEST_PUZZLE_POOL,
+    });
+    const racingSnap = serializeOnlineMatchSnapshot(engine, {
+      matchId: 'match-reconn-ui',
+      tick: 12,
+      phase: 'RACING',
+      viewerPlayerId: 'player1',
+    });
+
+    // 1. Bridge preserves match state on transient disconnect and counts down 30s grace window
+    const bridge = createOnlineMatchBridge();
+    let attachedHandlers: Map<string, Set<(p: any) => void>> = new Map();
+    const fakeSock: OnlineMatchSocketLike = {
+      connected: true,
+      emit: () => undefined,
+      on(ev, fn) {
+        if (!attachedHandlers.has(ev)) attachedHandlers.set(ev, new Set());
+        attachedHandlers.get(ev)!.add(fn);
+      },
+      off(ev, fn) {
+        attachedHandlers.get(ev)?.delete(fn);
+      },
+    };
+    bridge.attachSocket(fakeSock);
+
+    for (const fn of attachedHandlers.get('match:init') ?? []) {
+      fn({
+        matchId: 'match-reconn-ui',
+        roomId: 'room-1',
+        difficulty: 'medium',
+        courseProfile: 'compact',
+        trackSeed: 808,
+        countdownMs: 0,
+        serverTimeMs: 1000,
+        startAtServerMs: 1000,
+        localPlayerId: 'player1',
+        players: makeParticipants(),
+        snapshot: racingSnap,
+      });
+    }
+
+    bridge.handleTransientDisconnect(10_000, 30_000);
+    expect(bridge.getState().phase).toBe('RACING');
+    expect(bridge.getState().reconnecting).toBe(true);
+    expect(bridge.updateReconnectCountdown(25_000)).toBe(false);
+    expect(bridge.getState().localGraceRemainingMs).toBe(15_000);
+
+    // 2. RaceHUD renders RECONNECTING countdown banner when local player is reconnecting
+    const reconnectingState = buildOnlineState({
+      localPlayerId: 'player1',
+      phase: 'RACING',
+      snapshot: racingSnap,
+    });
+    const hudReconnState: OnlineState = {
+      ...reconnectingState,
+      status: 'DISCONNECTED',
+      activeMatch: {
+        ...reconnectingState.activeMatch,
+        reconnecting: true,
+        localReconnectDeadlineMs: 40_000,
+        localGraceRemainingMs: 15_000,
+      },
+    };
+    vi.spyOn(onlineStore, 'getState').mockReturnValue(hudReconnState);
+    onlineRaceRuntime.syncFromOnlineState(hudReconnState, 5000);
+    setActiveRaceMode('ONLINE');
+
+    const reconnHudHtml = renderToStaticMarkup(<RaceHUD onReturnToLobby={() => undefined} />);
+    expect(reconnHudHtml).toContain('data-testid="hud-reconnecting-badge"');
+    expect(reconnHudHtml).toContain('RECONNECTING... (15s)');
+
+    // 3. RaceHUD renders Opponent Disconnected grace countdown when opponent drops
+    const oppDiscState: OnlineState = {
+      ...reconnectingState,
+      activeMatch: {
+        ...reconnectingState.activeMatch,
+        connections: {
+          player1: {
+            connected: true,
+            disconnectedAtMs: null,
+            reconnectDeadlineMs: null,
+            graceRemainingMs: 0,
+          },
+          player2: {
+            connected: false,
+            disconnectedAtMs: 2000,
+            reconnectDeadlineMs: 32_000,
+            graceRemainingMs: 18_200,
+          },
+        },
+      },
+    };
+    vi.spyOn(onlineStore, 'getState').mockReturnValue(oppDiscState);
+    onlineRaceRuntime.syncFromOnlineState(oppDiscState, 5100);
+    const oppHudHtml = renderToStaticMarkup(<RaceHUD onReturnToLobby={() => undefined} />);
+    expect(oppHudHtml).toContain('data-testid="hud-opponent-disconnected"');
+    expect(oppHudHtml).toContain('19s GRACE');
+
+    // 4. Expired grace countdown transitions to RECONNECT_EXPIRED cleanly
+    expect(bridge.updateReconnectCountdown(40_500)).toBe(true);
+    expect(bridge.getState().phase).toBe('IDLE');
+    expect(bridge.getState().error?.code).toBe('RECONNECT_EXPIRED');
+
+    // 5. VictoryOverlay renders DISCONNECT_FORFEIT win cleanly
+    const forfeitEngine = {
+      ...engine,
+      status: 'FINISHED' as const,
+      finishReason: 'DISCONNECT_FORFEIT' as const,
+      winnerId: 'player1' as const,
+    };
+    const forfeitSnap = serializeOnlineMatchSnapshot(forfeitEngine, {
+      matchId: 'match-forfeit-ui',
+      tick: 50,
+      phase: 'FINISHED',
+      viewerPlayerId: 'player1',
+      includePostMatchDisclosures: true,
+    });
+    const forfeitOnline = buildOnlineState({
+      localPlayerId: 'player1',
+      phase: 'FINISHED',
+      snapshot: forfeitSnap,
+    });
+    vi.spyOn(onlineStore, 'getState').mockReturnValue(forfeitOnline);
+    onlineRaceRuntime.syncFromOnlineState(forfeitOnline, 6000);
+    const forfeitHtml = renderToStaticMarkup(
+      <VictoryOverlay onReturnToLobby={() => undefined} />,
+    );
+    expect(forfeitHtml).toContain('HostAce Wins by Forfeit!');
+    expect(forfeitHtml).toContain('DISCONNECT FORFEIT');
   });
 });
