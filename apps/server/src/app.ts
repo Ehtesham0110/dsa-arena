@@ -5,6 +5,8 @@ import type { Server as SocketIOServer } from 'socket.io';
 import { ZodError } from 'zod';
 import { loadServerConfig } from './config/env';
 import type { ServerConfig } from './config/env';
+import { OnlineMatchManager } from './matches/OnlineMatchManager';
+import type { OnlineMatchManagerOptions } from './matches/OnlineMatchManager';
 import { PresenceRegistry } from './presence/PresenceRegistry';
 import { attachSocketServer } from './realtime/socketServer';
 import { RoomManager } from './rooms/RoomManager';
@@ -20,17 +22,23 @@ export interface ServerBundle {
   readonly config: ServerConfig;
   readonly presence: PresenceRegistry;
   readonly roomManager: RoomManager;
+  readonly matchManager: OnlineMatchManager;
   readonly rateLimiter: SlidingWindowRateLimiter;
   close(): Promise<void>;
 }
 
+export type CreateServerAppOptions = Partial<ServerConfig> & {
+  readonly matchOptions?: OnlineMatchManagerOptions;
+};
+
 export async function createServerApp(
-  overrides: Partial<ServerConfig> = {},
+  overrides: CreateServerAppOptions = {},
 ): Promise<ServerBundle> {
+  const { matchOptions, ...configOverrides } = overrides;
   const baseConfig = loadServerConfig();
   const config: ServerConfig = {
     ...baseConfig,
-    ...overrides,
+    ...configOverrides,
   };
 
   const app = Fastify({
@@ -72,12 +80,14 @@ export async function createServerApp(
 
   const presence = new PresenceRegistry();
   const roomManager = new RoomManager();
+  const matchManager = new OnlineMatchManager(matchOptions);
   const rateLimiter = new SlidingWindowRateLimiter();
 
   const { io, emitToUser, emitRoomUpdate } = attachSocketServer(app, {
     config,
     presence,
     roomManager,
+    matchManager,
     rateLimiter,
   });
 
@@ -97,6 +107,7 @@ export async function createServerApp(
   });
 
   const close = async () => {
+    matchManager.clear();
     await io.close();
     await app.close();
     roomManager.clear();
@@ -110,6 +121,7 @@ export async function createServerApp(
     config,
     presence,
     roomManager,
+    matchManager,
     rateLimiter,
     close,
   };

@@ -79,6 +79,12 @@ describe('Milestone 4.3: Backend Core with MongoDB, Socket.IO & 1v1 Rooms', () =
 
   beforeAll(async () => {
     await connectDatabase(TEST_MONGO_URI);
+    await Promise.all([
+      UserModel.init(),
+      FriendshipModel.init(),
+      InvitationModel.init(),
+      MatchHistoryModel.init(),
+    ]);
     server = await createServerApp({
       port: 0,
       host: '127.0.0.1',

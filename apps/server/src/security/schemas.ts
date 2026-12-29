@@ -70,3 +70,36 @@ export const SetReadySchema = z.object({
 export const SetDifficultySchema = z.object({
   difficulty: DifficultySchema,
 });
+
+export const StartMatchSchema = z
+  .object({
+    roomId: z.string().uuid('Invalid roomId.').optional(),
+  })
+  .strict()
+  .optional();
+
+export const PlayerInputControlsSchema = z
+  .object({
+    forward: z.boolean(),
+    slide: z.boolean(),
+    left: z.boolean(),
+    right: z.boolean(),
+    jump: z.boolean().optional(),
+  })
+  .strict();
+
+export const MatchInputSchema = z
+  .object({
+    matchId: z.string().uuid('Invalid matchId.'),
+    seq: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    input: PlayerInputControlsSchema,
+  })
+  .strict();
+
+export const MatchSubmitAnswerSchema = z
+  .object({
+    matchId: z.string().uuid('Invalid matchId.'),
+    optionIndex: z.number().int().min(0).max(10),
+    checkpointIndex: z.number().int().min(0).max(10).optional(),
+  })
+  .strict();

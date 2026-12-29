@@ -5,6 +5,11 @@ import { ZodError } from 'zod';
 import type { ServerConfig } from '../config/env';
 import { UserModel } from '../models/User';
 import type { PresenceRegistry } from '../presence/PresenceRegistry';
+import type {
+  OnlineMatchManager,
+  StartMatchResult,
+  SubmitAnswerAckResult,
+} from '../matches/OnlineMatchManager';
 import type { LeaveRoomOutcome, RoomManager, RoomSnapshot } from '../rooms/RoomManager';
 import { AppError } from '../security/errors';
 import type { SlidingWindowRateLimiter } from '../security/rateLimiter';
@@ -12,9 +17,12 @@ import {
   CreateRoomSchema,
   InviteFriendSchema,
   JoinRoomSchema,
+  MatchInputSchema,
+  MatchSubmitAnswerSchema,
   RespondInviteSchema,
   SetDifficultySchema,
   SetReadySchema,
+  StartMatchSchema,
 } from '../security/schemas';
 import {
   authenticateSessionToken,
@@ -42,6 +50,7 @@ export interface RealtimeDeps {
   readonly presence: PresenceRegistry;
   readonly roomManager: RoomManager;
   readonly rateLimiter: SlidingWindowRateLimiter;
+  readonly matchManager: OnlineMatchManager;
 }
 
 function userChannel(userId: string): string {
@@ -95,6 +104,18 @@ export function attachSocketServer(
     }
   };
 
+  deps.matchManager.setEmitter({
+    emitMatchInit(targetUserId, payload) {
+      io.to(userChannel(targetUserId)).emit('match:init', payload);
+    },
+    emitMatchState(targetUserId, payload) {
+      io.to(userChannel(targetUserId)).volatile.emit('match:state', payload);
+    },
+    emitMatchFinished(targetUserId, payload) {
+      io.to(userChannel(targetUserId)).emit('match:finished', payload);
+    },
+  });
+
   const syncSocketsRoomMembership = async (
     userId: string,
     targetRoomId: string | null,
@@ -130,6 +151,7 @@ export function attachSocketServer(
       return;
     }
 
+    deps.matchManager.cleanupRoomMatch(outcome.leftRoomId);
     await syncSocketsRoomMembership(leavingUserId, null, outcome.leftRoomId);
 
     if (outcome.closed) {
@@ -346,6 +368,14 @@ export function attachSocketServer(
       (payload: unknown, ack?: (res: SocketAck<{ room: RoomSnapshot }>) => void) => {
         try {
           const parsed = SetReadySchema.parse(payload);
+          const currentRoom = deps.roomManager.getRoomForUser(userId);
+          if (currentRoom && deps.matchManager.hasActiveMatchForRoom(currentRoom.roomId)) {
+            throw new AppError(
+              409,
+              'MATCH_ALREADY_ACTIVE',
+              'Cannot change readiness while a match is active.',
+            );
+          }
           const room = deps.roomManager.setPlayerReady(userId, parsed.ready);
           emitRoomUpdate(room.roomId);
           ack?.({ ok: true, room });
@@ -360,9 +390,75 @@ export function attachSocketServer(
       (payload: unknown, ack?: (res: SocketAck<{ room: RoomSnapshot }>) => void) => {
         try {
           const parsed = SetDifficultySchema.parse(payload);
+          const currentRoom = deps.roomManager.getRoomForUser(userId);
+          if (currentRoom && deps.matchManager.hasActiveMatchForRoom(currentRoom.roomId)) {
+            throw new AppError(
+              409,
+              'MATCH_ALREADY_ACTIVE',
+              'Cannot change difficulty while a match is active.',
+            );
+          }
           const room = deps.roomManager.setDifficulty(userId, parsed.difficulty);
           emitRoomUpdate(room.roomId);
           ack?.({ ok: true, room });
+        } catch (err) {
+          ack?.({ ok: false, error: toAckError(err) });
+        }
+      },
+    );
+
+    socket.on(
+      'match:start',
+      (
+        payloadOrAck?: unknown,
+        maybeAck?: (res: SocketAck<{ match: StartMatchResult }>) => void,
+      ) => {
+        const ack = typeof payloadOrAck === 'function'
+          ? (payloadOrAck as (res: SocketAck<{ match: StartMatchResult }>) => void)
+          : maybeAck;
+        const payload = typeof payloadOrAck === 'function' ? undefined : payloadOrAck;
+
+        try {
+          const limit = deps.rateLimiter.consume(`match_start:${userId}`, 10, 60_000);
+          if (!limit.allowed) {
+            throw new AppError(429, 'RATE_LIMITED', 'Too many match start requests.');
+          }
+          const parsed = StartMatchSchema.parse(payload);
+          const room = deps.roomManager.getRoomForUser(userId);
+          const match = deps.matchManager.startMatchForRoom(room, userId, parsed?.roomId);
+          ack?.({ ok: true, match });
+        } catch (err) {
+          ack?.({ ok: false, error: toAckError(err) });
+        }
+      },
+    );
+
+    socket.on(
+      'match:input',
+      (
+        payload: unknown,
+        ack?: (res: SocketAck<{ accepted: true }>) => void,
+      ) => {
+        try {
+          const parsed = MatchInputSchema.parse(payload);
+          deps.matchManager.submitPlayerInput(userId, parsed);
+          ack?.({ ok: true, accepted: true });
+        } catch (err) {
+          ack?.({ ok: false, error: toAckError(err) });
+        }
+      },
+    );
+
+    socket.on(
+      'match:submit_answer',
+      (
+        payload: unknown,
+        ack?: (res: SocketAck<SubmitAnswerAckResult>) => void,
+      ) => {
+        try {
+          const parsed = MatchSubmitAnswerSchema.parse(payload);
+          const result = deps.matchManager.submitAnswer(userId, parsed);
+          ack?.({ ok: true, ...result });
         } catch (err) {
           ack?.({ ok: false, error: toAckError(err) });
         }

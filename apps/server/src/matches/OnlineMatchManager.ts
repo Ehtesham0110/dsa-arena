@@ -1,0 +1,745 @@
+import crypto from 'node:crypto';
+import {
+  IDLE_INPUT,
+  applyPlayerAnswerSubmission,
+  containsPrivateMatchSecrets,
+  generateFreshSeed,
+  stepSimulation,
+} from '@dsa-arena/shared';
+import type {
+  CourseProfile,
+  Difficulty,
+  MatchFinishReason,
+  MatchState,
+  PlayerId,
+  PlayerInput,
+  SanitizedOnlineMatchSnapshot,
+  TickAnswerSubmissions,
+} from '@dsa-arena/shared';
+import type { AppearanceSubdoc } from '../models/User';
+import {
+  createServerOnlineMatch,
+  serializeSafeViewerSnapshot,
+} from '../puzzles/onlinePuzzleService';
+import type { RoomParticipant, RoomSnapshot } from '../rooms/RoomManager';
+import { AppError } from '../security/errors';
+
+export const ONLINE_SIMULATION_HZ = 30;
+export const ONLINE_SIMULATION_DT_SECONDS = 1 / ONLINE_SIMULATION_HZ;
+export const ONLINE_SIMULATION_TICK_MS = 1000 / ONLINE_SIMULATION_HZ;
+export const ONLINE_SNAPSHOT_HZ = 20;
+export const ONLINE_SNAPSHOT_INTERVAL_MS = 1000 / ONLINE_SNAPSHOT_HZ;
+export const DEFAULT_MATCH_COUNTDOWN_MS = 3000;
+export const ONLINE_COURSE_PROFILE: CourseProfile = 'full';
+
+const MAX_INPUTS_PER_SECOND = 90;
+const MAX_ANSWER_ATTEMPTS_PER_WINDOW = 15;
+const ANSWER_RATE_WINDOW_MS = 5000;
+const MAX_CATCHUP_TICKS_PER_PUMP = 10;
+const LOOP_POLL_INTERVAL_MS = 15;
+const MAX_RECENT_FINISHED_IDS = 256;
+
+export type MatchLifecyclePhase = 'COUNTDOWN' | 'RUNNING' | 'FINISHED';
+
+export interface OnlineMatchParticipantInfo {
+  readonly userId: string;
+  readonly username: string;
+  readonly friendCode: string;
+  readonly level: number;
+  readonly slot: PlayerId;
+  readonly appearance: AppearanceSubdoc;
+}
+
+export interface MatchInitPayload {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly difficulty: Difficulty;
+  readonly courseProfile: CourseProfile;
+  readonly trackSeed: number;
+  readonly countdownMs: number;
+  readonly serverTimeMs: number;
+  readonly startAtServerMs: number;
+  readonly localPlayerId: PlayerId;
+  readonly players: {
+    readonly player1: OnlineMatchParticipantInfo;
+    readonly player2: OnlineMatchParticipantInfo;
+  };
+  readonly snapshot: SanitizedOnlineMatchSnapshot;
+}
+
+export interface MatchStatePayload {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly serverTimeMs: number;
+  readonly countdownRemainingMs: number;
+  readonly localPlayerId: PlayerId;
+  readonly snapshot: SanitizedOnlineMatchSnapshot;
+}
+
+export interface MatchFinishedPayload {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly serverTimeMs: number;
+  readonly elapsedSeconds: number;
+  readonly finishReason: MatchFinishReason | null;
+  readonly winnerId: PlayerId | null;
+  readonly localPlayerId: PlayerId;
+  readonly players: {
+    readonly player1: OnlineMatchParticipantInfo;
+    readonly player2: OnlineMatchParticipantInfo;
+  };
+  readonly snapshot: SanitizedOnlineMatchSnapshot;
+}
+
+export interface MatchRuntimeEmitter {
+  emitMatchInit(userId: string, payload: MatchInitPayload): void;
+  emitMatchState(userId: string, payload: MatchStatePayload): void;
+  emitMatchFinished(userId: string, payload: MatchFinishedPayload): void;
+}
+
+export interface OnlineMatchManagerOptions {
+  readonly now?: () => number;
+  readonly countdownMs?: number;
+  readonly autoScheduleLoops?: boolean;
+  readonly trackSeedFactory?: () => number;
+  readonly puzzleSeedFactory?: () => number;
+}
+
+interface SlotRuntimeState {
+  readonly identity: OnlineMatchParticipantInfo;
+  lastInputSeq: number;
+  latestInput: PlayerInput;
+  inputTimestampsMs: number[];
+  answerTimestampsMs: number[];
+}
+
+interface ActiveOnlineMatch {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly createdAtMs: number;
+  readonly countdownMs: number;
+  readonly racingStartMs: number;
+  phase: MatchLifecyclePhase;
+  tick: number;
+  nextTickAtMs: number;
+  nextSnapshotAtMs: number;
+  state: MatchState;
+  readonly slots: Record<PlayerId, SlotRuntimeState>;
+  pendingAnswers: TickAnswerSubmissions;
+  loopTimer: ReturnType<typeof setInterval> | null;
+}
+
+export interface StartMatchResult {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly phase: MatchLifecyclePhase;
+  readonly countdownMs: number;
+  readonly startAtServerMs: number;
+  readonly trackSeed: number;
+}
+
+export interface SubmitAnswerAckResult {
+  readonly queued: true;
+  readonly checkpointIndex: number;
+}
+
+function toParticipantInfo(participant: RoomParticipant): OnlineMatchParticipantInfo {
+  return {
+    userId: participant.userId,
+    username: participant.username,
+    friendCode: participant.friendCode,
+    level: participant.level,
+    slot: participant.slot,
+    appearance: { ...participant.appearance },
+  };
+}
+
+function normalizePlayerInput(input: PlayerInput): PlayerInput {
+  return {
+    forward: Boolean(input.forward),
+    slide: Boolean(input.slide),
+    left: Boolean(input.left),
+    right: Boolean(input.right),
+    jump: Boolean(input.jump),
+  };
+}
+
+function assertNoPrivateLeaks(
+  payload: unknown,
+  options?: { readonly allowPostMatchDisclosures?: boolean },
+): void {
+  if (containsPrivateMatchSecrets(payload, options)) {
+    throw new Error('Security guard blocked outbound match payload containing private secrets.');
+  }
+}
+
+function generateDistinctPuzzleSeed(
+  trackSeed: number,
+  seedFactory: () => number,
+): number {
+  let candidate = seedFactory();
+  if (candidate === trackSeed) {
+    candidate = ((trackSeed ^ 0x9e3779b9) >>> 0) || 1;
+  }
+  return candidate;
+}
+
+function pruneAndRecordRateWindow(
+  timestamps: number[],
+  currentNowMs: number,
+  windowMs: number,
+  limit: number,
+): boolean {
+  const cutoff = currentNowMs - windowMs;
+  while (timestamps.length > 0 && timestamps[0] <= cutoff) {
+    timestamps.shift();
+  }
+  if (timestamps.length >= limit) {
+    return false;
+  }
+  timestamps.push(currentNowMs);
+  return true;
+}
+
+/**
+ * Server-authoritative 1v1 online match runtime manager.
+ * Keeps room lifecycle separate from active match simulation, drives fixed 30Hz ticks
+ * with 20Hz viewer-scoped snapshots, and cleans up timers on finish or room closure.
+ */
+export class OnlineMatchManager {
+  private readonly matchesById = new Map<string, ActiveOnlineMatch>();
+  private readonly matchIdByRoomId = new Map<string, string>();
+  private readonly matchIdByUserId = new Map<string, string>();
+  private readonly finishedMatchIds = new Set<string>();
+  private readonly now: () => number;
+  private readonly countdownMs: number;
+  private readonly autoScheduleLoops: boolean;
+  private readonly trackSeedFactory: () => number;
+  private readonly puzzleSeedFactory: () => number;
+  private emitter: MatchRuntimeEmitter | null = null;
+
+  constructor(options: OnlineMatchManagerOptions = {}) {
+    this.now = options.now ?? (() => Date.now());
+    this.countdownMs = Math.max(0, options.countdownMs ?? DEFAULT_MATCH_COUNTDOWN_MS);
+    this.autoScheduleLoops = options.autoScheduleLoops ?? true;
+    this.trackSeedFactory = options.trackSeedFactory ?? generateFreshSeed;
+    this.puzzleSeedFactory = options.puzzleSeedFactory ?? generateFreshSeed;
+  }
+
+  setEmitter(emitter: MatchRuntimeEmitter): void {
+    this.emitter = emitter;
+  }
+
+  hasActiveMatchForRoom(roomId: string): boolean {
+    return this.matchIdByRoomId.has(roomId);
+  }
+
+  getActiveMatchCount(): number {
+    return this.matchesById.size;
+  }
+
+  getMatchPhase(matchId: string): MatchLifecyclePhase | null {
+    return this.matchesById.get(matchId)?.phase ?? null;
+  }
+
+  getMatchSnapshotForUser(
+    matchId: string,
+    userId: string,
+  ): SanitizedOnlineMatchSnapshot | null {
+    const match = this.matchesById.get(matchId);
+    if (!match) return null;
+    const slot = this.resolveSlotForUser(match, userId);
+    if (!slot) return null;
+    return serializeSafeViewerSnapshot(match.state, {
+      matchId: match.matchId,
+      tick: match.tick,
+      phase: match.phase === 'RUNNING' ? 'RACING' : match.phase,
+      viewerPlayerId: slot,
+    });
+  }
+
+  startMatchForRoom(
+    room: RoomSnapshot | null,
+    requestingUserId: string,
+    expectedRoomId?: string,
+  ): StartMatchResult {
+    if (!room) {
+      throw new AppError(403, 'NOT_IN_ROOM', 'You must be in a 1v1 room to start a match.');
+    }
+    if (expectedRoomId && room.roomId !== expectedRoomId) {
+      throw new AppError(403, 'ROOM_MISMATCH', 'Requested room does not match your active room.');
+    }
+    if (room.hostUserId !== requestingUserId) {
+      throw new AppError(403, 'HOST_ONLY', 'Only the room host can start the match.');
+    }
+
+    const p1 = room.slots.player1;
+    const p2 = room.slots.player2;
+    if (!p1 || !p2) {
+      throw new AppError(
+        409,
+        'PLAYERS_NOT_READY',
+        'Both players must be seated in the room before starting.',
+      );
+    }
+    if (room.status !== 'READY' || !p1.isReady || !p2.isReady) {
+      throw new AppError(
+        409,
+        'PLAYERS_NOT_READY',
+        'Both players must mark Ready before starting the match.',
+      );
+    }
+    if (this.matchIdByRoomId.has(room.roomId)) {
+      throw new AppError(
+        409,
+        'MATCH_ALREADY_ACTIVE',
+        'An online match is already active for this room.',
+      );
+    }
+    if (
+      this.matchIdByUserId.has(p1.userId) ||
+      this.matchIdByUserId.has(p2.userId)
+    ) {
+      throw new AppError(
+        409,
+        'PLAYER_IN_ACTIVE_MATCH',
+        'A participant is already in another active online match.',
+      );
+    }
+
+    const matchId = crypto.randomUUID();
+    const trackSeed = this.trackSeedFactory();
+    const puzzleSeed = generateDistinctPuzzleSeed(trackSeed, this.puzzleSeedFactory);
+    const createdAtMs = this.now();
+    const racingStartMs = createdAtMs + this.countdownMs;
+    const initialPhase: MatchLifecyclePhase = this.countdownMs === 0 ? 'RUNNING' : 'COUNTDOWN';
+
+    const setup = createServerOnlineMatch({
+      matchId,
+      difficulty: room.difficulty,
+      trackSeed,
+      puzzleSeed,
+      courseProfile: ONLINE_COURSE_PROFILE,
+      player1Label: p1.username,
+      player2Label: p2.username,
+    });
+
+    const p1Info = toParticipantInfo(p1);
+    const p2Info = toParticipantInfo(p2);
+
+    const activeMatch: ActiveOnlineMatch = {
+      matchId,
+      roomId: room.roomId,
+      createdAtMs,
+      countdownMs: this.countdownMs,
+      racingStartMs,
+      phase: initialPhase,
+      tick: 0,
+      nextTickAtMs: racingStartMs + ONLINE_SIMULATION_TICK_MS,
+      nextSnapshotAtMs: createdAtMs + ONLINE_SNAPSHOT_INTERVAL_MS,
+      state: setup.state,
+      slots: {
+        player1: {
+          identity: p1Info,
+          lastInputSeq: 0,
+          latestInput: { ...IDLE_INPUT },
+          inputTimestampsMs: [],
+          answerTimestampsMs: [],
+        },
+        player2: {
+          identity: p2Info,
+          lastInputSeq: 0,
+          latestInput: { ...IDLE_INPUT },
+          inputTimestampsMs: [],
+          answerTimestampsMs: [],
+        },
+      },
+      pendingAnswers: {},
+      loopTimer: null,
+    };
+
+    this.matchesById.set(matchId, activeMatch);
+    this.matchIdByRoomId.set(room.roomId, matchId);
+    this.matchIdByUserId.set(p1.userId, matchId);
+    this.matchIdByUserId.set(p2.userId, matchId);
+
+    this.emitInitToPlayers(activeMatch, createdAtMs);
+
+    if (this.autoScheduleLoops) {
+      activeMatch.loopTimer = setInterval(() => {
+        this.pumpMatch(matchId, this.now());
+      }, LOOP_POLL_INTERVAL_MS);
+    }
+
+    return {
+      matchId,
+      roomId: room.roomId,
+      phase: activeMatch.phase,
+      countdownMs: activeMatch.countdownMs,
+      startAtServerMs: racingStartMs,
+      trackSeed: setup.state.seed,
+    };
+  }
+
+  submitPlayerInput(
+    userId: string,
+    payload: { readonly matchId: string; readonly seq: number; readonly input: PlayerInput },
+  ): void {
+    const match = this.matchesById.get(payload.matchId);
+    if (!match) {
+      if (this.finishedMatchIds.has(payload.matchId)) {
+        throw new AppError(409, 'MATCH_FINISHED', 'Match has already finished.');
+      }
+      throw new AppError(404, 'MATCH_NOT_FOUND', 'Active match was not found.');
+    }
+    const slot = this.resolveSlotForUser(match, userId);
+    if (!slot) {
+      throw new AppError(403, 'UNAUTHORIZED_MATCH_ACCESS', 'You are not a participant in this match.');
+    }
+    if (match.phase === 'FINISHED') {
+      throw new AppError(409, 'MATCH_FINISHED', 'Match has already finished.');
+    }
+    if (match.phase === 'COUNTDOWN') {
+      throw new AppError(409, 'MATCH_IN_COUNTDOWN', 'Match countdown has not finished yet.');
+    }
+
+    const slotState = match.slots[slot];
+    const currentNowMs = this.now();
+    if (
+      !pruneAndRecordRateWindow(
+        slotState.inputTimestampsMs,
+        currentNowMs,
+        1000,
+        MAX_INPUTS_PER_SECOND,
+      )
+    ) {
+      throw new AppError(429, 'RATE_LIMITED', 'Input update rate exceeded.');
+    }
+
+    if (payload.seq <= slotState.lastInputSeq) {
+      throw new AppError(
+        409,
+        'STALE_INPUT_SEQUENCE',
+        'Out-of-order or stale input sequence number rejected.',
+      );
+    }
+
+    slotState.lastInputSeq = payload.seq;
+    slotState.latestInput = normalizePlayerInput(payload.input);
+  }
+
+  submitAnswer(
+    userId: string,
+    payload: {
+      readonly matchId: string;
+      readonly optionIndex: number;
+      readonly checkpointIndex?: number;
+    },
+  ): SubmitAnswerAckResult {
+    const match = this.matchesById.get(payload.matchId);
+    if (!match) {
+      if (this.finishedMatchIds.has(payload.matchId)) {
+        throw new AppError(409, 'MATCH_FINISHED', 'Match has already finished.');
+      }
+      throw new AppError(404, 'MATCH_NOT_FOUND', 'Active match was not found.');
+    }
+    const slot = this.resolveSlotForUser(match, userId);
+    if (!slot) {
+      throw new AppError(403, 'UNAUTHORIZED_MATCH_ACCESS', 'You are not a participant in this match.');
+    }
+    if (match.phase === 'FINISHED') {
+      throw new AppError(409, 'MATCH_FINISHED', 'Match has already finished.');
+    }
+    if (match.phase === 'COUNTDOWN') {
+      throw new AppError(409, 'MATCH_IN_COUNTDOWN', 'Match countdown has not finished yet.');
+    }
+
+    const slotState = match.slots[slot];
+    const currentNowMs = this.now();
+    if (
+      !pruneAndRecordRateWindow(
+        slotState.answerTimestampsMs,
+        currentNowMs,
+        ANSWER_RATE_WINDOW_MS,
+        MAX_ANSWER_ATTEMPTS_PER_WINDOW,
+      )
+    ) {
+      throw new AppError(429, 'RATE_LIMITED', 'Too many answer submissions.');
+    }
+
+    const player = match.state.players[slot];
+    if (
+      payload.checkpointIndex !== undefined &&
+      payload.checkpointIndex !== player.currentCheckpointIndex
+    ) {
+      throw new AppError(
+        409,
+        'WRONG_CHECKPOINT',
+        'Submitted checkpoint index does not match your active checkpoint.',
+      );
+    }
+    if (match.pendingAnswers[slot] !== undefined) {
+      throw new AppError(
+        409,
+        'DUPLICATE_SUBMISSION',
+        'Answer submission already queued for this simulation tick.',
+      );
+    }
+
+    const dryCheck = applyPlayerAnswerSubmission(match.state, slot, payload.optionIndex);
+    if (!dryCheck.accepted) {
+      throw new AppError(
+        409,
+        dryCheck.reason ?? 'INVALID_SUBMISSION',
+        `Answer submission rejected (${dryCheck.reason ?? 'INVALID_SUBMISSION'}).`,
+      );
+    }
+
+    match.pendingAnswers = {
+      ...match.pendingAnswers,
+      [slot]: payload.optionIndex,
+    };
+
+    return {
+      queued: true,
+      checkpointIndex: player.currentCheckpointIndex,
+    };
+  }
+
+  /**
+   * Advances simulation/snapshot scheduling for a match up to `currentNowMs`.
+   * Exported for deterministic unit tests and invoked periodically by the runtime loop.
+   */
+  pumpMatch(matchId: string, currentNowMs: number = this.now()): boolean {
+    const match = this.matchesById.get(matchId);
+    if (!match || match.phase === 'FINISHED') {
+      return false;
+    }
+
+    if (match.phase === 'COUNTDOWN' && currentNowMs >= match.racingStartMs) {
+      match.phase = 'RUNNING';
+      match.nextTickAtMs = match.racingStartMs + ONLINE_SIMULATION_TICK_MS;
+    }
+
+    let ticksProcessed = 0;
+    while (
+      match.phase === 'RUNNING' &&
+      match.nextTickAtMs <= currentNowMs &&
+      ticksProcessed < MAX_CATCHUP_TICKS_PER_PUMP
+    ) {
+      this.executeSimulationTick(match);
+      match.nextTickAtMs += ONLINE_SIMULATION_TICK_MS;
+      ticksProcessed += 1;
+
+      if (match.state.status === 'FINISHED') {
+        this.finishMatch(match, currentNowMs);
+        return true;
+      }
+    }
+
+    // Drop extreme catch-up backlog if the host clock paused to prevent drift bursts
+    if (match.phase === 'RUNNING' && match.nextTickAtMs <= currentNowMs) {
+      match.nextTickAtMs = currentNowMs + ONLINE_SIMULATION_TICK_MS;
+    }
+
+    if (currentNowMs >= match.nextSnapshotAtMs) {
+      while (match.nextSnapshotAtMs <= currentNowMs) {
+        match.nextSnapshotAtMs += ONLINE_SNAPSHOT_INTERVAL_MS;
+      }
+      this.emitStateToPlayers(match, currentNowMs);
+    }
+
+    return ticksProcessed > 0;
+  }
+
+  /**
+   * Executes exactly one authoritative fixed 1/30s simulation tick.
+   * Useful for deterministic tests stepping frame-by-frame without real sleeps.
+   */
+  stepFixedTick(matchId: string): boolean {
+    const match = this.matchesById.get(matchId);
+    if (!match || match.phase === 'FINISHED') {
+      return false;
+    }
+    if (match.phase === 'COUNTDOWN') {
+      match.phase = 'RUNNING';
+    }
+    this.executeSimulationTick(match);
+    const currentNowMs = this.now();
+    if (match.state.status === 'FINISHED') {
+      this.finishMatch(match, currentNowMs);
+    } else {
+      this.emitStateToPlayers(match, currentNowMs);
+    }
+    return true;
+  }
+
+  cleanupRoomMatch(roomId: string): boolean {
+    const matchId = this.matchIdByRoomId.get(roomId);
+    if (!matchId) {
+      return false;
+    }
+    const match = this.matchesById.get(matchId);
+    if (!match) {
+      this.matchIdByRoomId.delete(roomId);
+      return false;
+    }
+    this.destroyMatchRuntime(match);
+    return true;
+  }
+
+  clear(): void {
+    for (const match of [...this.matchesById.values()]) {
+      this.destroyMatchRuntime(match);
+    }
+    this.matchesById.clear();
+    this.matchIdByRoomId.clear();
+    this.matchIdByUserId.clear();
+    this.finishedMatchIds.clear();
+  }
+
+  private resolveSlotForUser(match: ActiveOnlineMatch, userId: string): PlayerId | null {
+    if (match.slots.player1.identity.userId === userId) {
+      return 'player1';
+    }
+    if (match.slots.player2.identity.userId === userId) {
+      return 'player2';
+    }
+    return null;
+  }
+
+  private executeSimulationTick(match: ActiveOnlineMatch): void {
+    const queuedAnswers = match.pendingAnswers;
+    match.pendingAnswers = {};
+
+    match.state = stepSimulation(
+      match.state,
+      {
+        player1: match.slots.player1.latestInput,
+        player2: match.slots.player2.latestInput,
+      },
+      ONLINE_SIMULATION_DT_SECONDS,
+      Object.keys(queuedAnswers).length > 0 ? queuedAnswers : undefined,
+    );
+    match.tick += 1;
+  }
+
+  private emitInitToPlayers(match: ActiveOnlineMatch, serverTimeMs: number): void {
+    if (!this.emitter) return;
+    const players = {
+      player1: match.slots.player1.identity,
+      player2: match.slots.player2.identity,
+    };
+
+    for (const slot of ['player1', 'player2'] as const) {
+      const snapshot = serializeSafeViewerSnapshot(match.state, {
+        matchId: match.matchId,
+        tick: match.tick,
+        phase: match.phase === 'RUNNING' ? 'RACING' : 'COUNTDOWN',
+        viewerPlayerId: slot,
+      });
+      const payload: MatchInitPayload = {
+        matchId: match.matchId,
+        roomId: match.roomId,
+        difficulty: match.state.difficulty,
+        courseProfile: match.state.config.courseProfile,
+        trackSeed: match.state.seed,
+        countdownMs: match.countdownMs,
+        serverTimeMs,
+        startAtServerMs: match.racingStartMs,
+        localPlayerId: slot,
+        players,
+        snapshot,
+      };
+      assertNoPrivateLeaks(payload);
+      this.emitter.emitMatchInit(match.slots[slot].identity.userId, payload);
+    }
+  }
+
+  private emitStateToPlayers(match: ActiveOnlineMatch, serverTimeMs: number): void {
+    if (!this.emitter || match.phase === 'FINISHED') return;
+    const countdownRemainingMs =
+      match.phase === 'COUNTDOWN' ? Math.max(0, match.racingStartMs - serverTimeMs) : 0;
+
+    for (const slot of ['player1', 'player2'] as const) {
+      const snapshot = serializeSafeViewerSnapshot(match.state, {
+        matchId: match.matchId,
+        tick: match.tick,
+        phase: match.phase === 'COUNTDOWN' ? 'COUNTDOWN' : 'RACING',
+        viewerPlayerId: slot,
+      });
+      const payload: MatchStatePayload = {
+        matchId: match.matchId,
+        roomId: match.roomId,
+        serverTimeMs,
+        countdownRemainingMs,
+        localPlayerId: slot,
+        snapshot,
+      };
+      assertNoPrivateLeaks(payload);
+      this.emitter.emitMatchState(match.slots[slot].identity.userId, payload);
+    }
+  }
+
+  private finishMatch(match: ActiveOnlineMatch, serverTimeMs: number): void {
+    match.phase = 'FINISHED';
+    const players = {
+      player1: match.slots.player1.identity,
+      player2: match.slots.player2.identity,
+    };
+
+    if (this.emitter) {
+      for (const slot of ['player1', 'player2'] as const) {
+        const snapshot = serializeSafeViewerSnapshot(match.state, {
+          matchId: match.matchId,
+          tick: match.tick,
+          phase: 'FINISHED',
+          viewerPlayerId: slot,
+        });
+        const payload: MatchFinishedPayload = {
+          matchId: match.matchId,
+          roomId: match.roomId,
+          serverTimeMs,
+          elapsedSeconds: match.state.elapsedSeconds,
+          finishReason: match.state.finishReason,
+          winnerId: match.state.winnerId,
+          localPlayerId: slot,
+          players,
+          snapshot,
+        };
+        assertNoPrivateLeaks(payload, { allowPostMatchDisclosures: true });
+        this.emitter.emitMatchFinished(match.slots[slot].identity.userId, payload);
+      }
+    }
+
+    this.recordFinishedMatchId(match.matchId);
+    this.destroyMatchRuntime(match);
+  }
+
+  private recordFinishedMatchId(matchId: string): void {
+    this.finishedMatchIds.add(matchId);
+    if (this.finishedMatchIds.size > MAX_RECENT_FINISHED_IDS) {
+      const oldest = this.finishedMatchIds.values().next().value;
+      if (oldest !== undefined) {
+        this.finishedMatchIds.delete(oldest);
+      }
+    }
+  }
+
+  private destroyMatchRuntime(match: ActiveOnlineMatch): void {
+    if (match.loopTimer !== null) {
+      clearInterval(match.loopTimer);
+      match.loopTimer = null;
+    }
+    this.matchesById.delete(match.matchId);
+    if (this.matchIdByRoomId.get(match.roomId) === match.matchId) {
+      this.matchIdByRoomId.delete(match.roomId);
+    }
+    for (const slot of ['player1', 'player2'] as const) {
+      const uid = match.slots[slot].identity.userId;
+      if (this.matchIdByUserId.get(uid) === match.matchId) {
+        this.matchIdByUserId.delete(uid);
+      }
+    }
+  }
+}
