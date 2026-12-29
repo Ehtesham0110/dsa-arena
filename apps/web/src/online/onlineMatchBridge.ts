@@ -7,6 +7,8 @@ import type {
   OnlineMatchInitPayload,
   OnlineMatchStatePayload,
   OnlineReconnectMatchResult,
+  OnlineRematchActionResult,
+  OnlineRematchStatePayload,
   OnlineStartMatchResult,
   OnlineSubmitAnswerAck,
 } from './onlineTypes';
@@ -42,6 +44,7 @@ export const INITIAL_ONLINE_MATCH_STATE: OnlineMatchClientState = {
   players: null,
   latestSnapshot: null,
   finishedResult: null,
+  rematch: null,
   connections: null,
   reconnecting: false,
   localReconnectDeadlineMs: null,
@@ -59,6 +62,8 @@ export interface OnlineMatchBridge {
   detachSocket(): void;
   startMatch(roomId?: string): Promise<OnlineSocketAck<{ match: OnlineStartMatchResult }>>;
   reconnectMatch(matchId?: string): Promise<OnlineSocketAck<OnlineReconnectMatchResult>>;
+  requestRematch(): Promise<OnlineSocketAck<OnlineRematchActionResult>>;
+  respondRematch(action: 'ACCEPT' | 'DECLINE'): Promise<OnlineSocketAck<OnlineRematchActionResult>>;
   sendInput(
     input: PlayerInput,
     options?: { readonly acknowledge?: boolean },
@@ -151,6 +156,7 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
       players: payload.players,
       latestSnapshot: payload.snapshot,
       finishedResult: null,
+      rematch: null,
       connections: payload.connections ?? null,
       reconnecting: false,
       localReconnectDeadlineMs: null,
@@ -242,12 +248,24 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
     }));
   };
 
+  const onRematchState = (payload: OnlineRematchStatePayload) => {
+    if (!payload || payload.matchId !== state.matchId || state.phase !== 'FINISHED') {
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      rematch: payload,
+      error: null,
+    }));
+  };
+
   function detachSocket(): void {
     if (!attachedSocket) return;
     attachedSocket.off('match:init', onMatchInit);
     attachedSocket.off('match:state', onMatchState);
     attachedSocket.off('match:finished', onMatchFinished);
     attachedSocket.off('match:connection_status', onConnectionStatus);
+    attachedSocket.off('match:rematch_state', onRematchState);
     attachedSocket = null;
   }
 
@@ -261,6 +279,7 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
     socket.on('match:state', onMatchState);
     socket.on('match:finished', onMatchFinished);
     socket.on('match:connection_status', onConnectionStatus);
+    socket.on('match:rematch_state', onRematchState);
   }
 
   function emitAck<T>(event: string, payload?: unknown): Promise<OnlineSocketAck<T>> {
@@ -324,6 +343,45 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
         ...INITIAL_ONLINE_MATCH_STATE,
         error: res.error,
       }));
+    }
+    return res;
+  }
+
+  async function requestRematch(): Promise<OnlineSocketAck<OnlineRematchActionResult>> {
+    if (!state.matchId || state.phase !== 'FINISHED') {
+      const err: OnlineMatchClientError = {
+        code: 'MATCH_NOT_FINISHED',
+        message: 'Rematch is only available after the online race finishes.',
+      };
+      setState((prev) => ({ ...prev, error: err }));
+      return { ok: false, error: err };
+    }
+    const res = await emitAck<OnlineRematchActionResult>('match:rematch_request', {
+      matchId: state.matchId,
+    });
+    if (res.ok && res.rematch.matchId === state.matchId && state.phase === 'FINISHED') {
+      setState((prev) => ({ ...prev, rematch: res.rematch, error: null }));
+    }
+    return res;
+  }
+
+  async function respondRematch(
+    action: 'ACCEPT' | 'DECLINE',
+  ): Promise<OnlineSocketAck<OnlineRematchActionResult>> {
+    if (!state.matchId || state.phase !== 'FINISHED') {
+      const err: OnlineMatchClientError = {
+        code: 'MATCH_NOT_FINISHED',
+        message: 'Rematch is only available after the online race finishes.',
+      };
+      setState((prev) => ({ ...prev, error: err }));
+      return { ok: false, error: err };
+    }
+    const res = await emitAck<OnlineRematchActionResult>('match:rematch_respond', {
+      matchId: state.matchId,
+      action,
+    });
+    if (res.ok && res.rematch.matchId === state.matchId && state.phase === 'FINISHED') {
+      setState((prev) => ({ ...prev, rematch: res.rematch, error: null }));
     }
     return res;
   }
@@ -436,6 +494,33 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
   }
 
   function handleRoomClosed(): void {
+    if (state.phase === 'FINISHED') {
+      setState((prev) => ({
+        ...prev,
+        rematch: prev.rematch
+          ? {
+              ...prev.rematch,
+              status: 'CANCELLED',
+              reason: 'PLAYER_LEFT',
+              expiresAtMs: null,
+              remainingMs: 0,
+            }
+          : {
+              matchId: prev.matchId ?? '',
+              roomId: prev.roomId ?? '',
+              status: 'CANCELLED',
+              requestedBy: prev.localPlayerId ?? 'player1',
+              declinedBy: null,
+              votes: { player1: 'PENDING', player2: 'PENDING' },
+              expiresAtMs: null,
+              remainingMs: 0,
+              serverTimeMs: Date.now(),
+              reason: 'PLAYER_LEFT',
+              newMatchId: null,
+            },
+      }));
+      return;
+    }
     if (state.phase !== 'IDLE') {
       clearActiveMatch();
     }
@@ -509,6 +594,8 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
     detachSocket,
     startMatch,
     reconnectMatch,
+    requestRematch,
+    respondRematch,
     sendInput,
     submitAnswer,
     handleRoomClosed,

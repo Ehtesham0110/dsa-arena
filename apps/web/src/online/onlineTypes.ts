@@ -157,6 +157,34 @@ export interface OnlineReconnectMatchResult {
   readonly restored: true;
 }
 
+export type OnlineRematchStatus =
+  | 'REQUESTED'
+  | 'ACCEPTED'
+  | 'DECLINED'
+  | 'EXPIRED'
+  | 'CANCELLED';
+
+export type OnlineRematchVote = 'PENDING' | 'ACCEPTED' | 'DECLINED';
+
+export interface OnlineRematchStatePayload {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly status: OnlineRematchStatus;
+  readonly requestedBy: PlayerId;
+  readonly declinedBy: PlayerId | null;
+  readonly votes: Readonly<Record<PlayerId, OnlineRematchVote>>;
+  readonly expiresAtMs: number | null;
+  readonly remainingMs: number;
+  readonly serverTimeMs: number;
+  readonly reason?: string;
+  readonly newMatchId?: string | null;
+}
+
+export interface OnlineRematchActionResult {
+  readonly rematch: OnlineRematchStatePayload;
+  readonly startedMatch: OnlineStartMatchResult | null;
+}
+
 export type OnlineClientMatchPhase = 'IDLE' | 'COUNTDOWN' | 'RACING' | 'FINISHED';
 
 export interface OnlineMatchClientError {
@@ -182,6 +210,7 @@ export interface OnlineMatchClientState {
   } | null;
   readonly latestSnapshot: SanitizedOnlineMatchSnapshot | null;
   readonly finishedResult: OnlineMatchFinishedPayload | null;
+  readonly rematch: OnlineRematchStatePayload | null;
   readonly connections: Readonly<Record<PlayerId, OnlinePlayerConnectionState>> | null;
   readonly reconnecting: boolean;
   readonly localReconnectDeadlineMs: number | null;

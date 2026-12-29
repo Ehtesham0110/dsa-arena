@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react';
 import { getOpponentPlayerId, matchStore } from '../bridge/matchStore';
+import { onlineStore, useOnlineState } from '../online/onlineStore';
 import {
   buildCompletedMatchInput,
   getLevelProgress,
@@ -20,6 +22,12 @@ export interface VictoryOverlayProps {
 export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
   const snapshot = useMatchSnapshot();
   const progression = useProgressionSnapshot();
+  const online = useOnlineState();
+  const [rematchBusy, setRematchBusy] = useState(false);
+
+  useEffect(() => {
+    setRematchBusy(false);
+  }, [snapshot.matchId, online.activeMatch.rematch?.status]);
 
   if (snapshot.status !== 'FINISHED') {
     return null;
@@ -115,6 +123,110 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
   const handleRematch = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
     matchStore.reset();
+  };
+
+  const rematchState = isOnlineMatch ? online.activeMatch.rematch : null;
+  const localRematchVote = rematchState?.votes[localPlayerId] ?? 'PENDING';
+  const opponentRematchVote = rematchState?.votes[opponentPlayerId] ?? 'PENDING';
+  const canVoteOnlineRematch =
+    isOnlineMatch &&
+    !isDisconnectForfeit &&
+    Boolean(online.activeRoom) &&
+    (online.activeRoom?.participants.length ?? 0) >= 2 &&
+    online.status === 'CONNECTED';
+
+  const rematchStatusBanner = (() => {
+    if (!isOnlineMatch || isDisconnectForfeit) return null;
+    if (!rematchState) {
+      if (!canVoteOnlineRematch) {
+        return {
+          tone: 'is-muted',
+          text: 'Opponent left the room — rematch unavailable.',
+        };
+      }
+      return null;
+    }
+    if (rematchState.status === 'ACCEPTED') {
+      return {
+        tone: 'is-accepted',
+        text: 'OPPONENT ACCEPTED · LAUNCHING NEW RACE...',
+      };
+    }
+    if (rematchState.status === 'DECLINED') {
+      return {
+        tone: 'is-declined',
+        text:
+          rematchState.declinedBy === localPlayerId
+            ? 'REMATCH DECLINED · YOU DECLINED'
+            : 'REMATCH DECLINED BY OPPONENT',
+      };
+    }
+    if (rematchState.status === 'EXPIRED') {
+      return {
+        tone: 'is-expired',
+        text: 'REMATCH EXPIRED (TIMED OUT)',
+      };
+    }
+    if (rematchState.status === 'CANCELLED') {
+      return {
+        tone: 'is-declined',
+        text:
+          rematchState.reason === 'PLAYER_DISCONNECTED'
+            ? 'OPPONENT DISCONNECTED · REMATCH CANCELLED'
+            : 'OPPONENT LEFT ROOM · REMATCH CANCELLED',
+      };
+    }
+    // REQUESTED
+    if (localRematchVote === 'ACCEPTED' && opponentRematchVote === 'PENDING') {
+      return {
+        tone: 'is-waiting',
+        text: 'REMATCH REQUESTED · WAITING FOR OPPONENT...',
+      };
+    }
+    if (opponentRematchVote === 'ACCEPTED' && localRematchVote === 'PENDING') {
+      return {
+        tone: 'is-incoming',
+        text: `${opponentPlayer.label} REQUESTED A REMATCH!`,
+      };
+    }
+    return null;
+  })();
+
+  const showOnlineRequestBtn =
+    isOnlineMatch &&
+    canVoteOnlineRematch &&
+    (!rematchState ||
+      (rematchState.status === 'REQUESTED' && localRematchVote === 'ACCEPTED'));
+  const showOnlineRespondBtns =
+    isOnlineMatch &&
+    canVoteOnlineRematch &&
+    rematchState?.status === 'REQUESTED' &&
+    opponentRematchVote === 'ACCEPTED' &&
+    localRematchVote === 'PENDING';
+
+  const handleRequestOnlineRematch = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.currentTarget.blur();
+    if (rematchBusy || !canVoteOnlineRematch) return;
+    setRematchBusy(true);
+    try {
+      await onlineStore.requestRematch();
+    } finally {
+      setRematchBusy(false);
+    }
+  };
+
+  const handleRespondOnlineRematch = async (
+    e: React.MouseEvent<HTMLButtonElement>,
+    action: 'ACCEPT' | 'DECLINE',
+  ) => {
+    e.currentTarget.blur();
+    if (rematchBusy || !canVoteOnlineRematch) return;
+    setRematchBusy(true);
+    try {
+      await onlineStore.respondRematch(action);
+    } finally {
+      setRematchBusy(false);
+    }
   };
 
   const cardThemeClass = isDraw
@@ -404,7 +516,27 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
           </div>
         </div>
 
-        <div className={onReturnToLobby ? 'victory-actions' : undefined}>
+        {isOnlineMatch && rematchStatusBanner ? (
+          <div
+            className={`victory-rematch-banner ${rematchStatusBanner.tone}`}
+            role="status"
+            data-testid="victory-rematch-status"
+          >
+            {rematchStatusBanner.text}
+          </div>
+        ) : null}
+
+        {isOnlineMatch && online.error && !rematchStatusBanner ? (
+          <div
+            className="victory-rematch-banner is-declined"
+            role="alert"
+            data-testid="victory-rematch-error"
+          >
+            {online.error}
+          </div>
+        ) : null}
+
+        <div className={onReturnToLobby || isOnlineMatch ? 'victory-actions' : undefined}>
           {!isOnlineMatch ? (
             <button
               type="button"
@@ -413,6 +545,44 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
               data-testid="victory-rematch-btn"
             >
               Play Again
+            </button>
+          ) : showOnlineRespondBtns ? (
+            <>
+              <button
+                type="button"
+                className="victory-rematch-btn"
+                disabled={rematchBusy}
+                onClick={(e) => void handleRespondOnlineRematch(e, 'ACCEPT')}
+                data-testid="victory-rematch-accept-btn"
+              >
+                {rematchBusy ? 'Accepting...' : 'Accept Rematch'}
+              </button>
+              <button
+                type="button"
+                className="victory-lobby-btn victory-decline-btn"
+                disabled={rematchBusy}
+                onClick={(e) => void handleRespondOnlineRematch(e, 'DECLINE')}
+                data-testid="victory-rematch-decline-btn"
+              >
+                Decline
+              </button>
+            </>
+          ) : showOnlineRequestBtn ? (
+            <button
+              type="button"
+              className="victory-rematch-btn"
+              disabled={
+                rematchBusy ||
+                (rematchState?.status === 'REQUESTED' && localRematchVote === 'ACCEPTED')
+              }
+              onClick={(e) => void handleRequestOnlineRematch(e)}
+              data-testid="victory-rematch-btn"
+            >
+              {rematchState?.status === 'REQUESTED' && localRematchVote === 'ACCEPTED'
+                ? 'WAITING FOR OPPONENT...'
+                : rematchBusy
+                  ? 'Requesting...'
+                  : 'REMATCH'}
             </button>
           ) : null}
 

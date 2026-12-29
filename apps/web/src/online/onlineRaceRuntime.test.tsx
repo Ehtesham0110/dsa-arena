@@ -149,6 +149,8 @@ function makeMockOnlineStore(initialState: OnlineState): {
   sendInputSpy: ReturnType<typeof vi.fn>;
   submitAnswerSpy: ReturnType<typeof vi.fn>;
   startMatchSpy: ReturnType<typeof vi.fn>;
+  requestRematchSpy: ReturnType<typeof vi.fn>;
+  respondRematchSpy: ReturnType<typeof vi.fn>;
 } {
   let state = initialState;
   const listeners = new Set<(s: OnlineState) => void>();
@@ -168,6 +170,14 @@ function makeMockOnlineStore(initialState: OnlineState): {
       startAtServerMs: 5000,
       trackSeed: 4242,
     },
+  }));
+  const requestRematchSpy = vi.fn(async () => ({
+    ok: false as const,
+    error: { code: 'NOT_CONNECTED', message: 'Not connected' },
+  }));
+  const respondRematchSpy = vi.fn(async () => ({
+    ok: false as const,
+    error: { code: 'NOT_CONNECTED', message: 'Not connected' },
   }));
 
   const store: OnlineStore = {
@@ -189,6 +199,8 @@ function makeMockOnlineStore(initialState: OnlineState): {
     setRoomDifficulty: async () => undefined,
     leaveRoom: async () => undefined,
     startMatch: startMatchSpy,
+    requestRematch: requestRematchSpy,
+    respondRematch: respondRematchSpy,
     sendMatchInput: sendInputSpy,
     submitMatchAnswer: submitAnswerSpy,
     clearActiveMatch: () => undefined,
@@ -207,6 +219,8 @@ function makeMockOnlineStore(initialState: OnlineState): {
     sendInputSpy,
     submitAnswerSpy,
     startMatchSpy,
+    requestRematchSpy,
+    respondRematchSpy,
   };
 }
 
@@ -267,6 +281,7 @@ function buildOnlineState(options: {
               snapshot: snap,
             }
           : null,
+      rematch: null,
       pendingAnswerCheckpointIndex: options.pendingAnswerCheckpointIndex ?? null,
       error: options.errorMessage
         ? { code: 'TEST_ERR', message: options.errorMessage }
@@ -642,7 +657,8 @@ describe('M4.7.4B Live Online 3D Race Integration', () => {
     expect(victoryHtml).toContain('data-testid="victory-outcome"');
     expect(victoryHtml).toContain('WIN');
     expect(victoryHtml).not.toContain('data-testid="victory-xp-breakdown"');
-    expect(victoryHtml).not.toContain('data-testid="victory-rematch-btn"');
+    expect(victoryHtml).not.toContain('Play Again');
+    expect(victoryHtml).toContain('REMATCH');
     expect(victoryHtml).toContain('data-testid="victory-lobby-btn"');
     expect(progressionStore.getSnapshot().state.totalXp).toBe(beforeXp);
 
@@ -817,5 +833,225 @@ describe('M4.7.4B Live Online 3D Race Integration', () => {
     );
     expect(forfeitHtml).toContain('HostAce Wins by Forfeit!');
     expect(forfeitHtml).toContain('DISCONNECT FORFEIT');
+    expect(forfeitHtml).not.toContain('data-testid="victory-rematch-btn"');
+  });
+
+  it('renders online rematch voting, decline, expiration, stale-event isolation, and reset cleanly', () => {
+    const engine = createInitialMatchState({
+      seed: 909,
+      adaptiveDifficulty: { explicitDifficulty: 'medium' },
+      courseProfile: 'compact',
+      player2Mode: 'ONLINE_HUMAN',
+      puzzlePool: TEST_PUZZLE_POOL,
+    });
+    const finishedEngine = {
+      ...engine,
+      status: 'FINISHED' as const,
+      finishReason: 'RACE_FINISH' as const,
+      winnerId: 'player1' as const,
+      elapsedSeconds: 31.2,
+    };
+    const finSnap = serializeOnlineMatchSnapshot(finishedEngine, {
+      matchId: 'match-rem-ui',
+      tick: 70,
+      phase: 'FINISHED',
+      viewerPlayerId: 'player1',
+      includePostMatchDisclosures: true,
+    });
+
+    // 1. Bridge handles match:rematch_state, ignores stale matchId, and clears rematch on new match:init
+    const bridge = createOnlineMatchBridge();
+    const handlers = new Map<string, Set<(p: any) => void>>();
+    const fakeSock: OnlineMatchSocketLike = {
+      connected: true,
+      emit: () => undefined,
+      on(ev, fn) {
+        if (!handlers.has(ev)) handlers.set(ev, new Set());
+        handlers.get(ev)!.add(fn);
+      },
+      off(ev, fn) {
+        handlers.get(ev)?.delete(fn);
+      },
+    };
+    bridge.attachSocket(fakeSock);
+    for (const fn of handlers.get('match:init') ?? []) {
+      fn({
+        matchId: 'match-rem-ui',
+        roomId: 'room-1',
+        difficulty: 'medium',
+        courseProfile: 'compact',
+        trackSeed: 909,
+        countdownMs: 0,
+        serverTimeMs: 1000,
+        startAtServerMs: 1000,
+        localPlayerId: 'player1',
+        players: makeParticipants(),
+        snapshot: finSnap,
+      });
+    }
+    for (const fn of handlers.get('match:finished') ?? []) {
+      fn({
+        matchId: 'match-rem-ui',
+        roomId: 'room-1',
+        serverTimeMs: 2000,
+        elapsedSeconds: 31.2,
+        finishReason: 'RACE_FINISH',
+        winnerId: 'player1',
+        localPlayerId: 'player1',
+        players: makeParticipants(),
+        snapshot: finSnap,
+      });
+    }
+
+    // Stale rematch payload from old match ID must be ignored
+    for (const fn of handlers.get('match:rematch_state') ?? []) {
+      fn({
+        matchId: 'match-stale-old',
+        roomId: 'room-1',
+        status: 'REQUESTED',
+        requestedBy: 'player2',
+        declinedBy: null,
+        votes: { player1: 'PENDING', player2: 'ACCEPTED' },
+        expiresAtMs: 32_000,
+        remainingMs: 30_000,
+        serverTimeMs: 2000,
+      });
+    }
+    expect(bridge.getState().rematch).toBeNull();
+
+    // Valid rematch payload updates bridge state
+    for (const fn of handlers.get('match:rematch_state') ?? []) {
+      fn({
+        matchId: 'match-rem-ui',
+        roomId: 'room-1',
+        status: 'REQUESTED',
+        requestedBy: 'player2',
+        declinedBy: null,
+        votes: { player1: 'PENDING', player2: 'ACCEPTED' },
+        expiresAtMs: 32_000,
+        remainingMs: 30_000,
+        serverTimeMs: 2000,
+      });
+    }
+    expect(bridge.getState().rematch?.requestedBy).toBe('player2');
+
+    // New match:init clears rematch state cleanly
+    const freshStartSnap = serializeOnlineMatchSnapshot(engine, {
+      matchId: 'match-rem-fresh',
+      tick: 0,
+      phase: 'COUNTDOWN',
+      viewerPlayerId: 'player1',
+    });
+    for (const fn of handlers.get('match:init') ?? []) {
+      fn({
+        matchId: 'match-rem-fresh',
+        roomId: 'room-1',
+        difficulty: 'medium',
+        courseProfile: 'compact',
+        trackSeed: 910,
+        countdownMs: 3000,
+        serverTimeMs: 5000,
+        startAtServerMs: 8000,
+        localPlayerId: 'player1',
+        players: makeParticipants(),
+        snapshot: freshStartSnap,
+      });
+    }
+    expect(bridge.getState().rematch).toBeNull();
+    expect(bridge.getState().phase).toBe('COUNTDOWN');
+
+    // 2. VictoryOverlay renders incoming rematch prompt (Accept & Decline), waiting, declined & expired states
+    const baseFinished = buildOnlineState({
+      localPlayerId: 'player1',
+      phase: 'FINISHED',
+      snapshot: finSnap,
+    });
+    setActiveRaceMode('ONLINE');
+    onlineRaceRuntime.syncFromOnlineState(baseFinished, 7000);
+
+    vi.spyOn(onlineStore, 'getState').mockReturnValue({
+      ...baseFinished,
+      activeMatch: {
+        ...baseFinished.activeMatch,
+        rematch: {
+          matchId: 'match-rem-ui',
+          roomId: 'room-1',
+          status: 'REQUESTED',
+          requestedBy: 'player1',
+          declinedBy: null,
+          votes: { player1: 'ACCEPTED', player2: 'PENDING' },
+          expiresAtMs: 35_000,
+          remainingMs: 28_000,
+          serverTimeMs: 7000,
+        },
+      },
+    });
+    const waitingHtml = renderToStaticMarkup(<VictoryOverlay onReturnToLobby={() => undefined} />);
+    expect(waitingHtml).toContain('REMATCH REQUESTED · WAITING FOR OPPONENT...');
+    expect(waitingHtml).toContain('WAITING FOR OPPONENT...');
+
+    vi.spyOn(onlineStore, 'getState').mockReturnValue({
+      ...baseFinished,
+      activeMatch: {
+        ...baseFinished.activeMatch,
+        rematch: {
+          matchId: 'match-rem-ui',
+          roomId: 'room-1',
+          status: 'REQUESTED',
+          requestedBy: 'player2',
+          declinedBy: null,
+          votes: { player1: 'PENDING', player2: 'ACCEPTED' },
+          expiresAtMs: 35_000,
+          remainingMs: 28_000,
+          serverTimeMs: 7000,
+        },
+      },
+    });
+    const incomingHtml = renderToStaticMarkup(<VictoryOverlay onReturnToLobby={() => undefined} />);
+    expect(incomingHtml).toContain('data-testid="victory-rematch-accept-btn"');
+    expect(incomingHtml).toContain('data-testid="victory-rematch-decline-btn"');
+
+    vi.spyOn(onlineStore, 'getState').mockReturnValue({
+      ...baseFinished,
+      activeMatch: {
+        ...baseFinished.activeMatch,
+        rematch: {
+          matchId: 'match-rem-ui',
+          roomId: 'room-1',
+          status: 'DECLINED',
+          requestedBy: 'player1',
+          declinedBy: 'player2',
+          votes: { player1: 'ACCEPTED', player2: 'DECLINED' },
+          expiresAtMs: null,
+          remainingMs: 0,
+          serverTimeMs: 9000,
+          reason: 'PLAYER_DECLINED',
+        },
+      },
+    });
+    const declinedHtml = renderToStaticMarkup(<VictoryOverlay onReturnToLobby={() => undefined} />);
+    expect(declinedHtml).toContain('REMATCH DECLINED BY OPPONENT');
+    expect(declinedHtml).toContain('HostAce Wins!');
+
+    vi.spyOn(onlineStore, 'getState').mockReturnValue({
+      ...baseFinished,
+      activeMatch: {
+        ...baseFinished.activeMatch,
+        rematch: {
+          matchId: 'match-rem-ui',
+          roomId: 'room-1',
+          status: 'EXPIRED',
+          requestedBy: 'player1',
+          declinedBy: null,
+          votes: { player1: 'ACCEPTED', player2: 'PENDING' },
+          expiresAtMs: null,
+          remainingMs: 0,
+          serverTimeMs: 40_000,
+          reason: 'REMATCH_TIMED_OUT',
+        },
+      },
+    });
+    const expiredHtml = renderToStaticMarkup(<VictoryOverlay onReturnToLobby={() => undefined} />);
+    expect(expiredHtml).toContain('REMATCH EXPIRED (TIMED OUT)');
   });
 });

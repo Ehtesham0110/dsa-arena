@@ -32,6 +32,7 @@ export const ONLINE_SNAPSHOT_HZ = 20;
 export const ONLINE_SNAPSHOT_INTERVAL_MS = 1000 / ONLINE_SNAPSHOT_HZ;
 export const DEFAULT_MATCH_COUNTDOWN_MS = 3000;
 export const DEFAULT_RECONNECT_GRACE_MS = 30_000;
+export const DEFAULT_REMATCH_TIMEOUT_MS = 30_000;
 export const ONLINE_COURSE_PROFILE: CourseProfile = 'full';
 
 const MAX_INPUTS_PER_SECOND = 90;
@@ -111,6 +112,34 @@ export interface ReconnectMatchResult {
   readonly restored: true;
 }
 
+export type OnlineRematchStatus =
+  | 'REQUESTED'
+  | 'ACCEPTED'
+  | 'DECLINED'
+  | 'EXPIRED'
+  | 'CANCELLED';
+
+export type OnlineRematchVote = 'PENDING' | 'ACCEPTED' | 'DECLINED';
+
+export interface MatchRematchStatePayload {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly status: OnlineRematchStatus;
+  readonly requestedBy: PlayerId;
+  readonly declinedBy: PlayerId | null;
+  readonly votes: Readonly<Record<PlayerId, OnlineRematchVote>>;
+  readonly expiresAtMs: number | null;
+  readonly remainingMs: number;
+  readonly serverTimeMs: number;
+  readonly reason?: string;
+  readonly newMatchId?: string | null;
+}
+
+export interface RematchActionResult {
+  readonly rematch: MatchRematchStatePayload;
+  readonly startedMatch: StartMatchResult | null;
+}
+
 export interface MatchForfeitInfo {
   readonly matchId: string;
   readonly roomId: string;
@@ -127,12 +156,18 @@ export interface MatchRuntimeEmitter {
     payload: MatchConnectionStatusPayload,
     socketId?: string | null,
   ): void;
+  emitRematchState?(
+    userId: string,
+    payload: MatchRematchStatePayload,
+    socketId?: string | null,
+  ): void;
 }
 
 export interface OnlineMatchManagerOptions {
   readonly now?: () => number;
   readonly countdownMs?: number;
   readonly reconnectGraceMs?: number;
+  readonly rematchTimeoutMs?: number;
   readonly autoScheduleLoops?: boolean;
   readonly trackSeedFactory?: () => number;
   readonly puzzleSeedFactory?: () => number;
@@ -157,6 +192,7 @@ interface ActiveOnlineMatch {
   readonly createdAtMs: number;
   readonly countdownMs: number;
   readonly racingStartMs: number;
+  readonly puzzleSeed: number;
   phase: MatchLifecyclePhase;
   tick: number;
   nextTickAtMs: number;
@@ -165,6 +201,29 @@ interface ActiveOnlineMatch {
   readonly slots: Record<PlayerId, SlotRuntimeState>;
   pendingAnswers: TickAnswerSubmissions;
   loopTimer: ReturnType<typeof setInterval> | null;
+}
+
+interface CompletedRoomMatchMeta {
+  readonly roomId: string;
+  readonly previousMatchId: string;
+  readonly previousTrackSeed: number;
+  readonly previousPuzzleSeed: number;
+  readonly previousPuzzleIds: readonly string[];
+  readonly participants: Readonly<Record<PlayerId, OnlineMatchParticipantInfo>>;
+}
+
+interface ActiveRematchSession {
+  readonly roomId: string;
+  readonly matchId: string;
+  readonly requestedBy: PlayerId;
+  status: OnlineRematchStatus;
+  declinedBy: PlayerId | null;
+  reason?: string;
+  newMatchId: string | null;
+  readonly votes: Record<PlayerId, OnlineRematchVote>;
+  readonly participants: Readonly<Record<PlayerId, OnlineMatchParticipantInfo>>;
+  readonly expiresAtMs: number;
+  timeoutTimer: ReturnType<typeof setTimeout> | null;
 }
 
 export interface StartMatchResult {
@@ -249,9 +308,12 @@ export class OnlineMatchManager {
   private readonly matchIdByRoomId = new Map<string, string>();
   private readonly matchIdByUserId = new Map<string, string>();
   private readonly finishedMatchIds = new Set<string>();
+  private readonly completedMatchByRoomId = new Map<string, CompletedRoomMatchMeta>();
+  private readonly rematchByRoomId = new Map<string, ActiveRematchSession>();
   private readonly now: () => number;
   private readonly countdownMs: number;
   private readonly reconnectGraceMs: number;
+  private readonly rematchTimeoutMs: number;
   private readonly autoScheduleLoops: boolean;
   private readonly trackSeedFactory: () => number;
   private readonly puzzleSeedFactory: () => number;
@@ -264,6 +326,10 @@ export class OnlineMatchManager {
     this.reconnectGraceMs = Math.max(
       0,
       options.reconnectGraceMs ?? DEFAULT_RECONNECT_GRACE_MS,
+    );
+    this.rematchTimeoutMs = Math.max(
+      100,
+      options.rematchTimeoutMs ?? DEFAULT_REMATCH_TIMEOUT_MS,
     );
     this.autoScheduleLoops = options.autoScheduleLoops ?? true;
     this.trackSeedFactory = options.trackSeedFactory ?? generateFreshSeed;
@@ -344,6 +410,11 @@ export class OnlineMatchManager {
     requestingUserId: string,
     expectedRoomId?: string,
     controllingSocketIds?: Partial<Record<PlayerId, string>>,
+    rematchOverrides?: {
+      readonly excludePuzzleIds?: readonly string[];
+      readonly previousTrackSeed?: number;
+      readonly previousPuzzleSeed?: number;
+    },
   ): StartMatchResult {
     if (!room) {
       throw new AppError(403, 'NOT_IN_ROOM', 'You must be in a 1v1 room to start a match.');
@@ -351,7 +422,7 @@ export class OnlineMatchManager {
     if (expectedRoomId && room.roomId !== expectedRoomId) {
       throw new AppError(403, 'ROOM_MISMATCH', 'Requested room does not match your active room.');
     }
-    if (room.hostUserId !== requestingUserId) {
+    if (!rematchOverrides && room.hostUserId !== requestingUserId) {
       throw new AppError(403, 'HOST_ONLY', 'Only the room host can start the match.');
     }
 
@@ -389,9 +460,28 @@ export class OnlineMatchManager {
       );
     }
 
+    // Starting a new match invalidates any lingering post-match rematch session for this room
+    this.clearRematchSession(room.roomId);
+    this.completedMatchByRoomId.delete(room.roomId);
+
     const matchId = crypto.randomUUID();
-    const trackSeed = this.trackSeedFactory();
-    const puzzleSeed = generateDistinctPuzzleSeed(trackSeed, this.puzzleSeedFactory);
+    let trackSeed = this.trackSeedFactory();
+    if (
+      rematchOverrides?.previousTrackSeed !== undefined &&
+      trackSeed === rematchOverrides.previousTrackSeed
+    ) {
+      trackSeed = ((trackSeed + 101) >>> 0) || 1;
+    }
+    let puzzleSeed = generateDistinctPuzzleSeed(trackSeed, this.puzzleSeedFactory);
+    if (
+      rematchOverrides?.previousPuzzleSeed !== undefined &&
+      puzzleSeed === rematchOverrides.previousPuzzleSeed
+    ) {
+      puzzleSeed = ((puzzleSeed ^ 0x517cc1b7) >>> 0) || 2;
+      if (puzzleSeed === trackSeed) {
+        puzzleSeed = ((puzzleSeed + 7) >>> 0) || 3;
+      }
+    }
     const createdAtMs = this.now();
     const racingStartMs = createdAtMs + this.countdownMs;
     const initialPhase: MatchLifecyclePhase = this.countdownMs === 0 ? 'RUNNING' : 'COUNTDOWN';
@@ -402,6 +492,7 @@ export class OnlineMatchManager {
       trackSeed,
       puzzleSeed,
       courseProfile: ONLINE_COURSE_PROFILE,
+      excludePuzzleIds: rematchOverrides?.excludePuzzleIds,
       player1Label: p1.username,
       player2Label: p2.username,
     });
@@ -415,6 +506,7 @@ export class OnlineMatchManager {
       createdAtMs,
       countdownMs: this.countdownMs,
       racingStartMs,
+      puzzleSeed,
       phase: initialPhase,
       tick: 0,
       nextTickAtMs: racingStartMs + ONLINE_SIMULATION_TICK_MS,
@@ -819,7 +911,243 @@ export class OnlineMatchManager {
     return true;
   }
 
+  requestRematch(
+    room: RoomSnapshot | null,
+    userId: string,
+    matchId: string,
+    resolveSockets?: (p1UserId: string, p2UserId: string) => {
+      readonly player1: string | null;
+      readonly player2: string | null;
+    },
+  ): RematchActionResult {
+    const context = this.validateCompletedRematchAccess(room, userId, matchId);
+    const { completed, slot } = context;
+    const existing = this.rematchByRoomId.get(completed.roomId);
+
+    if (existing && existing.matchId === matchId) {
+      if (existing.status === 'DECLINED' || existing.status === 'EXPIRED' || existing.status === 'CANCELLED') {
+        throw new AppError(
+          409,
+          'REMATCH_NOT_AVAILABLE',
+          'Rematch request is no longer active for this match.',
+        );
+      }
+      if (existing.status === 'ACCEPTED') {
+        throw new AppError(409, 'MATCH_ALREADY_ACTIVE', 'Rematch has already started.');
+      }
+      if (existing.votes[slot] === 'ACCEPTED') {
+        throw new AppError(
+          409,
+          'DUPLICATE_REMATCH_VOTE',
+          'You have already requested or accepted a rematch.',
+        );
+      }
+      // Opponent already initiated -> second player clicking REMATCH counts as ACCEPT!
+      return this.respondToRematch(room, userId, matchId, 'ACCEPT', resolveSockets);
+    }
+
+    this.clearRematchSession(completed.roomId);
+    const currentNowMs = this.now();
+    const expiresAtMs = currentNowMs + this.rematchTimeoutMs;
+    const opponentSlot: PlayerId = slot === 'player1' ? 'player2' : 'player1';
+
+    const session: ActiveRematchSession = {
+      roomId: completed.roomId,
+      matchId,
+      requestedBy: slot,
+      status: 'REQUESTED',
+      declinedBy: null,
+      newMatchId: null,
+      votes: {
+        [slot]: 'ACCEPTED',
+        [opponentSlot]: 'PENDING',
+      } as Record<PlayerId, OnlineRematchVote>,
+      participants: completed.participants,
+      expiresAtMs,
+      timeoutTimer: null,
+    };
+
+    if (this.autoScheduleLoops) {
+      session.timeoutTimer = setTimeout(() => {
+        this.pumpRematchTimeout(completed.roomId, this.now());
+      }, this.rematchTimeoutMs);
+    }
+
+    this.rematchByRoomId.set(completed.roomId, session);
+    const payload = this.buildRematchPayload(session, currentNowMs);
+    this.emitRematchStateToPlayers(session, payload);
+    return { rematch: payload, startedMatch: null };
+  }
+
+  respondToRematch(
+    room: RoomSnapshot | null,
+    userId: string,
+    matchId: string,
+    action: 'ACCEPT' | 'DECLINE',
+    resolveSockets?: (p1UserId: string, p2UserId: string) => {
+      readonly player1: string | null;
+      readonly player2: string | null;
+    },
+  ): RematchActionResult {
+    const context = this.validateCompletedRematchAccess(room, userId, matchId);
+    const { validRoom, completed, slot } = context;
+    const session = this.rematchByRoomId.get(completed.roomId);
+
+    if (!session || session.matchId !== matchId) {
+      throw new AppError(404, 'REMATCH_NOT_FOUND', 'No active rematch request for this match.');
+    }
+    if (session.status !== 'REQUESTED') {
+      throw new AppError(
+        409,
+        'REMATCH_NOT_ACTIVE',
+        'Rematch request has already been resolved.',
+      );
+    }
+    if (session.votes[slot] !== 'PENDING') {
+      throw new AppError(
+        409,
+        'DUPLICATE_REMATCH_VOTE',
+        'You have already voted on this rematch request.',
+      );
+    }
+
+    const currentNowMs = this.now();
+    if (currentNowMs >= session.expiresAtMs) {
+      this.pumpRematchTimeout(completed.roomId, currentNowMs);
+      throw new AppError(409, 'REMATCH_EXPIRED', 'The rematch request has expired.');
+    }
+
+    if (action === 'DECLINE') {
+      this.clearRematchTimer(session);
+      session.status = 'DECLINED';
+      session.declinedBy = slot;
+      session.reason = 'PLAYER_DECLINED';
+      session.votes[slot] = 'DECLINED';
+      const payload = this.buildRematchPayload(session, currentNowMs);
+      this.emitRematchStateToPlayers(session, payload);
+      return { rematch: payload, startedMatch: null };
+    }
+
+    // Both players have now accepted -> verify socket availability & launch fresh match
+    const controlling = resolveSockets?.(
+      completed.participants.player1.userId,
+      completed.participants.player2.userId,
+    );
+    if (controlling && (!controlling.player1 || !controlling.player2)) {
+      this.cancelRematchForRoom(completed.roomId, 'PLAYER_DISCONNECTED');
+      throw new AppError(
+        409,
+        'OPPONENT_UNAVAILABLE',
+        'Opponent is no longer connected for rematch.',
+      );
+    }
+
+    this.clearRematchTimer(session);
+    session.votes[slot] = 'ACCEPTED';
+    session.status = 'ACCEPTED';
+
+    const startedMatch = this.startMatchForRoom(
+      validRoom,
+      validRoom.hostUserId,
+      validRoom.roomId,
+      controlling
+        ? {
+            player1: controlling.player1 ?? undefined,
+            player2: controlling.player2 ?? undefined,
+          }
+        : undefined,
+      {
+        excludePuzzleIds: completed.previousPuzzleIds,
+        previousTrackSeed: completed.previousTrackSeed,
+        previousPuzzleSeed: completed.previousPuzzleSeed,
+      },
+    );
+
+    session.newMatchId = startedMatch.matchId;
+    const payload = this.buildRematchPayload(session, currentNowMs);
+    this.emitRematchStateToPlayers(session, payload);
+    this.rematchByRoomId.delete(completed.roomId);
+
+    return { rematch: payload, startedMatch };
+  }
+
+  pumpRematchTimeout(roomId: string, currentNowMs: number = this.now()): boolean {
+    const session = this.rematchByRoomId.get(roomId);
+    if (!session || session.status !== 'REQUESTED') {
+      return false;
+    }
+    if (currentNowMs < session.expiresAtMs) {
+      return false;
+    }
+    this.clearRematchTimer(session);
+    session.status = 'EXPIRED';
+    session.reason = 'REMATCH_TIMED_OUT';
+    const payload = this.buildRematchPayload(session, currentNowMs);
+    this.emitRematchStateToPlayers(session, payload);
+    return true;
+  }
+
+  cancelRematchForRoom(
+    roomId: string,
+    reason: 'PLAYER_LEFT' | 'PLAYER_DISCONNECTED' = 'PLAYER_LEFT',
+    excludedUserId?: string,
+  ): boolean {
+    const completed = this.completedMatchByRoomId.get(roomId);
+    const session = this.rematchByRoomId.get(roomId);
+    this.completedMatchByRoomId.delete(roomId);
+
+    if (!session && !completed) {
+      return false;
+    }
+
+    const currentNowMs = this.now();
+    if (session && session.status === 'REQUESTED') {
+      this.clearRematchTimer(session);
+      session.status = 'CANCELLED';
+      session.reason = reason;
+      const payload = this.buildRematchPayload(session, currentNowMs);
+      this.emitRematchStateToPlayers(session, payload, excludedUserId);
+      this.rematchByRoomId.delete(roomId);
+      return true;
+    }
+
+    if (session) {
+      this.clearRematchTimer(session);
+      this.rematchByRoomId.delete(roomId);
+    }
+
+    if (completed && this.emitter?.emitRematchState) {
+      const synthetic: MatchRematchStatePayload = {
+        matchId: completed.previousMatchId,
+        roomId,
+        status: 'CANCELLED',
+        requestedBy: 'player1',
+        declinedBy: null,
+        votes: { player1: 'PENDING', player2: 'PENDING' },
+        expiresAtMs: null,
+        remainingMs: 0,
+        serverTimeMs: currentNowMs,
+        reason,
+        newMatchId: null,
+      };
+      for (const slot of ['player1', 'player2'] as const) {
+        const uid = completed.participants[slot].userId;
+        if (uid === excludedUserId) continue;
+        this.emitter.emitRematchState(uid, synthetic, null);
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  getRematchStatusForRoom(roomId: string): OnlineRematchStatus | null {
+    return this.rematchByRoomId.get(roomId)?.status ?? null;
+  }
+
   cleanupRoomMatch(roomId: string): boolean {
+    this.clearRematchSession(roomId);
+    this.completedMatchByRoomId.delete(roomId);
     const matchId = this.matchIdByRoomId.get(roomId);
     if (!matchId) {
       return false;
@@ -834,6 +1162,10 @@ export class OnlineMatchManager {
   }
 
   clear(): void {
+    for (const roomId of [...this.rematchByRoomId.keys()]) {
+      this.clearRematchSession(roomId);
+    }
+    this.completedMatchByRoomId.clear();
     for (const match of [...this.matchesById.values()]) {
       this.destroyMatchRuntime(match);
     }
@@ -841,6 +1173,118 @@ export class OnlineMatchManager {
     this.matchIdByRoomId.clear();
     this.matchIdByUserId.clear();
     this.finishedMatchIds.clear();
+  }
+
+  private validateCompletedRematchAccess(
+    room: RoomSnapshot | null,
+    userId: string,
+    matchId: string,
+  ): {
+    readonly validRoom: RoomSnapshot;
+    readonly completed: CompletedRoomMatchMeta;
+    readonly slot: PlayerId;
+  } {
+    if (!room) {
+      throw new AppError(403, 'NOT_IN_ROOM', 'You must remain in the 1v1 room to rematch.');
+    }
+    if (this.matchIdByRoomId.has(room.roomId)) {
+      throw new AppError(
+        409,
+        'MATCH_ALREADY_ACTIVE',
+        'A new online match is already running in this room.',
+      );
+    }
+    const completed = this.completedMatchByRoomId.get(room.roomId);
+    if (!completed) {
+      throw new AppError(
+        404,
+        'REMATCH_NOT_FOUND',
+        'Completed match record was not found for this room.',
+      );
+    }
+    if (completed.previousMatchId !== matchId) {
+      throw new AppError(
+        409,
+        'STALE_MATCH_ID',
+        'Rematch request refers to an outdated or unknown match.',
+      );
+    }
+    const slot: PlayerId | null =
+      completed.participants.player1.userId === userId
+        ? 'player1'
+        : completed.participants.player2.userId === userId
+          ? 'player2'
+          : null;
+    if (!slot) {
+      throw new AppError(
+        403,
+        'UNAUTHORIZED_MATCH_ACCESS',
+        'Only the two original match participants can vote on a rematch.',
+      );
+    }
+    if (
+      !room.slots.player1 ||
+      !room.slots.player2 ||
+      room.slots.player1.userId !== completed.participants.player1.userId ||
+      room.slots.player2.userId !== completed.participants.player2.userId
+    ) {
+      throw new AppError(
+        409,
+        'OPPONENT_UNAVAILABLE',
+        'Both original participants must be in the room for a rematch.',
+      );
+    }
+    return { validRoom: room, completed, slot };
+  }
+
+  private clearRematchTimer(session: ActiveRematchSession): void {
+    if (session.timeoutTimer !== null) {
+      clearTimeout(session.timeoutTimer);
+      session.timeoutTimer = null;
+    }
+  }
+
+  private clearRematchSession(roomId: string): void {
+    const existing = this.rematchByRoomId.get(roomId);
+    if (!existing) return;
+    this.clearRematchTimer(existing);
+    this.rematchByRoomId.delete(roomId);
+  }
+
+  private buildRematchPayload(
+    session: ActiveRematchSession,
+    serverTimeMs: number,
+  ): MatchRematchStatePayload {
+    const remainingMs =
+      session.status === 'REQUESTED'
+        ? Math.max(0, session.expiresAtMs - serverTimeMs)
+        : 0;
+    return {
+      matchId: session.matchId,
+      roomId: session.roomId,
+      status: session.status,
+      requestedBy: session.requestedBy,
+      declinedBy: session.declinedBy,
+      votes: { ...session.votes },
+      expiresAtMs: session.status === 'REQUESTED' ? session.expiresAtMs : null,
+      remainingMs,
+      serverTimeMs,
+      reason: session.reason,
+      newMatchId: session.newMatchId,
+    };
+  }
+
+  private emitRematchStateToPlayers(
+    session: ActiveRematchSession,
+    payload: MatchRematchStatePayload,
+    excludedUserId?: string,
+  ): void {
+    if (!this.emitter?.emitRematchState) return;
+    for (const slot of ['player1', 'player2'] as const) {
+      const uid = session.participants[slot].userId;
+      if (uid === excludedUserId) continue;
+      this.emitter.emitRematchState(uid, payload, null);
+    }
   }
 
   private resolveSlotForUser(match: ActiveOnlineMatch, userId: string): PlayerId | null {
@@ -1083,6 +1527,20 @@ export class OnlineMatchManager {
     }
 
     this.recordFinishedMatchId(match.matchId);
+    if (isDisconnectForfeit) {
+      this.clearRematchSession(match.roomId);
+      this.completedMatchByRoomId.delete(match.roomId);
+    } else {
+      this.clearRematchSession(match.roomId);
+      this.completedMatchByRoomId.set(match.roomId, {
+        roomId: match.roomId,
+        previousMatchId: match.matchId,
+        previousTrackSeed: match.state.seed,
+        previousPuzzleSeed: match.puzzleSeed,
+        previousPuzzleIds: match.state.puzzles.map((p) => p.id),
+        participants: players,
+      });
+    }
     this.destroyMatchRuntime(match);
     if (forfeitInfo) {
       this.forfeitListener?.(forfeitInfo);

@@ -12,6 +12,7 @@ import type {
   OnlineFriendRequest,
   OnlineFriendStatus,
   OnlineFriendSummary,
+  OnlineRematchActionResult,
   OnlineRoomInvitation,
   OnlineRoomSnapshot,
   OnlineStartMatchResult,
@@ -61,6 +62,8 @@ export interface OnlineStore {
   setRoomDifficulty(difficulty: Difficulty): Promise<void>;
   leaveRoom(): Promise<void>;
   startMatch(roomId?: string): Promise<OnlineSocketAck<{ match: OnlineStartMatchResult }>>;
+  requestRematch(): Promise<OnlineSocketAck<OnlineRematchActionResult>>;
+  respondRematch(action: 'ACCEPT' | 'DECLINE'): Promise<OnlineSocketAck<OnlineRematchActionResult>>;
   sendMatchInput(
     input: PlayerInput,
     options?: { readonly acknowledge?: boolean },
@@ -361,7 +364,30 @@ export function createOnlineStore(options?: {
       });
 
       client.on('room:state', (data: { room: OnlineRoomSnapshot }) => {
-        setState((prev) => ({ ...prev, activeRoom: data.room }));
+        setState((prev) => {
+          const active = prev.activeMatch;
+          const roomClosedParticipant =
+            active.phase === 'FINISHED' &&
+            active.rematch &&
+            active.rematch.status === 'REQUESTED' &&
+            data.room.participants.length < 2;
+          return {
+            ...prev,
+            activeRoom: data.room,
+            activeMatch: roomClosedParticipant
+              ? {
+                  ...active,
+                  rematch: {
+                    ...active.rematch!,
+                    status: 'CANCELLED',
+                    reason: 'PLAYER_LEFT',
+                    expiresAtMs: null,
+                    remainingMs: 0,
+                  },
+                }
+              : active,
+          };
+        });
       });
 
       client.on('room:closed', (data: { reason?: string }) => {
@@ -628,6 +654,28 @@ export function createOnlineStore(options?: {
     return res;
   }
 
+  async function requestRematch(): Promise<OnlineSocketAck<OnlineRematchActionResult>> {
+    const res = await matchBridge.requestRematch();
+    if (!res.ok) {
+      setState((prev) => ({ ...prev, error: res.error.message }));
+    } else {
+      setState((prev) => ({ ...prev, error: null }));
+    }
+    return res;
+  }
+
+  async function respondRematch(
+    action: 'ACCEPT' | 'DECLINE',
+  ): Promise<OnlineSocketAck<OnlineRematchActionResult>> {
+    const res = await matchBridge.respondRematch(action);
+    if (!res.ok) {
+      setState((prev) => ({ ...prev, error: res.error.message }));
+    } else {
+      setState((prev) => ({ ...prev, error: null }));
+    }
+    return res;
+  }
+
   async function sendMatchInput(
     input: PlayerInput,
     options?: { readonly acknowledge?: boolean },
@@ -689,6 +737,8 @@ export function createOnlineStore(options?: {
     setRoomDifficulty,
     leaveRoom,
     startMatch,
+    requestRematch,
+    respondRematch,
     sendMatchInput,
     submitMatchAnswer,
     clearActiveMatch,

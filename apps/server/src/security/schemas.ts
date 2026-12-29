@@ -110,3 +110,16 @@ export const ReconnectMatchSchema = z
   })
   .strict()
   .optional();
+
+export const RematchRequestSchema = z
+  .object({
+    matchId: z.string().uuid('Invalid matchId.'),
+  })
+  .strict();
+
+export const RematchRespondSchema = z
+  .object({
+    matchId: z.string().uuid('Invalid matchId.'),
+    action: z.enum(['ACCEPT', 'DECLINE']),
+  })
+  .strict();

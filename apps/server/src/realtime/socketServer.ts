@@ -8,6 +8,7 @@ import type { PresenceRegistry } from '../presence/PresenceRegistry';
 import type {
   OnlineMatchManager,
   ReconnectMatchResult,
+  RematchActionResult,
   StartMatchResult,
   SubmitAnswerAckResult,
 } from '../matches/OnlineMatchManager';
@@ -21,6 +22,8 @@ import {
   MatchInputSchema,
   MatchSubmitAnswerSchema,
   ReconnectMatchSchema,
+  RematchRequestSchema,
+  RematchRespondSchema,
   RespondInviteSchema,
   SetDifficultySchema,
   SetReadySchema,
@@ -155,6 +158,13 @@ export function attachSocketServer(
       }
       io.to(userChannel(targetUserId)).emit('match:connection_status', payload);
     },
+    emitRematchState(targetUserId, payload, socketId) {
+      if (socketId) {
+        io.to(socketId).emit('match:rematch_state', payload);
+        return;
+      }
+      io.to(userChannel(targetUserId)).emit('match:rematch_state', payload);
+    },
   });
 
   deps.matchManager.setForfeitListener((info) => {
@@ -196,11 +206,17 @@ export function attachSocketServer(
   const notifyLeaveOutcome = async (
     leavingUserId: string,
     outcome: LeaveRoomOutcome,
+    rematchCancelReason: 'PLAYER_LEFT' | 'PLAYER_DISCONNECTED' = 'PLAYER_LEFT',
   ) => {
     if (!outcome.leftRoomId) {
       return;
     }
 
+    deps.matchManager.cancelRematchForRoom(
+      outcome.leftRoomId,
+      rematchCancelReason,
+      leavingUserId,
+    );
     deps.matchManager.cleanupRoomMatch(outcome.leftRoomId);
     activeRoomSocketByUser.delete(leavingUserId);
     await syncSocketsRoomMembership(leavingUserId, null, outcome.leftRoomId);
@@ -581,6 +597,67 @@ export function attachSocketServer(
     );
 
     socket.on(
+      'match:rematch_request',
+      (
+        payload: unknown,
+        ack?: (res: SocketAck<RematchActionResult>) => void,
+      ) => {
+        try {
+          const limit = deps.rateLimiter.consume(`rematch_vote:${userId}`, 20, 60_000);
+          if (!limit.allowed) {
+            throw new AppError(429, 'RATE_LIMITED', 'Too many rematch requests.');
+          }
+          const parsed = RematchRequestSchema.parse(payload);
+          const room = deps.roomManager.getRoomForUser(userId);
+          recordActiveRoomSocket(userId, socket.id);
+          const result = deps.matchManager.requestRematch(
+            room,
+            userId,
+            parsed.matchId,
+            (p1Id, p2Id) => ({
+              player1: resolveControllingSocketForUser(p1Id),
+              player2: resolveControllingSocketForUser(p2Id),
+            }),
+          );
+          ack?.({ ok: true, ...result });
+        } catch (err) {
+          ack?.({ ok: false, error: toAckError(err) });
+        }
+      },
+    );
+
+    socket.on(
+      'match:rematch_respond',
+      (
+        payload: unknown,
+        ack?: (res: SocketAck<RematchActionResult>) => void,
+      ) => {
+        try {
+          const limit = deps.rateLimiter.consume(`rematch_vote:${userId}`, 20, 60_000);
+          if (!limit.allowed) {
+            throw new AppError(429, 'RATE_LIMITED', 'Too many rematch responses.');
+          }
+          const parsed = RematchRespondSchema.parse(payload);
+          const room = deps.roomManager.getRoomForUser(userId);
+          recordActiveRoomSocket(userId, socket.id);
+          const result = deps.matchManager.respondToRematch(
+            room,
+            userId,
+            parsed.matchId,
+            parsed.action,
+            (p1Id, p2Id) => ({
+              player1: resolveControllingSocketForUser(p1Id),
+              player2: resolveControllingSocketForUser(p2Id),
+            }),
+          );
+          ack?.({ ok: true, ...result });
+        } catch (err) {
+          ack?.({ ok: false, error: toAckError(err) });
+        }
+      },
+    );
+
+    socket.on(
       'room:leave',
       async (ack?: (res: SocketAck<{ leftRoomId: string | null }>) => void) => {
         try {
@@ -618,7 +695,7 @@ export function attachSocketServer(
           );
           if (!deps.matchManager.hasActiveMatchForUser(userId)) {
             const outcome = deps.roomManager.leaveRoom(userId);
-            await notifyLeaveOutcome(userId, outcome);
+            await notifyLeaveOutcome(userId, outcome, 'PLAYER_DISCONNECTED');
           }
           await broadcastPresenceToFriends(userId).catch(() => undefined);
         }
