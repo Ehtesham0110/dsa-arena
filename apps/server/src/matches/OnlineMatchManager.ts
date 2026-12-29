@@ -92,9 +92,9 @@ export interface MatchFinishedPayload {
 }
 
 export interface MatchRuntimeEmitter {
-  emitMatchInit(userId: string, payload: MatchInitPayload): void;
-  emitMatchState(userId: string, payload: MatchStatePayload): void;
-  emitMatchFinished(userId: string, payload: MatchFinishedPayload): void;
+  emitMatchInit(userId: string, payload: MatchInitPayload, socketId?: string | null): void;
+  emitMatchState(userId: string, payload: MatchStatePayload, socketId?: string | null): void;
+  emitMatchFinished(userId: string, payload: MatchFinishedPayload, socketId?: string | null): void;
 }
 
 export interface OnlineMatchManagerOptions {
@@ -107,6 +107,7 @@ export interface OnlineMatchManagerOptions {
 
 interface SlotRuntimeState {
   readonly identity: OnlineMatchParticipantInfo;
+  controllingSocketId: string | null;
   lastInputSeq: number;
   latestInput: PlayerInput;
   inputTimestampsMs: number[];
@@ -258,10 +259,18 @@ export class OnlineMatchManager {
     });
   }
 
+  getControllingSocketId(matchId: string, userId: string): string | null {
+    const match = this.matchesById.get(matchId);
+    if (!match) return null;
+    const slot = this.resolveSlotForUser(match, userId);
+    return slot ? match.slots[slot].controllingSocketId : null;
+  }
+
   startMatchForRoom(
     room: RoomSnapshot | null,
     requestingUserId: string,
     expectedRoomId?: string,
+    controllingSocketIds?: Partial<Record<PlayerId, string>>,
   ): StartMatchResult {
     if (!room) {
       throw new AppError(403, 'NOT_IN_ROOM', 'You must be in a 1v1 room to start a match.');
@@ -341,6 +350,7 @@ export class OnlineMatchManager {
       slots: {
         player1: {
           identity: p1Info,
+          controllingSocketId: controllingSocketIds?.player1 ?? null,
           lastInputSeq: 0,
           latestInput: { ...IDLE_INPUT },
           inputTimestampsMs: [],
@@ -348,6 +358,7 @@ export class OnlineMatchManager {
         },
         player2: {
           identity: p2Info,
+          controllingSocketId: controllingSocketIds?.player2 ?? null,
           lastInputSeq: 0,
           latestInput: { ...IDLE_INPUT },
           inputTimestampsMs: [],
@@ -384,6 +395,7 @@ export class OnlineMatchManager {
   submitPlayerInput(
     userId: string,
     payload: { readonly matchId: string; readonly seq: number; readonly input: PlayerInput },
+    socketId?: string,
   ): void {
     const match = this.matchesById.get(payload.matchId);
     if (!match) {
@@ -404,6 +416,17 @@ export class OnlineMatchManager {
     }
 
     const slotState = match.slots[slot];
+    if (
+      slotState.controllingSocketId !== null &&
+      slotState.controllingSocketId !== socketId
+    ) {
+      throw new AppError(
+        403,
+        'SOCKET_OWNERSHIP_MISMATCH',
+        'Input rejected because another connection owns this match slot.',
+      );
+    }
+
     const currentNowMs = this.now();
     if (
       !pruneAndRecordRateWindow(
@@ -433,8 +456,9 @@ export class OnlineMatchManager {
     payload: {
       readonly matchId: string;
       readonly optionIndex: number;
-      readonly checkpointIndex?: number;
+      readonly checkpointIndex: number;
     },
+    socketId?: string,
   ): SubmitAnswerAckResult {
     const match = this.matchesById.get(payload.matchId);
     if (!match) {
@@ -455,6 +479,17 @@ export class OnlineMatchManager {
     }
 
     const slotState = match.slots[slot];
+    if (
+      slotState.controllingSocketId !== null &&
+      slotState.controllingSocketId !== socketId
+    ) {
+      throw new AppError(
+        403,
+        'SOCKET_OWNERSHIP_MISMATCH',
+        'Answer submission rejected because another connection owns this match slot.',
+      );
+    }
+
     const currentNowMs = this.now();
     if (
       !pruneAndRecordRateWindow(
@@ -468,10 +503,7 @@ export class OnlineMatchManager {
     }
 
     const player = match.state.players[slot];
-    if (
-      payload.checkpointIndex !== undefined &&
-      payload.checkpointIndex !== player.currentCheckpointIndex
-    ) {
+    if (payload.checkpointIndex !== player.currentCheckpointIndex) {
       throw new AppError(
         409,
         'WRONG_CHECKPOINT',
@@ -652,7 +684,11 @@ export class OnlineMatchManager {
         snapshot,
       };
       assertNoPrivateLeaks(payload);
-      this.emitter.emitMatchInit(match.slots[slot].identity.userId, payload);
+      this.emitter.emitMatchInit(
+        match.slots[slot].identity.userId,
+        payload,
+        match.slots[slot].controllingSocketId,
+      );
     }
   }
 
@@ -677,7 +713,11 @@ export class OnlineMatchManager {
         snapshot,
       };
       assertNoPrivateLeaks(payload);
-      this.emitter.emitMatchState(match.slots[slot].identity.userId, payload);
+      this.emitter.emitMatchState(
+        match.slots[slot].identity.userId,
+        payload,
+        match.slots[slot].controllingSocketId,
+      );
     }
   }
 
@@ -708,7 +748,11 @@ export class OnlineMatchManager {
           snapshot,
         };
         assertNoPrivateLeaks(payload, { allowPostMatchDisclosures: true });
-        this.emitter.emitMatchFinished(match.slots[slot].identity.userId, payload);
+        this.emitter.emitMatchFinished(
+          match.slots[slot].identity.userId,
+          payload,
+          match.slots[slot].controllingSocketId,
+        );
       }
     }
 
@@ -736,6 +780,7 @@ export class OnlineMatchManager {
       this.matchIdByRoomId.delete(match.roomId);
     }
     for (const slot of ['player1', 'player2'] as const) {
+      match.slots[slot].controllingSocketId = null;
       const uid = match.slots[slot].identity.userId;
       if (this.matchIdByUserId.get(uid) === match.matchId) {
         this.matchIdByUserId.delete(uid);

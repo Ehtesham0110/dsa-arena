@@ -1,4 +1,10 @@
-import type { Difficulty, PlayerId } from '@dsa-arena/shared';
+import type {
+  CourseProfile,
+  Difficulty,
+  MatchFinishReason,
+  PlayerId,
+  SanitizedOnlineMatchSnapshot,
+} from '@dsa-arena/shared';
 import type { CharacterAppearance } from '../profile';
 
 export type OnlineFriendStatus = 'ONLINE' | 'IN_PARTY' | 'OFFLINE';
@@ -68,6 +74,100 @@ export interface OnlineRoomSnapshot {
   };
 }
 
+export interface OnlineMatchParticipantInfo {
+  readonly userId: string;
+  readonly username: string;
+  readonly friendCode: string;
+  readonly level: number;
+  readonly slot: PlayerId;
+  readonly appearance: CharacterAppearance;
+}
+
+export interface OnlineStartMatchResult {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly phase: 'COUNTDOWN' | 'RUNNING' | 'FINISHED';
+  readonly countdownMs: number;
+  readonly startAtServerMs: number;
+  readonly trackSeed: number;
+}
+
+export interface OnlineSubmitAnswerAck {
+  readonly queued: true;
+  readonly checkpointIndex: number;
+}
+
+export interface OnlineMatchInitPayload {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly difficulty: Difficulty;
+  readonly courseProfile: CourseProfile;
+  readonly trackSeed: number;
+  readonly countdownMs: number;
+  readonly serverTimeMs: number;
+  readonly startAtServerMs: number;
+  readonly localPlayerId: PlayerId;
+  readonly players: {
+    readonly player1: OnlineMatchParticipantInfo;
+    readonly player2: OnlineMatchParticipantInfo;
+  };
+  readonly snapshot: SanitizedOnlineMatchSnapshot;
+}
+
+export interface OnlineMatchStatePayload {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly serverTimeMs: number;
+  readonly countdownRemainingMs: number;
+  readonly localPlayerId: PlayerId;
+  readonly snapshot: SanitizedOnlineMatchSnapshot;
+}
+
+export interface OnlineMatchFinishedPayload {
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly serverTimeMs: number;
+  readonly elapsedSeconds: number;
+  readonly finishReason: MatchFinishReason | null;
+  readonly winnerId: PlayerId | null;
+  readonly localPlayerId: PlayerId;
+  readonly players: {
+    readonly player1: OnlineMatchParticipantInfo;
+    readonly player2: OnlineMatchParticipantInfo;
+  };
+  readonly snapshot: SanitizedOnlineMatchSnapshot;
+}
+
+export type OnlineClientMatchPhase = 'IDLE' | 'COUNTDOWN' | 'RACING' | 'FINISHED';
+
+export interface OnlineMatchClientError {
+  readonly code: string;
+  readonly message: string;
+}
+
+export interface OnlineMatchClientState {
+  readonly phase: OnlineClientMatchPhase;
+  readonly matchId: string | null;
+  readonly roomId: string | null;
+  readonly difficulty: Difficulty | null;
+  readonly courseProfile: CourseProfile | null;
+  readonly trackSeed: number | null;
+  readonly countdownMs: number;
+  readonly countdownRemainingMs: number;
+  readonly serverTimeMs: number | null;
+  readonly startAtServerMs: number | null;
+  readonly localPlayerId: PlayerId | null;
+  readonly players: {
+    readonly player1: OnlineMatchParticipantInfo;
+    readonly player2: OnlineMatchParticipantInfo;
+  } | null;
+  readonly latestSnapshot: SanitizedOnlineMatchSnapshot | null;
+  readonly finishedResult: OnlineMatchFinishedPayload | null;
+  readonly lastInputSeq: number;
+  readonly pendingAnswerCheckpointIndex: number | null;
+  readonly error: OnlineMatchClientError | null;
+}
+
 export interface OnlineState {
   readonly status: OnlineConnectionStatus;
   readonly user: OnlineUserProfile | null;
@@ -76,6 +176,7 @@ export interface OnlineState {
   readonly outgoingRequests: readonly OnlineFriendRequest[];
   readonly roomInvitations: readonly OnlineRoomInvitation[];
   readonly activeRoom: OnlineRoomSnapshot | null;
+  readonly activeMatch: OnlineMatchClientState;
   readonly notice: string | null;
   readonly error: string | null;
 }

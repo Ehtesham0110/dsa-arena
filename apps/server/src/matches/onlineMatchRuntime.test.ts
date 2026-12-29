@@ -456,7 +456,7 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     });
     expect(ok1.ok).toBe(true);
 
-    // Duplicate/stale sequence rejected
+    // Duplicate/stale sequence on the owning socket rejected
     const staleAck = await emitAck<{ ok: boolean; error: { code: string } }>(
       ctx.hostSock,
       'match:input',
@@ -465,14 +465,48 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     expect(staleAck.ok).toBe(false);
     expect(staleAck.error.code).toBe('STALE_INPUT_SEQUENCE');
 
-    // Stale second tab sending lower seq cannot overwrite Tab 1's active forward input
-    const tab2Stale = await emitAck<{ ok: boolean; error: { code: string } }>(
-      hostTab2,
+    // Second browser tab belonging to the SAME user cannot hijack the slot with lower OR higher seq (even MAX_SAFE_INTEGER)
+    for (const hijackSeq of [2, 9999, Number.MAX_SAFE_INTEGER]) {
+      const tab2Attempt = await emitAck<{ ok: boolean; error: { code: string } }>(
+        hostTab2,
+        'match:input',
+        { matchId, seq: hijackSeq, input: IDLE_INPUT },
+      );
+      expect(tab2Attempt.ok).toBe(false);
+      expect(tab2Attempt.error.code).toBe('SOCKET_OWNERSHIP_MISMATCH');
+    }
+
+    // Second tab for guest also cannot hijack player2 slot even with higher seq
+    const guestTab2 = await connectSocket(baseUrl, ctx.guest.token);
+    openSockets.push(guestTab2);
+    const guestTab2Input = await emitAck<{ ok: boolean; error: { code: string } }>(
+      guestTab2,
       'match:input',
-      { matchId, seq: 2, input: IDLE_INPUT },
+      {
+        matchId,
+        seq: 500,
+        input: { forward: true, slide: false, left: false, right: false, jump: false },
+      },
     );
-    expect(tab2Stale.ok).toBe(false);
-    expect(tab2Stale.error.code).toBe('STALE_INPUT_SEQUENCE');
+    expect(guestTab2Input.ok).toBe(false);
+    expect(guestTab2Input.error.code).toBe('SOCKET_OWNERSHIP_MISMATCH');
+
+    // Second tab cannot submit answers on behalf of the owning tab either
+    const tab2Answer = await emitAck<{ ok: boolean; error: { code: string } }>(
+      hostTab2,
+      'match:submit_answer',
+      { matchId, optionIndex: 0, checkpointIndex: 0 },
+    );
+    expect(tab2Answer.ok).toBe(false);
+    expect(tab2Answer.error.code).toBe('SOCKET_OWNERSHIP_MISMATCH');
+
+    // Owning Tab 1 continues seamlessly with seq: 6 (seq was never poisoned by Tab 2)
+    const ok2 = await emitAck<{ ok: boolean }>(ctx.hostSock, 'match:input', {
+      matchId,
+      seq: 6,
+      input: { forward: true, slide: false, left: false, right: false, jump: false },
+    });
+    expect(ok2.ok).toBe(true);
 
     // Advance past one 30Hz tick + 50ms snapshot window -> P1 moves forward, P2 stays at z=0
     const statePromise = waitForEvent<MatchStatePayload>(ctx.hostSock, 'match:state');
@@ -482,6 +516,75 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     expect(stateEvent.snapshot.players.player1.position.z).toBeLessThan(0);
     expect(stateEvent.snapshot.players.player2.position.z).toBe(0);
     expect(containsPrivateMatchSecrets(stateEvent)).toBe(false);
+  });
+
+  it('never lets rejected match:start calls from a second guest/host tab overwrite legitimate slot socket ownership', async () => {
+    const ctx = await setupReadyRoom('easy');
+    await emitAck(ctx.guestSock, 'room:set_ready', { ready: true });
+
+    const guestTab2 = await connectSocket(baseUrl, ctx.guest.token);
+    const hostTab2 = await connectSocket(baseUrl, ctx.host.token);
+    openSockets.push(guestTab2, hostTab2);
+
+    // Unauthorized Guest Tab 2 calls match:start -> rejected, must NOT overwrite Guest Tab 1 ownership
+    const unauthorizedGuestStart = await emitAck<{ ok: boolean; error: { code: string } }>(
+      guestTab2,
+      'match:start',
+    );
+    expect(unauthorizedGuestStart.ok).toBe(false);
+    expect(unauthorizedGuestStart.error.code).toBe('HOST_ONLY');
+
+    // Host Tab 1 starts the match -> binds P1=hostSock, P2=guestSock (not guestTab2)
+    const initP1Promise = waitForEvent<MatchInitPayload>(ctx.hostSock, 'match:init');
+    const initP2Promise = waitForEvent<MatchInitPayload>(ctx.guestSock, 'match:init');
+    const startAck = await emitAck<{ ok: boolean; match: StartMatchResult }>(
+      ctx.hostSock,
+      'match:start',
+    );
+    expect(startAck.ok).toBe(true);
+    const matchId = startAck.match.matchId;
+    await Promise.all([initP1Promise, initP2Promise]);
+
+    expect(server.matchManager.getControllingSocketId(matchId, ctx.host.user.userId)).toBe(
+      ctx.hostSock.id,
+    );
+    expect(server.matchManager.getControllingSocketId(matchId, ctx.guest.user.userId)).toBe(
+      ctx.guestSock.id,
+    );
+
+    // Duplicate rejected match:start from Host Tab 2 also preserves active ownership bindings
+    const dupHostTab2Start = await emitAck<{ ok: boolean; error: { code: string } }>(
+      hostTab2,
+      'match:start',
+    );
+    expect(dupHostTab2Start.ok).toBe(false);
+    expect(dupHostTab2Start.error.code).toBe('MATCH_ALREADY_ACTIVE');
+    expect(server.matchManager.getControllingSocketId(matchId, ctx.host.user.userId)).toBe(
+      ctx.hostSock.id,
+    );
+
+    // Transition to RUNNING and confirm Guest Tab 1 keeps control while Guest Tab 2 fails
+    fakeNowMs += 300;
+    server.matchManager.pumpMatch(matchId, fakeNowMs);
+
+    const guestTab1Input = await emitAck<{ ok: boolean }>(ctx.guestSock, 'match:input', {
+      matchId,
+      seq: 1,
+      input: { forward: true, slide: false, left: false, right: false, jump: false },
+    });
+    expect(guestTab1Input.ok).toBe(true);
+
+    const guestTab2Input = await emitAck<{ ok: boolean; error: { code: string } }>(
+      guestTab2,
+      'match:input',
+      {
+        matchId,
+        seq: 99,
+        input: IDLE_INPUT,
+      },
+    );
+    expect(guestTab2Input.ok).toBe(false);
+    expect(guestTab2Input.error.code).toBe('SOCKET_OWNERSHIP_MISMATCH');
   });
 
   it('scopes puzzle prompts per receiver, validates answers server-side, resolves simultaneous DRAW cleanly, and blocks post-finish submissions', async () => {
@@ -507,11 +610,20 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     fakeNowMs += 300;
     server.matchManager.pumpMatch(matchId, fakeNowMs);
 
+    // Missing checkpointIndex rejected by strict schema validation
+    const missingCpAns = await emitAck<{ ok: boolean; error: { code: string } }>(
+      ctx.hostSock,
+      'match:submit_answer',
+      { matchId, optionIndex: 0 },
+    );
+    expect(missingCpAns.ok).toBe(false);
+    expect(missingCpAns.error.code).toBe('VALIDATION_ERROR');
+
     // Early answer submission rejected
     const earlyAns = await emitAck<{ ok: boolean; error: { code: string } }>(
       ctx.hostSock,
       'match:submit_answer',
-      { matchId, optionIndex: 0 },
+      { matchId, optionIndex: 0, checkpointIndex: 0 },
     );
     expect(earlyAns.ok).toBe(false);
     expect(earlyAns.error.code).toBe('NOT_AT_CHECKPOINT');
@@ -520,7 +632,7 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     const outsiderAns = await emitAck<{ ok: boolean; error: { code: string } }>(
       ctx.outsiderSock,
       'match:submit_answer',
-      { matchId, optionIndex: 0 },
+      { matchId, optionIndex: 0, checkpointIndex: 0 },
     );
     expect(outsiderAns.ok).toBe(false);
     expect(outsiderAns.error.code).toBe('UNAUTHORIZED_MATCH_ACCESS');
@@ -580,7 +692,7 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     const badOpt = await emitAck<{ ok: boolean; error: { code: string } }>(
       ctx.hostSock,
       'match:submit_answer',
-      { matchId, optionIndex: 9 },
+      { matchId, optionIndex: 9, checkpointIndex: 0 },
     );
     expect(badOpt.ok).toBe(false);
     expect(badOpt.error.code).toBe('INVALID_OPTION');
@@ -608,7 +720,7 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
       const ack1 = await emitAck<{ ok: boolean } & Partial<SubmitAnswerAckResult>>(
         ctx.hostSock,
         'match:submit_answer',
-        { matchId, optionIndex: wrongChoices[round] },
+        { matchId, optionIndex: wrongChoices[round], checkpointIndex: 0 },
       );
       expect(ack1.ok).toBe(true);
       expect(ack1.queued).toBe(true);
@@ -620,7 +732,7 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
       const dupQueueAck = await emitAck<{ ok: boolean; error: { code: string } }>(
         ctx.hostSock,
         'match:submit_answer',
-        { matchId, optionIndex: wrongChoices[round] },
+        { matchId, optionIndex: wrongChoices[round], checkpointIndex: 0 },
       );
       expect(dupQueueAck.ok).toBe(false);
       expect(dupQueueAck.error.code).toBe('DUPLICATE_SUBMISSION');
@@ -628,7 +740,7 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
       const ack2 = await emitAck<{ ok: boolean; queued?: boolean }>(
         ctx.guestSock,
         'match:submit_answer',
-        { matchId, optionIndex: wrongChoices[round] },
+        { matchId, optionIndex: wrongChoices[round], checkpointIndex: 0 },
       );
       expect(ack2.ok).toBe(true);
       expect(ack2.queued).toBe(true);
@@ -639,7 +751,7 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
       const cooldownAck = await emitAck<{ ok: boolean; error: { code: string } }>(
         ctx.hostSock,
         'match:submit_answer',
-        { matchId, optionIndex: serverPuzzle.correctOptionIndex },
+        { matchId, optionIndex: serverPuzzle.correctOptionIndex, checkpointIndex: 0 },
       );
       expect(cooldownAck.ok).toBe(false);
       expect(cooldownAck.error.code).toBe('COOLDOWN_ACTIVE');
@@ -658,10 +770,12 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     const finalWrong1 = await emitAck<{ ok: boolean }>(ctx.hostSock, 'match:submit_answer', {
       matchId,
       optionIndex: wrongChoices[2],
+      checkpointIndex: 0,
     });
     const finalWrong2 = await emitAck<{ ok: boolean }>(ctx.guestSock, 'match:submit_answer', {
       matchId,
       optionIndex: wrongChoices[2],
+      checkpointIndex: 0,
     });
     expect(finalWrong1.ok).toBe(true);
     expect(finalWrong2.ok).toBe(true);
@@ -690,7 +804,7 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     const postAnswer = await emitAck<{ ok: boolean; error: { code: string } }>(
       ctx.hostSock,
       'match:submit_answer',
-      { matchId, optionIndex: serverPuzzle.correctOptionIndex },
+      { matchId, optionIndex: serverPuzzle.correctOptionIndex, checkpointIndex: 0 },
     );
     expect(postAnswer.ok).toBe(false);
     expect(postAnswer.error.code).toBe('MATCH_FINISHED');
@@ -763,6 +877,7 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     await emitAck(ctx.hostSock, 'match:submit_answer', {
       matchId,
       optionIndex: serverPuzzle.correctOptionIndex,
+      checkpointIndex: 0,
     });
     server.matchManager.stepFixedTick(matchId);
 
@@ -781,6 +896,7 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
       await emitAck(ctx.guestSock, 'match:submit_answer', {
         matchId,
         optionIndex: wrongChoices[r],
+        checkpointIndex: 0,
       });
       server.matchManager.stepFixedTick(matchId);
       for (let t = 0; t < 24; t += 1) {
@@ -793,6 +909,7 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     await emitAck(ctx.guestSock, 'match:submit_answer', {
       matchId,
       optionIndex: wrongChoices[2],
+      checkpointIndex: 0,
     });
     server.matchManager.stepFixedTick(matchId);
 

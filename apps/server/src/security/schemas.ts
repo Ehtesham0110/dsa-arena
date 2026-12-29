@@ -100,6 +100,6 @@ export const MatchSubmitAnswerSchema = z
   .object({
     matchId: z.string().uuid('Invalid matchId.'),
     optionIndex: z.number().int().min(0).max(10),
-    checkpointIndex: z.number().int().min(0).max(10).optional(),
+    checkpointIndex: z.number().int().min(0).max(10),
   })
   .strict();

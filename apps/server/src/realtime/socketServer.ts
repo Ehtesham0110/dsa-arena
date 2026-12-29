@@ -97,6 +97,26 @@ export function attachSocketServer(
     io.to(userChannel(userId)).emit(event, payload);
   };
 
+  const activeRoomSocketByUser = new Map<string, string>();
+
+  const recordActiveRoomSocket = (targetUserId: string, socketId: string) => {
+    activeRoomSocketByUser.set(targetUserId, socketId);
+  };
+
+  const resolveControllingSocketForUser = (targetUserId: string): string | null => {
+    const preferred = activeRoomSocketByUser.get(targetUserId);
+    if (preferred && io.sockets.sockets.has(preferred)) {
+      return preferred;
+    }
+    const candidates = deps.presence.getSocketIds(targetUserId);
+    for (let i = candidates.length - 1; i >= 0; i -= 1) {
+      if (io.sockets.sockets.has(candidates[i])) {
+        return candidates[i];
+      }
+    }
+    return null;
+  };
+
   const emitRoomUpdate = (roomId: string) => {
     const room = deps.roomManager.getRoomById(roomId);
     if (room) {
@@ -105,13 +125,25 @@ export function attachSocketServer(
   };
 
   deps.matchManager.setEmitter({
-    emitMatchInit(targetUserId, payload) {
+    emitMatchInit(targetUserId, payload, socketId) {
+      if (socketId) {
+        io.to(socketId).emit('match:init', payload);
+        return;
+      }
       io.to(userChannel(targetUserId)).emit('match:init', payload);
     },
-    emitMatchState(targetUserId, payload) {
+    emitMatchState(targetUserId, payload, socketId) {
+      if (socketId) {
+        io.to(socketId).volatile.emit('match:state', payload);
+        return;
+      }
       io.to(userChannel(targetUserId)).volatile.emit('match:state', payload);
     },
-    emitMatchFinished(targetUserId, payload) {
+    emitMatchFinished(targetUserId, payload, socketId) {
+      if (socketId) {
+        io.to(socketId).emit('match:finished', payload);
+        return;
+      }
       io.to(userChannel(targetUserId)).emit('match:finished', payload);
     },
   });
@@ -152,11 +184,13 @@ export function attachSocketServer(
     }
 
     deps.matchManager.cleanupRoomMatch(outcome.leftRoomId);
+    activeRoomSocketByUser.delete(leavingUserId);
     await syncSocketsRoomMembership(leavingUserId, null, outcome.leftRoomId);
 
     if (outcome.closed) {
       const cancelledRecipients = await cancelInvitationsForRoom(outcome.leftRoomId);
       for (const peerId of outcome.affectedUserIds) {
+        activeRoomSocketByUser.delete(peerId);
         await syncSocketsRoomMembership(peerId, null, outcome.leftRoomId);
         emitToUser(peerId, 'room:closed', {
           roomId: outcome.leftRoomId,
@@ -256,6 +290,7 @@ export function attachSocketServer(
             profile,
             parsed?.difficulty ?? 'medium',
           );
+          recordActiveRoomSocket(userId, socket.id);
           await handleRoomJoinSideEffects(userId, room, previousLeave);
           ack?.({ ok: true, room });
         } catch (err) {
@@ -278,6 +313,7 @@ export function attachSocketServer(
             parsed.roomCode,
             profile,
           );
+          recordActiveRoomSocket(userId, socket.id);
           await handleRoomJoinSideEffects(userId, room, previousLeave);
           ack?.({ ok: true, room });
         } catch (err) {
@@ -355,6 +391,7 @@ export function attachSocketServer(
             response.roomId,
             profile,
           );
+          recordActiveRoomSocket(userId, socket.id);
           await handleRoomJoinSideEffects(userId, room, previousLeave);
           ack?.({ ok: true, room, status: 'ACCEPTED' });
         } catch (err) {
@@ -377,6 +414,7 @@ export function attachSocketServer(
             );
           }
           const room = deps.roomManager.setPlayerReady(userId, parsed.ready);
+          recordActiveRoomSocket(userId, socket.id);
           emitRoomUpdate(room.roomId);
           ack?.({ ok: true, room });
         } catch (err) {
@@ -399,6 +437,7 @@ export function attachSocketServer(
             );
           }
           const room = deps.roomManager.setDifficulty(userId, parsed.difficulty);
+          recordActiveRoomSocket(userId, socket.id);
           emitRoomUpdate(room.roomId);
           ack?.({ ok: true, room });
         } catch (err) {
@@ -425,7 +464,26 @@ export function attachSocketServer(
           }
           const parsed = StartMatchSchema.parse(payload);
           const room = deps.roomManager.getRoomForUser(userId);
-          const match = deps.matchManager.startMatchForRoom(room, userId, parsed?.roomId);
+          if (!room) {
+            throw new AppError(403, 'NOT_IN_ROOM', 'You must be in a 1v1 room to start a match.');
+          }
+          if (room.hostUserId !== userId) {
+            throw new AppError(403, 'HOST_ONLY', 'Only the room host can start the match.');
+          }
+          const p2UserId = room.slots.player2?.userId;
+          const p2SocketId = p2UserId ? resolveControllingSocketForUser(p2UserId) : null;
+          if (room.slots.player2 && !p2SocketId) {
+            throw new AppError(
+              409,
+              'PLAYERS_NOT_READY',
+              'Opponent connection is no longer active.',
+            );
+          }
+          const match = deps.matchManager.startMatchForRoom(room, userId, parsed?.roomId, {
+            player1: socket.id,
+            ...(p2SocketId ? { player2: p2SocketId } : {}),
+          });
+          recordActiveRoomSocket(userId, socket.id);
           ack?.({ ok: true, match });
         } catch (err) {
           ack?.({ ok: false, error: toAckError(err) });
@@ -441,7 +499,7 @@ export function attachSocketServer(
       ) => {
         try {
           const parsed = MatchInputSchema.parse(payload);
-          deps.matchManager.submitPlayerInput(userId, parsed);
+          deps.matchManager.submitPlayerInput(userId, parsed, socket.id);
           ack?.({ ok: true, accepted: true });
         } catch (err) {
           ack?.({ ok: false, error: toAckError(err) });
@@ -457,7 +515,7 @@ export function attachSocketServer(
       ) => {
         try {
           const parsed = MatchSubmitAnswerSchema.parse(payload);
-          const result = deps.matchManager.submitAnswer(userId, parsed);
+          const result = deps.matchManager.submitAnswer(userId, parsed, socket.id);
           ack?.({ ok: true, ...result });
         } catch (err) {
           ack?.({ ok: false, error: toAckError(err) });
@@ -491,6 +549,9 @@ export function attachSocketServer(
     );
 
     socket.on('disconnect', () => {
+      if (activeRoomSocketByUser.get(userId) === socket.id) {
+        activeRoomSocketByUser.delete(userId);
+      }
       void (async () => {
         const transition = deps.presence.removeConnection(userId, socket.id);
         if (transition.wentOffline) {

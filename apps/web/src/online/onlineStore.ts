@@ -1,15 +1,22 @@
 import { useSyncExternalStore } from 'react';
 import { io } from 'socket.io-client';
 import type { Socket } from 'socket.io-client';
-import type { Difficulty } from '@dsa-arena/shared';
+import type { Difficulty, PlayerInput } from '@dsa-arena/shared';
 import type { CharacterAppearance, StorageLike } from '../profile';
+import {
+  INITIAL_ONLINE_MATCH_STATE,
+  createOnlineMatchBridge,
+} from './onlineMatchBridge';
+import type { OnlineSocketAck } from './onlineMatchBridge';
 import type {
   OnlineFriendRequest,
   OnlineFriendStatus,
   OnlineFriendSummary,
   OnlineRoomInvitation,
   OnlineRoomSnapshot,
+  OnlineStartMatchResult,
   OnlineState,
+  OnlineSubmitAnswerAck,
   OnlineUserProfile,
 } from './onlineTypes';
 
@@ -53,6 +60,16 @@ export interface OnlineStore {
   setReady(ready: boolean): Promise<void>;
   setRoomDifficulty(difficulty: Difficulty): Promise<void>;
   leaveRoom(): Promise<void>;
+  startMatch(roomId?: string): Promise<OnlineSocketAck<{ match: OnlineStartMatchResult }>>;
+  sendMatchInput(
+    input: PlayerInput,
+    options?: { readonly acknowledge?: boolean },
+  ): Promise<OnlineSocketAck<{ accepted: true }> | boolean>;
+  submitMatchAnswer(
+    optionIndex: number,
+    checkpointIndex?: number,
+  ): Promise<OnlineSocketAck<OnlineSubmitAnswerAck>>;
+  clearActiveMatch(): void;
   clearFeedback(): void;
   disconnect(): void;
 }
@@ -104,6 +121,7 @@ const INITIAL_ONLINE_STATE: OnlineState = {
   outgoingRequests: [],
   roomInvitations: [],
   activeRoom: null,
+  activeMatch: INITIAL_ONLINE_MATCH_STATE,
   notice: null,
   error: null,
 };
@@ -120,6 +138,7 @@ export function createOnlineStore(options?: {
   let socket: Socket | null = null;
   let bootstrapPromise: Promise<void> | null = null;
   const listeners = new Set<OnlineListener>();
+  const matchBridge = createOnlineMatchBridge();
 
   const setState = (updater: (prev: OnlineState) => OnlineState) => {
     const next = updater(state);
@@ -129,6 +148,10 @@ export function createOnlineStore(options?: {
       listener(state);
     }
   };
+
+  matchBridge.subscribe((activeMatch) => {
+    setState((prev) => (prev.activeMatch === activeMatch ? prev : { ...prev, activeMatch }));
+  });
 
   async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     const headers: Record<string, string> = {
@@ -187,6 +210,8 @@ export function createOnlineStore(options?: {
 
   function connectSocket(authToken: string): Promise<void> {
     if (socket) {
+      matchBridge.detachSocket();
+      socket.removeAllListeners();
       socket.disconnect();
       socket = null;
     }
@@ -200,6 +225,7 @@ export function createOnlineStore(options?: {
         timeout: 4000,
       });
       socket = client;
+      matchBridge.attachSocket(client);
 
       let settled = false;
       const finish = () => {
@@ -226,6 +252,7 @@ export function createOnlineStore(options?: {
       });
 
       client.on('disconnect', () => {
+        matchBridge.handleDisconnect();
         setState((prev) => ({
           ...prev,
           status: prev.user ? 'DISCONNECTED' : 'UNAVAILABLE',
@@ -250,6 +277,7 @@ export function createOnlineStore(options?: {
       });
 
       client.on('room:closed', (data: { reason?: string }) => {
+        matchBridge.handleRoomClosed();
         setState((prev) => ({
           ...prev,
           activeRoom: null,
@@ -489,7 +517,44 @@ export function createOnlineStore(options?: {
 
   async function leaveRoom(): Promise<void> {
     await emitSocketAck('room:leave');
+    matchBridge.handleRoomClosed();
     setState((prev) => ({ ...prev, activeRoom: null, error: null }));
+  }
+
+  async function startMatch(
+    roomId?: string,
+  ): Promise<OnlineSocketAck<{ match: OnlineStartMatchResult }>> {
+    const res = await matchBridge.startMatch(roomId ?? state.activeRoom?.roomId);
+    if (!res.ok) {
+      setState((prev) => ({ ...prev, error: res.error.message }));
+    } else {
+      setState((prev) => ({ ...prev, error: null }));
+    }
+    return res;
+  }
+
+  async function sendMatchInput(
+    input: PlayerInput,
+    options?: { readonly acknowledge?: boolean },
+  ): Promise<OnlineSocketAck<{ accepted: true }> | boolean> {
+    return matchBridge.sendInput(input, options);
+  }
+
+  async function submitMatchAnswer(
+    optionIndex: number,
+    checkpointIndex?: number,
+  ): Promise<OnlineSocketAck<OnlineSubmitAnswerAck>> {
+    const res = await matchBridge.submitAnswer(optionIndex, checkpointIndex);
+    if (!res.ok) {
+      setState((prev) => ({ ...prev, error: res.error.message }));
+    } else {
+      setState((prev) => ({ ...prev, error: null }));
+    }
+    return res;
+  }
+
+  function clearActiveMatch(): void {
+    matchBridge.reset();
   }
 
   function clearFeedback(): void {
@@ -497,8 +562,13 @@ export function createOnlineStore(options?: {
   }
 
   function disconnect(): void {
-    socket?.disconnect();
-    socket = null;
+    if (socket) {
+      matchBridge.detachSocket();
+      socket.removeAllListeners();
+      socket.disconnect();
+      socket = null;
+    }
+    matchBridge.reset();
     setState(() => INITIAL_ONLINE_STATE);
   }
 
@@ -520,6 +590,10 @@ export function createOnlineStore(options?: {
     setReady,
     setRoomDifficulty,
     leaveRoom,
+    startMatch,
+    sendMatchInput,
+    submitMatchAnswer,
+    clearActiveMatch,
     clearFeedback,
     disconnect,
   };
