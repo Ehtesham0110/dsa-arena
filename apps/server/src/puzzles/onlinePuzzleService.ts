@@ -1,6 +1,8 @@
 import {
   containsPrivateMatchSecrets,
   createInitialMatchState,
+  nextRandom,
+  normalizeSeed,
   selectMatchPuzzles,
   serializeOnlineMatchSnapshot,
   submitPuzzleAnswer,
@@ -54,8 +56,74 @@ export interface SubmitServerOnlineAnswerResult {
   readonly snapshots: ServerOnlineMatchSnapshots;
 }
 
+function deriveQuestionShuffleSeed(
+  puzzleSeed: number,
+  puzzleId: string,
+  checkpointIndex: number,
+): number {
+  let hash = normalizeSeed(puzzleSeed) ^ Math.imul(checkpointIndex + 1, 0x9e3779b1);
+  for (let i = 0; i < puzzleId.length; i += 1) {
+    hash = Math.imul(hash ^ puzzleId.charCodeAt(i), 0x01000193);
+  }
+  let state = (hash >>> 0) || 0x5f3759df;
+  // Warm up PRNG state so nearby seeds/IDs decouple cleanly across questions
+  for (let w = 0; w < 3; w += 1) {
+    state = nextRandom(state).rngState;
+  }
+  return state;
+}
+
 /**
- * Selects an authoritative puzzle sequence exclusively from the server-private pool.
+ * Deterministically shuffles a puzzle's options using Fisher-Yates seeded by
+ * `(puzzleSeed, checkpointIndex, puzzle.id)` and remaps `correctOptionIndex`.
+ * Returns a fresh PuzzleDefinition without mutating the source pool entry.
+ */
+export function shufflePuzzleOptions(
+  puzzle: PuzzleDefinition,
+  puzzleSeed: number,
+  checkpointIndex = 0,
+): PuzzleDefinition {
+  if (puzzle.options.length <= 1) {
+    return {
+      ...puzzle,
+      options: [...puzzle.options],
+    };
+  }
+
+  let rngState = deriveQuestionShuffleSeed(puzzleSeed, puzzle.id, checkpointIndex);
+  const indices = puzzle.options.map((_, idx) => idx);
+
+  for (let i = indices.length - 1; i > 0; i -= 1) {
+    const roll = nextRandom(rngState);
+    rngState = roll.rngState;
+    const j = Math.floor(roll.value * (i + 1));
+    const tmp = indices[i];
+    indices[i] = indices[j];
+    indices[j] = tmp;
+  }
+
+  const shuffledOptions = indices.map((origIdx) => puzzle.options[origIdx]);
+  const remappedCorrectIndex = indices.indexOf(puzzle.correctOptionIndex);
+
+  return {
+    ...puzzle,
+    options: shuffledOptions,
+    correctOptionIndex: remappedCorrectIndex,
+  };
+}
+
+function shuffleMatchPuzzles(
+  puzzles: readonly PuzzleDefinition[],
+  puzzleSeed: number,
+): readonly PuzzleDefinition[] {
+  return puzzles.map((puzzle, checkpointIndex) =>
+    shufflePuzzleOptions(puzzle, puzzleSeed, checkpointIndex),
+  );
+}
+
+/**
+ * Selects an authoritative puzzle sequence exclusively from the server-private pool
+ * with match-seeded shuffled answer options and remapped `correctOptionIndex`.
  */
 export function selectServerOnlinePuzzles(
   difficulty: Difficulty,
@@ -63,13 +131,17 @@ export function selectServerOnlinePuzzles(
   puzzleSeed: number,
   excludePuzzleIds: readonly string[] = [],
 ): { readonly puzzles: readonly PuzzleDefinition[]; readonly rngState: number } {
-  return selectMatchPuzzles(
+  const selection = selectMatchPuzzles(
     difficulty,
     checkpointCount,
     ONLINE_PUZZLE_POOL,
     puzzleSeed,
     excludePuzzleIds,
   );
+  return {
+    puzzles: shuffleMatchPuzzles(selection.puzzles, puzzleSeed),
+    rngState: selection.rngState,
+  };
 }
 
 /**
@@ -123,8 +195,16 @@ export function createServerOnlineMatch(
     puzzlePool: ONLINE_PUZZLE_POOL,
   });
 
+  const effectivePuzzleSeed =
+    options.puzzleSeed !== undefined && Number.isFinite(options.puzzleSeed)
+      ? normalizeSeed(options.puzzleSeed)
+      : baseState.seed;
+
+  const shuffledPuzzles = shuffleMatchPuzzles(baseState.puzzles, effectivePuzzleSeed);
+
   const state: MatchState = {
     ...baseState,
+    puzzles: shuffledPuzzles,
     players: {
       player1: options.player1Label
         ? { ...baseState.players.player1, label: options.player1Label }

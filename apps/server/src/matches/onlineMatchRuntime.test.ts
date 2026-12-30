@@ -705,14 +705,18 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     expect(badCp.ok).toBe(false);
     expect(badCp.error.code).toBe('WRONG_CHECKPOINT');
 
-    // Look up authoritative puzzle in server-only ONLINE_PUZZLE_POOL
+    // Look up authoritative puzzle in server-only ONLINE_PUZZLE_POOL and resolve shuffled option indexes
+    const activePrompt = p1AtCp.players.player1.activePuzzle!;
     const serverPuzzle = ONLINE_PUZZLE_POOL.find(
-      (p) => p.id === p1AtCp.players.player1.activePuzzle!.id,
+      (p) => p.id === activePrompt.id,
     )!;
     expect(serverPuzzle).toBeDefined();
-    const wrongChoices = serverPuzzle.options
+    const correctAnswerText = serverPuzzle.options[serverPuzzle.correctOptionIndex];
+    const shuffledCorrectIdx = activePrompt.options.indexOf(correctAnswerText);
+    expect(shuffledCorrectIdx).toBeGreaterThanOrEqual(0);
+    const wrongChoices = activePrompt.options
       .map((_, idx) => idx)
-      .filter((idx) => idx !== serverPuzzle.correctOptionIndex);
+      .filter((idx) => idx !== shuffledCorrectIdx);
     expect(wrongChoices.length).toBeGreaterThanOrEqual(3);
 
     // Submit wrong #1 & #2 together on same tick -> hearts drop 3 -> 2 -> 1 cleanly
@@ -751,7 +755,7 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
       const cooldownAck = await emitAck<{ ok: boolean; error: { code: string } }>(
         ctx.hostSock,
         'match:submit_answer',
-        { matchId, optionIndex: serverPuzzle.correctOptionIndex, checkpointIndex: 0 },
+        { matchId, optionIndex: shuffledCorrectIdx, checkpointIndex: 0 },
       );
       expect(cooldownAck.ok).toBe(false);
       expect(cooldownAck.error.code).toBe('COOLDOWN_ACTIVE');
@@ -866,17 +870,27 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     }
 
     const p1Snap = server.matchManager.getMatchSnapshotForUser(matchId, ctx.host.user.userId)!;
+    const p1Prompt = p1Snap.players.player1.activePuzzle!;
+    const p2Snap = server.matchManager.getMatchSnapshotForUser(matchId, ctx.guest.user.userId)!;
+    const p2Prompt = p2Snap.players.player2.activePuzzle!;
+    expect(p1Prompt.id).toBe(p2Prompt.id);
+    expect(p1Prompt.options).toEqual(p2Prompt.options);
+
     const serverPuzzle = ONLINE_PUZZLE_POOL.find(
-      (p) => p.id === p1Snap.players.player1.activePuzzle!.id,
+      (p) => p.id === p1Prompt.id,
     )!;
-    const wrongChoices = serverPuzzle.options
+    const shuffledCorrectIdx = p1Prompt.options.indexOf(
+      serverPuzzle.options[serverPuzzle.correctOptionIndex],
+    );
+    expect(shuffledCorrectIdx).toBeGreaterThanOrEqual(0);
+    const wrongChoices = p1Prompt.options
       .map((_, idx) => idx)
-      .filter((idx) => idx !== serverPuzzle.correctOptionIndex);
+      .filter((idx) => idx !== shuffledCorrectIdx);
 
     // P1 submits the real answer -> unlocks Gate 0 cleanly
     await emitAck(ctx.hostSock, 'match:submit_answer', {
       matchId,
-      optionIndex: serverPuzzle.correctOptionIndex,
+      optionIndex: shuffledCorrectIdx,
       checkpointIndex: 0,
     });
     server.matchManager.stepFixedTick(matchId);

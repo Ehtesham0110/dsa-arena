@@ -369,9 +369,12 @@ describe('Milestone 4.7.6: Online Rematch & Match Lifecycle', () => {
     expect(p2SnapAtGate.players.player2.status).toBe('AT_CHECKPOINT');
     const puzzle = p2SnapAtGate.players.player2.activePuzzle!;
     const puzzleDef = ONLINE_PUZZLE_POOL.find((p) => p.id === puzzle.id)!;
+    const shuffledCorrectIdx = puzzle.options.indexOf(
+      puzzleDef.options[puzzleDef.correctOptionIndex],
+    );
     const wrongChoices = puzzle.options
       .map((_, i) => i)
-      .filter((i) => i !== puzzleDef.correctOptionIndex);
+      .filter((i) => i !== shuffledCorrectIdx);
 
     for (let r = 0; r < 2; r += 1) {
       await emitAck(p2Sock, 'match:submit_answer', {
@@ -601,9 +604,12 @@ describe('Milestone 4.7.6: Online Rematch & Match Lifecycle', () => {
       expect(snapAtGate.players[targetSlot].status).toBe('AT_CHECKPOINT');
       const puzzle = snapAtGate.players[targetSlot].activePuzzle!;
       const def = ONLINE_PUZZLE_POOL.find((p) => p.id === puzzle.id)!;
+      const shuffledCorrectIdx = puzzle.options.indexOf(
+        def.options[def.correctOptionIndex],
+      );
       const wrongChoices = puzzle.options
         .map((_, i) => i)
-        .filter((i) => i !== def.correctOptionIndex);
+        .filter((i) => i !== shuffledCorrectIdx);
 
       for (let r = 0; r < 2; r += 1) {
         manager.submitAnswer(
@@ -667,9 +673,10 @@ describe('Milestone 4.7.6: Online Rematch & Match Lifecycle', () => {
     }
     const g3 = manager.getMatchSnapshotForUser(started3Id, 'u2')!.players.player2.activePuzzle!;
     const def3 = ONLINE_PUZZLE_POOL.find((p) => p.id === g3.id)!;
+    const shuffledCorrect3 = g3.options.indexOf(def3.options[def3.correctOptionIndex]);
     const wrongChoices3 = g3.options
       .map((_, i) => i)
-      .filter((i) => i !== def3.correctOptionIndex);
+      .filter((i) => i !== shuffledCorrect3);
     for (let r = 0; r < 2; r += 1) {
       manager.submitAnswer(
         'u2',

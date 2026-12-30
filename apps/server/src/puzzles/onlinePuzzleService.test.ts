@@ -245,4 +245,164 @@ describe('M4.7.2 Security Isolation: Server-Private Online Puzzle Pool & Validat
     // Guard flags disclosures if caller claims an active-match check
     expect(containsPrivateMatchSecrets(finishedSnap)).toBe(true);
   });
+
+  it('Phase 2: shuffles online options fairly, remaps correct answer, keeps option order stable per match, and randomizes across rematches', () => {
+    const setupA = createServerOnlineMatch({
+      matchId: 'srv-shuffle-a',
+      difficulty: 'medium',
+      trackSeed: 303,
+      puzzleSeed: 1001,
+    });
+    const setupB = createServerOnlineMatch({
+      matchId: 'srv-shuffle-b',
+      difficulty: 'medium',
+      trackSeed: 303,
+      puzzleSeed: 2025,
+    });
+
+    // 1. All options preserved exactly once, correct answer text remapped accurately
+    for (const [cpIdx, shuffled] of setupA.state.puzzles.entries()) {
+      const original = ONLINE_PUZZLE_POOL.find((p) => p.id === shuffled.id)!;
+      expect(original).toBeDefined();
+      expect(shuffled.question).toBe(original.question);
+      expect(shuffled.difficulty).toBe(original.difficulty);
+      expect(shuffled.explanation).toBe(original.explanation);
+      expect(shuffled.options).toHaveLength(original.options.length);
+      expect([...shuffled.options].sort()).toEqual([...original.options].sort());
+      expect(shuffled.options[shuffled.correctOptionIndex]).toBe(
+        original.options[original.correctOptionIndex],
+      );
+
+      // Snapshot never exposes correctOptionIndex before finish
+      expect(
+        containsPrivateMatchSecrets(
+          serializeSafeViewerSnapshot(setupA.state, {
+            matchId: 'srv-shuffle-a',
+            tick: cpIdx,
+            viewerPlayerId: 'player1',
+          }),
+        ),
+      ).toBe(false);
+    }
+
+    // 2. Both players receive identical shuffled option order when reaching the same checkpoint
+    let state: MatchState = {
+      ...setupA.state,
+      players: {
+        player1: { ...setupA.state.players.player1, status: 'AT_CHECKPOINT', currentCheckpointIndex: 0 },
+        player2: { ...setupA.state.players.player2, status: 'AT_CHECKPOINT', currentCheckpointIndex: 0 },
+      },
+    };
+    const p1Snap1 = serializeSafeViewerSnapshot(state, {
+      matchId: 'srv-shuffle-a',
+      tick: 10,
+      viewerPlayerId: 'player1',
+    });
+    const p2Snap1 = serializeSafeViewerSnapshot(state, {
+      matchId: 'srv-shuffle-a',
+      tick: 10,
+      viewerPlayerId: 'player2',
+    });
+    expect(p1Snap1.players.player1.activePuzzle).toEqual(p2Snap1.players.player2.activePuzzle);
+    expect(p1Snap1.players.player1.activePuzzle).not.toBeNull();
+    expect(JSON.stringify(p1Snap1)).not.toContain('correctOptionIndex');
+
+    // 3. Repeated requests for the same active question do not reshuffle it
+    const p1Snap2 = serializeSafeViewerSnapshot(state, {
+      matchId: 'srv-shuffle-a',
+      tick: 25,
+      viewerPlayerId: 'player1',
+    });
+    expect(p1Snap2.players.player1.activePuzzle?.options).toEqual(
+      p1Snap1.players.player1.activePuzzle?.options,
+    );
+
+    // 4. Server validates against the shuffled correctOptionIndex and rejects original index when moved
+    const movedSetup = Array.from({ length: 20 }, (_, idx) =>
+      createServerOnlineMatch({
+        matchId: `srv-moved-${idx}`,
+        difficulty: 'medium',
+        trackSeed: 400 + idx,
+        puzzleSeed: 7000 + idx * 17,
+      }),
+    ).find((s) => {
+      const p = s.state.puzzles[0];
+      const orig = ONLINE_PUZZLE_POOL.find((o) => o.id === p.id)!;
+      return p.correctOptionIndex !== orig.correctOptionIndex;
+    })!;
+    expect(movedSetup).toBeDefined();
+
+    let movedState: MatchState = {
+      ...movedSetup.state,
+      players: {
+        player1: { ...movedSetup.state.players.player1, status: 'AT_CHECKPOINT', currentCheckpointIndex: 0 },
+        player2: movedSetup.state.players.player2,
+      },
+    };
+    const activePuzzle = movedState.puzzles[0];
+    const originalPuzzle = ONLINE_PUZZLE_POOL.find((p) => p.id === activePuzzle.id)!;
+    expect(activePuzzle.correctOptionIndex).not.toBe(originalPuzzle.correctOptionIndex);
+
+    // Submitting original unshuffled index must be rejected as incorrect
+    const origIdxRes = submitServerOnlineAnswer(movedState, {
+      matchId: 'srv-moved-check',
+      tick: 11,
+      playerId: 'player1',
+      optionIndex: originalPuzzle.correctOptionIndex,
+    });
+    expect(origIdxRes.result.accepted).toBe(true);
+    expect(origIdxRes.result.correct).toBe(false);
+    expect(origIdxRes.state.players.player1.hearts).toBe(2);
+
+    // Wait out 0.75s cooldown & reject invalid index (>= options.length or < 0)
+    movedState = origIdxRes.state;
+    for (let i = 0; i < 16; i += 1) {
+      movedState = stepSimulation(movedState, {}, 0.05);
+    }
+    const invalidRes = submitServerOnlineAnswer(movedState, {
+      matchId: 'srv-moved-check',
+      tick: 28,
+      playerId: 'player1',
+      optionIndex: 99,
+    });
+    expect(invalidRes.result.accepted).toBe(false);
+    expect(invalidRes.result.reason).toBe('INVALID_OPTION');
+
+    const rightRes = submitServerOnlineAnswer(movedState, {
+      matchId: 'srv-moved-check',
+      tick: 29,
+      playerId: 'player1',
+      optionIndex: activePuzzle.correctOptionIndex,
+    });
+    expect(rightRes.result.accepted).toBe(true);
+    expect(rightRes.result.correct).toBe(true);
+    expect(rightRes.result.unlockedCheckpointIndex).toBe(0);
+    expect(activePuzzle.options[activePuzzle.correctOptionIndex]).toBe(
+      originalPuzzle.options[originalPuzzle.correctOptionIndex],
+    );
+
+    // 5. Across questions & seeds, all 4 answer positions (0, 1, 2, 3) occur naturally (never stuck on 0/1)
+    const observedCorrectIndexes = new Set<number>();
+    const perPuzzleOrders = new Map<string, Set<string>>();
+    for (let seed = 1; seed <= 30; seed += 1) {
+      const sel = selectServerOnlinePuzzles('medium', 5, seed * 97 + 13);
+      for (const p of sel.puzzles) {
+        observedCorrectIndexes.add(p.correctOptionIndex);
+        const orders = perPuzzleOrders.get(p.id) ?? new Set<string>();
+        orders.add(JSON.stringify(p.options));
+        perPuzzleOrders.set(p.id, orders);
+      }
+    }
+    expect(observedCorrectIndexes).toEqual(new Set([0, 1, 2, 3]));
+    expect([...perPuzzleOrders.values()].some((set) => set.size > 1)).toBe(true);
+
+    // 6. Rematch setup (different puzzleSeed) can produce fresh option orders for the same puzzle pool
+    const sameQuestionRematch = Array.from({ length: 12 }, (_, idx) =>
+      selectServerOnlinePuzzles('medium', 5, 5000 + idx * 31).puzzles,
+    );
+    const firstSignature = JSON.stringify(setupB.state.puzzles.map((p) => p.options));
+    expect(
+      sameQuestionRematch.some((list) => JSON.stringify(list.map((p) => p.options)) !== firstSignature),
+    ).toBe(true);
+  });
 });
