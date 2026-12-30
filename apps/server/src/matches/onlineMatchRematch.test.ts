@@ -701,6 +701,56 @@ describe('Milestone 4.7.6: Online Rematch & Match Lifecycle', () => {
     expect(emittedRematch[emittedRematch.length - 1].status).toBe('CANCELLED');
     expect(emittedRematch[emittedRematch.length - 1].reason).toBe('PLAYER_DISCONNECTED');
 
+    // Consecutive rematches in a room track recent exclusions and avoid repeats across 4 matches
+    const roomSeq = makeRoom('u1', 'u2');
+    const seenGateIds: string[] = [];
+    let lastMatchId = '';
+    for (let cycle = 0; cycle < 4; cycle += 1) {
+      const m =
+        cycle === 0
+          ? manager.startMatchForRoom(roomSeq, 'u1', roomSeq.roomId, {
+              player1: 's1',
+              player2: 's2',
+            })
+          : manager.respondToRematch(roomSeq, 'u2', seenGateIds.length > 0 ? lastMatchId : '', 'ACCEPT').startedMatch!;
+      lastMatchId = m.matchId;
+      const initPayload = emittedInit[emittedInit.length - 1];
+      const trackSeq = createTrackConfig({
+        checkpointCount: 5,
+        seed: initPayload.trackSeed,
+        courseProfile: initPayload.courseProfile,
+        difficulty: initPayload.difficulty,
+      });
+      let seq = 0;
+      for (let t = 0; t < 500; t += 1) {
+        nowMs += 34;
+        const snap = manager.getMatchSnapshotForUser(m.matchId, 'u2')!;
+        if (snap.players.player2.status === 'AT_CHECKPOINT') break;
+        seq += 1;
+        manager.submitPlayerInput('u2', { matchId: m.matchId, seq, input: buildClientCourseInput(snap, trackSeq, 'player2') }, 's2');
+        manager.stepFixedTick(m.matchId);
+      }
+      const gateSnap = manager.getMatchSnapshotForUser(m.matchId, 'u2')!;
+      seenGateIds.push(gateSnap.players.player2.activePuzzle!.id);
+      const pDef = ONLINE_PUZZLE_POOL.find((p) => p.id === gateSnap.players.player2.activePuzzle!.id)!;
+      const correct = gateSnap.players.player2.activePuzzle!.options.indexOf(pDef.options[pDef.correctOptionIndex]);
+      const wrongs = [0, 1, 2, 3].filter((idx) => idx !== correct);
+      for (let r = 0; r < 2; r += 1) {
+        manager.submitAnswer('u2', { matchId: m.matchId, optionIndex: wrongs[r], checkpointIndex: 0 }, 's2');
+        manager.stepFixedTick(m.matchId);
+        for (let t = 0; t < 24; t += 1) {
+          nowMs += 34;
+          manager.stepFixedTick(m.matchId);
+        }
+      }
+      manager.submitAnswer('u2', { matchId: m.matchId, optionIndex: wrongs[2], checkpointIndex: 0 }, 's2');
+      manager.stepFixedTick(m.matchId);
+      if (cycle < 3) {
+        manager.requestRematch(roomSeq, 'u1', m.matchId);
+      }
+    }
+    expect(new Set(seenGateIds).size).toBe(4);
+
     manager.clear();
     expect(manager.getRematchStatusForRoom(room.roomId)).toBeNull();
   });

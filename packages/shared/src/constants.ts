@@ -53,6 +53,8 @@ export const PUZZLE_CATEGORY_LABELS: Readonly<Record<PuzzleCategory, string>> = 
 
 export const DSA_TOPICS = [
   'Arrays',
+  'Strings',
+  'Hashing',
   'Linked Lists',
   'Stacks and Queues',
   'Trees',
@@ -62,7 +64,9 @@ export const DSA_TOPICS = [
   'Sorting',
   'Searching',
   'Recursion',
+  'Backtracking',
   'Two Pointers',
+  'Greedy Algorithms',
   'Dynamic Programming',
   'Bit Manipulation',
   'Loops & Conditionals',

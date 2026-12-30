@@ -41,6 +41,7 @@ const ANSWER_RATE_WINDOW_MS = 5000;
 const MAX_CATCHUP_TICKS_PER_PUMP = 10;
 const LOOP_POLL_INTERVAL_MS = 15;
 const MAX_RECENT_FINISHED_IDS = 256;
+const MAX_ROOM_RECENT_PUZZLE_IDS = 25;
 
 export type MatchLifecyclePhase = 'COUNTDOWN' | 'RUNNING' | 'FINISHED';
 
@@ -309,6 +310,7 @@ export class OnlineMatchManager {
   private readonly matchIdByUserId = new Map<string, string>();
   private readonly finishedMatchIds = new Set<string>();
   private readonly completedMatchByRoomId = new Map<string, CompletedRoomMatchMeta>();
+  private readonly recentPuzzleIdsByRoomId = new Map<string, readonly string[]>();
   private readonly rematchByRoomId = new Map<string, ActiveRematchSession>();
   private readonly now: () => number;
   private readonly countdownMs: number;
@@ -486,13 +488,16 @@ export class OnlineMatchManager {
     const racingStartMs = createdAtMs + this.countdownMs;
     const initialPhase: MatchLifecyclePhase = this.countdownMs === 0 ? 'RUNNING' : 'COUNTDOWN';
 
+    const excludePuzzleIds =
+      rematchOverrides?.excludePuzzleIds ?? this.recentPuzzleIdsByRoomId.get(room.roomId);
+
     const setup = createServerOnlineMatch({
       matchId,
       difficulty: room.difficulty,
       trackSeed,
       puzzleSeed,
       courseProfile: ONLINE_COURSE_PROFILE,
-      excludePuzzleIds: rematchOverrides?.excludePuzzleIds,
+      excludePuzzleIds,
       player1Label: p1.username,
       player2Label: p2.username,
     });
@@ -1173,6 +1178,7 @@ export class OnlineMatchManager {
   cleanupRoomMatch(roomId: string): boolean {
     this.clearRematchSession(roomId);
     this.completedMatchByRoomId.delete(roomId);
+    this.recentPuzzleIdsByRoomId.delete(roomId);
     const matchId = this.matchIdByRoomId.get(roomId);
     if (!matchId) {
       return false;
@@ -1191,6 +1197,7 @@ export class OnlineMatchManager {
       this.clearRematchSession(roomId);
     }
     this.completedMatchByRoomId.clear();
+    this.recentPuzzleIdsByRoomId.clear();
     for (const match of [...this.matchesById.values()]) {
       this.destroyMatchRuntime(match);
     }
@@ -1557,12 +1564,19 @@ export class OnlineMatchManager {
       this.completedMatchByRoomId.delete(match.roomId);
     } else {
       this.clearRematchSession(match.roomId);
+      const currentIds = match.state.puzzles.map((p) => p.id);
+      const priorIds = this.recentPuzzleIdsByRoomId.get(match.roomId) ?? [];
+      const mergedRecent = [
+        ...priorIds.filter((id) => !currentIds.includes(id)),
+        ...currentIds,
+      ].slice(-MAX_ROOM_RECENT_PUZZLE_IDS);
+      this.recentPuzzleIdsByRoomId.set(match.roomId, mergedRecent);
       this.completedMatchByRoomId.set(match.roomId, {
         roomId: match.roomId,
         previousMatchId: match.matchId,
         previousTrackSeed: match.state.seed,
         previousPuzzleSeed: match.puzzleSeed,
-        previousPuzzleIds: match.state.puzzles.map((p) => p.id),
+        previousPuzzleIds: mergedRecent,
         participants: players,
       });
     }

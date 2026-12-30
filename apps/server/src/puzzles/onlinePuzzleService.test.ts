@@ -21,29 +21,49 @@ import {
 } from './onlinePuzzleService';
 
 describe('M4.7.2 Security Isolation: Server-Private Online Puzzle Pool & Validation', () => {
-  it('validates all 31 server-private ONLINE_PUZZLE_POOL puzzles strictly with canonical topics and 15-slot coverage', () => {
-    expect(ONLINE_PUZZLE_POOL).toHaveLength(31);
+  it('validates all 150 server-private ONLINE_PUZZLE_POOL puzzles strictly with canonical topics and 10/12/8 per-category coverage', () => {
+    expect(ONLINE_PUZZLE_POOL).toHaveLength(150);
 
     const validation = validateServerOnlinePuzzleBank();
     expect(validation.valid).toBe(true);
     expect(validation.errors).toEqual([]);
 
+    const difficultyCounts: Record<string, number> = {};
     const slotCounts = new Map<string, number>();
+    const topicCounts = new Map<string, number>();
     for (const puzzle of ONLINE_PUZZLE_POOL) {
       expect(isCanonicalDsaTopic(puzzle.topic)).toBe(true);
       expect(DSA_TOPICS).toContain(puzzle.topic);
+      expect(puzzle.options).toHaveLength(4);
+      expect(puzzle.explanation.trim().length).toBeGreaterThan(15);
+      difficultyCounts[puzzle.difficulty] = (difficultyCounts[puzzle.difficulty] ?? 0) + 1;
+      topicCounts.set(puzzle.topic, (topicCounts.get(puzzle.topic) ?? 0) + 1);
       const slot = `${puzzle.category}:${puzzle.difficulty}`;
       slotCounts.set(slot, (slotCounts.get(slot) ?? 0) + 1);
     }
+
+    expect(difficultyCounts).toEqual({ easy: 50, medium: 60, hard: 40 });
     expect(slotCounts.size).toBe(15);
-    for (const [, count] of slotCounts) {
-      expect(count).toBeGreaterThanOrEqual(2);
+    for (const category of [
+      'CODE_TRACING',
+      'DATA_STRUCTURES',
+      'DEBUGGING',
+      'ALGORITHM_TRACING',
+      'COMPLEXITY',
+    ] as const) {
+      expect(slotCounts.get(`${category}:easy`)).toBe(10);
+      expect(slotCounts.get(`${category}:medium`)).toBe(12);
+      expect(slotCounts.get(`${category}:hard`)).toBe(8);
+    }
+
+    for (const requiredTopic of ['Strings', 'Hashing', 'Backtracking', 'Greedy Algorithms']) {
+      expect(topicCounts.get(requiredTopic) ?? 0).toBeGreaterThanOrEqual(4);
     }
 
     const byId = new Map(ONLINE_PUZZLE_POOL.map((p) => [p.id, p]));
     expect(byId.get('srv-trace-easy-queue-sim')?.topic).toBe('Stacks and Queues');
-    expect(byId.get('srv-ds-easy-bst-height')?.topic).toBe('Trees');
-    expect(byId.get('srv-algo-med-dfs-postorder')?.topic).toBe('Graphs');
+    expect(byId.get('srv-ds-easy-bst-max')?.topic).toBe('Trees');
+    expect(byId.get('srv-algo-easy-topo-first')?.topic).toBe('Graphs');
   });
 
   it('keeps all ONLINE_PUZZLE_POOL IDs, questions, and explanations completely disjoint from frontend OFFLINE_AI_PUZZLES', async () => {
@@ -404,5 +424,53 @@ describe('M4.7.2 Security Isolation: Server-Private Online Puzzle Pool & Validat
     expect(
       sameQuestionRematch.some((list) => JSON.stringify(list.map((p) => p.options)) !== firstSignature),
     ).toBe(true);
+  });
+
+  it('Phase 2.3A: selects valid sequences for Easy, Medium, and Hard, avoids repeats across consecutive rematches, and falls back cleanly when history exceeds pool slots', () => {
+    for (const diff of ['easy', 'medium', 'hard'] as const) {
+      const sel = selectServerOnlinePuzzles(diff, 5, 4242);
+      expect(sel.puzzles).toHaveLength(5);
+      expect(new Set(sel.puzzles.map((p) => p.id)).size).toBe(5);
+      expect(sel.puzzles.map((p) => p.category)).toEqual([
+        'CODE_TRACING',
+        'DATA_STRUCTURES',
+        'DEBUGGING',
+        'ALGORITHM_TRACING',
+        'COMPLEXITY',
+      ]);
+      const expectedTiers =
+        diff === 'easy'
+          ? ['easy', 'easy', 'medium', 'medium', 'hard']
+          : diff === 'medium'
+            ? ['easy', 'medium', 'medium', 'hard', 'hard']
+            : ['medium', 'medium', 'hard', 'hard', 'hard'];
+      expect(sel.puzzles.map((p) => p.difficulty)).toEqual(expectedTiers);
+    }
+
+    // 6 consecutive matches (initial + 5 rematches) with accumulating exclusions avoid repeats completely
+    const seenAcrossRematches = new Set<string>();
+    const excluded: string[] = [];
+    for (let round = 0; round < 6; round += 1) {
+      const sel = selectServerOnlinePuzzles('medium', 5, 9000 + round * 131, excluded);
+      for (const puzzle of sel.puzzles) {
+        expect(seenAcrossRematches.has(puzzle.id)).toBe(false);
+        seenAcrossRematches.add(puzzle.id);
+        excluded.push(puzzle.id);
+      }
+    }
+    expect(seenAcrossRematches.size).toBe(30);
+
+    // Exhausting an entire (category, difficulty) slot gracefully falls back to valid questions in that slot
+    const allIds = ONLINE_PUZZLE_POOL.map((p) => p.id);
+    const exhaustedFallback = selectServerOnlinePuzzles('hard', 5, 7777, allIds);
+    expect(exhaustedFallback.puzzles).toHaveLength(5);
+    expect(new Set(exhaustedFallback.puzzles.map((p) => p.id)).size).toBe(5);
+    expect(exhaustedFallback.puzzles.map((p) => p.difficulty)).toEqual([
+      'medium',
+      'medium',
+      'hard',
+      'hard',
+      'hard',
+    ]);
   });
 });
