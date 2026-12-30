@@ -86,13 +86,30 @@ function getSafeStorage(explicit?: StorageLike | null): StorageLike | null {
   }
 }
 
+class ApiHttpError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 function loadStoredSession(storage: StorageLike | null): StoredSession | null {
   if (!storage) return null;
   try {
     const raw = storage.getItem(ONLINE_SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredSession>;
-    if (typeof parsed.token === 'string' && typeof parsed.userId === 'string') {
+    if (
+      typeof parsed.token === 'string' &&
+      parsed.token.length > 0 &&
+      typeof parsed.userId === 'string' &&
+      parsed.userId.length > 0
+    ) {
       return { token: parsed.token, userId: parsed.userId };
     }
     return null;
@@ -105,6 +122,19 @@ function saveStoredSession(storage: StorageLike | null, session: StoredSession):
   if (!storage) return;
   try {
     storage.setItem(ONLINE_SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage failures safely
+  }
+}
+
+function clearStoredSession(storage: StorageLike | null): void {
+  if (!storage) return;
+  try {
+    if (typeof storage.removeItem === 'function') {
+      storage.removeItem(ONLINE_SESSION_STORAGE_KEY);
+    } else {
+      storage.setItem(ONLINE_SESSION_STORAGE_KEY, '');
+    }
   } catch {
     // Ignore storage failures safely
   }
@@ -132,9 +162,13 @@ const INITIAL_ONLINE_STATE: OnlineState = {
 export function createOnlineStore(options?: {
   readonly serverUrl?: string;
   readonly storage?: StorageLike | null;
+  readonly fetchImpl?: typeof fetch;
+  readonly socketFactory?: (serverUrl: string, socketOptions: Record<string, unknown>) => Socket;
+  readonly requestTimeoutMs?: number;
 }): OnlineStore {
   const serverUrl = (options?.serverUrl ?? resolveDefaultServerUrl()).replace(/\/+$/, '');
   const storage = getSafeStorage(options?.storage);
+  const requestTimeoutMs = Math.max(10, options?.requestTimeoutMs ?? 8000);
 
   let state: OnlineState = INITIAL_ONLINE_STATE;
   let token: string | null = loadStoredSession(storage)?.token ?? null;
@@ -218,14 +252,42 @@ export function createOnlineStore(options?: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...((init.headers as Record<string, string> | undefined) ?? {}),
     };
-    const res = await fetch(`${serverUrl}${path}`, { ...init, headers });
-    const json = (await res.json().catch(() => ({}))) as {
-      error?: { code?: string; message?: string };
-    } & T;
-    if (!res.ok) {
-      throw new Error(json.error?.message || `Request failed (${res.status})`);
+    const fetchFn = options?.fetchImpl ?? globalThis.fetch;
+    const controller =
+      typeof AbortController !== 'undefined' && !init.signal
+        ? new AbortController()
+        : null;
+    const timeoutId = controller
+      ? setTimeout(() => {
+          controller.abort();
+        }, requestTimeoutMs)
+      : null;
+    if (timeoutId && typeof timeoutId === 'object' && 'unref' in timeoutId) {
+      (timeoutId as { unref?: () => void }).unref?.();
     }
-    return json;
+
+    try {
+      const res = await fetchFn(`${serverUrl}${path}`, {
+        ...init,
+        headers,
+        signal: init.signal ?? controller?.signal,
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: { code?: string; message?: string };
+      } & T;
+      if (!res.ok) {
+        throw new ApiHttpError(
+          res.status,
+          json.error?.message || `Request failed (${res.status})`,
+          json.error?.code,
+        );
+      }
+      return json;
+    } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
+    }
   }
 
   function emitSocketAck<T>(event: string, payload?: unknown): Promise<SocketAck<T>> {
@@ -276,7 +338,7 @@ export function createOnlineStore(options?: {
     }
 
     return new Promise((resolve) => {
-      const client = io(serverUrl, {
+      const socketOptions = {
         auth: { token: authToken },
         transports: ['websocket', 'polling'],
         reconnection: true,
@@ -284,7 +346,10 @@ export function createOnlineStore(options?: {
         reconnectionDelay: 1000,
         reconnectionDelayMax: 3000,
         timeout: 4000,
-      });
+      };
+      const client = options?.socketFactory
+        ? options.socketFactory(serverUrl, socketOptions)
+        : io(serverUrl, socketOptions);
       socket = client;
       matchBridge.attachSocket(client);
 
@@ -390,7 +455,11 @@ export function createOnlineStore(options?: {
         });
       });
 
-      client.on('room:closed', (data: { reason?: string }) => {
+      client.on('room:closed', (data: { roomId?: string; reason?: string }) => {
+        const currentRoomId = state.activeRoom?.roomId ?? matchBridge.getState().roomId;
+        if (data.roomId && currentRoomId && currentRoomId !== data.roomId) {
+          return;
+        }
         matchBridge.handleRoomClosed();
         setState((prev) => ({
           ...prev,
@@ -444,8 +513,15 @@ export function createOnlineStore(options?: {
           try {
             const me = await apiFetch<{ user: OnlineUserProfile }>('/api/auth/me');
             user = me.user;
-          } catch {
+          } catch (err) {
+            const isExplicitUnauthorized =
+              err instanceof ApiHttpError && err.status === 401;
+            if (!isExplicitUnauthorized) {
+              // Preserve existing stored token across temporary outages, timeouts, and 5xx errors
+              throw err;
+            }
             token = null;
+            clearStoredSession(storage);
           }
         }
 
@@ -459,8 +535,15 @@ export function createOnlineStore(options?: {
                 body: JSON.stringify(initialProfile ?? {}),
               },
             );
-          } catch {
-            // If desired local default username (e.g. RUNNER_01) is already taken online, allocate unique handle
+          } catch (err) {
+            const isUsernameTaken =
+              err instanceof ApiHttpError &&
+              (err.status === 409 || err.code === 'USERNAME_TAKEN') &&
+              Boolean(initialProfile?.username);
+            if (!isUsernameTaken) {
+              throw err;
+            }
+            // Only allocate a unique handle if the requested username is already taken
             created = await apiFetch<{ token: string; user: OnlineUserProfile }>(
               '/api/auth/guest',
               {

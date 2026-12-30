@@ -1145,6 +1145,31 @@ export class OnlineMatchManager {
     return this.rematchByRoomId.get(roomId)?.status ?? null;
   }
 
+  forfeitMatchByLeave(roomId: string, leavingUserId: string): boolean {
+    const matchId = this.matchIdByRoomId.get(roomId);
+    if (!matchId) {
+      return false;
+    }
+    const match = this.matchesById.get(matchId);
+    if (!match || match.phase === 'FINISHED') {
+      return false;
+    }
+    const leavingSlot = this.resolveSlotForUser(match, leavingUserId);
+    if (!leavingSlot) {
+      return false;
+    }
+
+    const winnerId: PlayerId = leavingSlot === 'player1' ? 'player2' : 'player1';
+    match.state = {
+      ...match.state,
+      status: 'FINISHED',
+      finishReason: 'DISCONNECT_FORFEIT',
+      winnerId,
+    };
+    this.finishMatch(match, this.now(), true);
+    return true;
+  }
+
   cleanupRoomMatch(roomId: string): boolean {
     this.clearRematchSession(roomId);
     this.completedMatchByRoomId.delete(roomId);

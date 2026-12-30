@@ -931,7 +931,8 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
     expect(server.matchManager.hasActiveMatchForRoom(ctx.roomId)).toBe(true);
     expect(server.matchManager.getActiveMatchCount()).toBe(1);
 
-    // Host leaves explicitly -> room closes and cleans up match runtime cleanly
+    // Host leaves explicitly -> room closes, awards forfeit finish, and cleans up match runtime cleanly
+    const finishedPromise = waitForEvent<MatchFinishedPayload>(ctx.guestSock, 'match:finished');
     const closedPromise = waitForEvent<{ roomId: string; reason: string }>(
       ctx.guestSock,
       'room:closed',
@@ -941,19 +942,21 @@ describe('Milestone 4.7.3: Server-Authoritative Online 1v1 Match Runtime & Socke
       'room:leave',
     );
     expect(leaveAck.ok).toBe(true);
-    const closed = await closedPromise;
+    const [finished, closed] = await Promise.all([finishedPromise, closedPromise]);
+    expect(finished.finishReason).toBe('DISCONNECT_FORFEIT');
+    expect(finished.winnerId).toBe('player2');
     expect(closed.roomId).toBe(ctx.roomId);
     expect(server.matchManager.hasActiveMatchForRoom(ctx.roomId)).toBe(false);
     expect(server.matchManager.getActiveMatchCount()).toBe(0);
 
-    // Further submissions against cleaned-up match are rejected
+    // Further submissions against forfeited/finished match are rejected
     const afterClose = await emitAck<{ ok: boolean; error: { code: string } }>(
       ctx.guestSock,
       'match:input',
       { matchId: startAck.match.matchId, seq: 1, input: IDLE_INPUT },
     );
     expect(afterClose.ok).toBe(false);
-    expect(afterClose.error.code).toBe('MATCH_NOT_FOUND');
+    expect(afterClose.error.code).toBe('MATCH_FINISHED');
   });
 
   it('drives real interval 30Hz ticks and 20Hz snapshots when autoScheduleLoops is enabled and clears timers cleanly', async () => {
