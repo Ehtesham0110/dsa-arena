@@ -258,4 +258,34 @@ describe('Milestone 4.4C: Procedural Web Audio SFX Engine & Controls', () => {
     expect(mutedHtml).toContain('Muted');
     soundEngine.setMuted(false);
   });
+
+  it('emits countdown_tick on 3-2-1 steps and countdown_go when countdown hits zero', () => {
+    const timed = createMatchStore({
+      player2Mode: 'AUTO_RIVAL',
+      puzzlePool: POOL,
+      countdownSeconds: 3,
+      seed: 12,
+    });
+    const ui3 = timed.getUiSnapshot();
+    for (let i = 0; i < 20; i += 1) {
+      timed.step(0.05);
+    }
+    const ui2 = timed.getUiSnapshot();
+    expect(Math.ceil(ui2.countdownRemainingSeconds)).toBe(2);
+    expect(collectUiMatchAudioEvents(ui3, ui2)).toEqual(['countdown_tick']);
+
+    for (let i = 0; i < 20; i += 1) {
+      timed.step(0.05);
+    }
+    const ui1 = timed.getUiSnapshot();
+    expect(Math.ceil(ui1.countdownRemainingSeconds)).toBe(1);
+    expect(collectUiMatchAudioEvents(ui2, ui1)).toEqual(['countdown_tick']);
+
+    for (let i = 0; i < 20; i += 1) {
+      timed.step(0.05);
+    }
+    const uiGo = timed.getUiSnapshot();
+    expect(uiGo.countdownRemainingSeconds).toBe(0);
+    expect(collectUiMatchAudioEvents(ui1, uiGo)).toEqual(['countdown_go']);
+  });
 });

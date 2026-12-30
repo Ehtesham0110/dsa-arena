@@ -67,7 +67,7 @@ export function App() {
         if (lastLaunchedOnlineMatchIdRef.current !== activeMatch.matchId) {
           lastLaunchedOnlineMatchIdRef.current = activeMatch.matchId;
           soundEngine.unlockFromGesture();
-          soundEngine.play('race_start');
+          soundEngine.play(activeMatch.phase === 'COUNTDOWN' ? 'countdown_tick' : 'race_start');
         }
         if (screenRef.current !== 'RACE') {
           setScreen('RACE');
@@ -193,9 +193,10 @@ export function App() {
       puzzlePool: OFFLINE_AI_PUZZLES,
       localPlayerId,
       courseProfile,
+      countdownSeconds: 3,
     });
     soundEngine.unlockFromGesture();
-    soundEngine.play('race_start');
+    soundEngine.play('countdown_tick');
     setScreen('RACE');
   };
 

@@ -4,6 +4,8 @@ import type { MatchRenderSnapshot, MatchUiSnapshot } from '../bridge/matchStore'
 
 export type SoundEffectId =
   | 'race_start'
+  | 'countdown_tick'
+  | 'countdown_go'
   | 'jump'
   | 'land'
   | 'slide'
@@ -77,6 +79,13 @@ const SFX_RECIPES: Readonly<Record<SoundEffectId, readonly ToneStep[]>> = {
     { freqStart: 440, freqEnd: 440, duration: 0.08, delay: 0, type: 'triangle', peakGain: 0.08 },
     { freqStart: 554.37, freqEnd: 554.37, duration: 0.08, delay: 0.09, type: 'triangle', peakGain: 0.08 },
     { freqStart: 659.25, freqEnd: 880, duration: 0.16, delay: 0.18, type: 'triangle', peakGain: 0.1 },
+  ],
+  countdown_tick: [
+    { freqStart: 523.25, freqEnd: 523.25, duration: 0.09, delay: 0, type: 'triangle', peakGain: 0.09 },
+  ],
+  countdown_go: [
+    { freqStart: 659.25, freqEnd: 659.25, duration: 0.07, delay: 0, type: 'triangle', peakGain: 0.095 },
+    { freqStart: 783.99, freqEnd: 1046.5, duration: 0.2, delay: 0.07, type: 'triangle', peakGain: 0.11 },
   ],
   jump: [
     { freqStart: 240, freqEnd: 520, duration: 0.11, delay: 0, type: 'sine', peakGain: 0.075 },
@@ -364,12 +373,20 @@ export function collectUiMatchAudioEvents(
   prev: MatchUiSnapshot,
   curr: MatchUiSnapshot,
 ): readonly SoundEffectId[] {
+  const currBeat = Math.max(0, Math.ceil(curr.countdownRemainingSeconds ?? 0));
+
   // Ignore match resets/re-initializations so resets don't emit finish/unlock sounds
   if (prev.matchId !== curr.matchId) {
-    return ['race_start'];
+    return [currBeat > 0 ? 'countdown_tick' : 'race_start'];
   }
 
   const events: SoundEffectId[] = [];
+  const prevBeat = Math.max(0, Math.ceil(prev.countdownRemainingSeconds ?? 0));
+  if (currBeat > 0 && currBeat < prevBeat) {
+    events.push('countdown_tick');
+  } else if (prevBeat > 0 && currBeat === 0 && curr.status === 'RACING') {
+    events.push('countdown_go');
+  }
   const activeIds: readonly PlayerId[] =
     curr.player2Mode === 'LOCAL_HUMAN'
       ? ['player1', 'player2']

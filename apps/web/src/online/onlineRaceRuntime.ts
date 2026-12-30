@@ -424,6 +424,8 @@ function createEmptyUiSnapshot(track: TrackConfig): MatchUiSnapshot {
     finishReason: null,
     seed: 1,
     elapsedSeconds: 0,
+    countdownRemainingSeconds: 0,
+    hasCountdown: false,
     difficulty: 'medium',
     player2Mode: 'ONLINE_HUMAN',
     winnerId: null,
@@ -547,6 +549,8 @@ export function createOnlineRaceRuntime(
     } | null,
     appearances: PlayerAppearanceMap,
     isFinished: boolean,
+    countdownRemainingSeconds: number,
+    hasCountdown: boolean,
   ): MatchUiSnapshot {
     const serverStatus: MatchStatus =
       snapshot.status === 'FINISHED' || isFinished ? 'FINISHED' : 'RACING';
@@ -563,6 +567,8 @@ export function createOnlineRaceRuntime(
       finishReason: snapshot.finishReason,
       seed: snapshot.trackSeed,
       elapsedSeconds: snapshot.elapsedSeconds,
+      countdownRemainingSeconds,
+      hasCountdown,
       difficulty: snapshot.difficulty,
       player2Mode: 'ONLINE_HUMAN',
       winnerId: snapshot.winnerId,
@@ -724,6 +730,8 @@ export function createOnlineRaceRuntime(
       cachedParticipants,
       cachedAppearances,
       active.phase === 'FINISHED' || active.finishedResult !== null,
+      active.phase === 'COUNTDOWN' ? Math.max(0, active.countdownRemainingMs / 1000) : 0,
+      active.countdownMs > 0,
     );
 
     refreshRenderFromBuffer(nowMs);

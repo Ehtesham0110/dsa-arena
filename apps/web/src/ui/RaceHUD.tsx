@@ -234,13 +234,27 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
   const isLocalTwoPlayer = snapshot.player2Mode === 'LOCAL_HUMAN';
   const isOnlineMode = snapshot.player2Mode === 'ONLINE_HUMAN';
   const isFinished = snapshot.status === 'FINISHED';
-  const isCountdown =
-    isOnlineMode &&
-    online.activeMatch.phase === 'COUNTDOWN' &&
-    online.activeMatch.countdownRemainingMs > 0;
-  const countdownSeconds = isCountdown
-    ? Math.max(1, Math.ceil(online.activeMatch.countdownRemainingMs / 1000))
+  const onlineCountdownSec =
+    isOnlineMode && online.activeMatch.phase === 'COUNTDOWN'
+      ? Math.max(0, online.activeMatch.countdownRemainingMs / 1000)
+      : 0;
+  const activeCountdownSec = isOnlineMode
+    ? onlineCountdownSec
+    : (snapshot.countdownRemainingSeconds ?? 0);
+  const isCountdown = !isFinished && activeCountdownSec > 0;
+  const countdownBeat = isCountdown
+    ? Math.max(1, Math.min(3, Math.ceil(activeCountdownSec)))
     : 0;
+  const showGoOverlay =
+    !isFinished &&
+    !isCountdown &&
+    snapshot.hasCountdown &&
+    snapshot.elapsedSeconds < 0.75;
+  const countdownOverlayText = isCountdown
+    ? String(countdownBeat)
+    : showGoOverlay
+      ? 'GO!'
+      : null;
   const leftId = isLocalTwoPlayer ? 'player1' : snapshot.localPlayerId;
   const rightId = getOpponentPlayerId(leftId);
   const opponentConn =
@@ -388,7 +402,7 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
               className="hud-overtake-pill hud-overtake-pill--p1"
               data-testid="hud-countdown-badge"
             >
-              RACE STARTS IN {countdownSeconds}...
+              STARTING IN {countdownBeat}...
             </span>
           ) : recoveryNotice ? (
             <span
@@ -439,6 +453,18 @@ export function RaceHUD({ onReturnToLobby }: RaceHUDProps = {}) {
               scheme={isLocalTwoPlayer ? 'arrows' : 'wasd'}
             />
           ) : null}
+        </div>
+      ) : null}
+
+      {countdownOverlayText ? (
+        <div
+          key={countdownOverlayText}
+          className={`race-countdown-overlay ${countdownOverlayText === 'GO!' ? 'is-go' : ''}`}
+          role="status"
+          aria-live="assertive"
+          data-testid="race-countdown-overlay"
+        >
+          <span className="race-countdown-text">{countdownOverlayText}</span>
         </div>
       ) : null}
     </>

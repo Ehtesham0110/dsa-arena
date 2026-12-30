@@ -141,7 +141,7 @@ describe('Milestone 3.3 / M4.7.2: Mode Selection, HUD Cleanup & Race Preparation
     expect(hudHtml).not.toContain('2P Local');
   });
 
-  it('renders RacePrepScreen with branding, mode/difficulty, 5 gates, controls, back button, and CONFIRM RACE', () => {
+  it('renders simplified RacePrepScreen with mode, player, AUTO RIVAL (AI), 5 checkpoints, and CONFIRM RACE', () => {
     const config = selectDifficulty(createDefaultMatchConfig(), 'hard');
     const html = renderToStaticMarkup(
       <RacePrepScreen
@@ -157,8 +157,9 @@ describe('Milestone 3.3 / M4.7.2: Mode Selection, HUD Cleanup & Race Preparation
     expect(html).toContain('AI MODE');
     expect(html).toContain('HARD');
     expect(html).toContain('5 CHECKPOINTS');
-    expect(html).toContain('RUNNER_01 (Blue Lane)');
-    expect(html).toContain('Auto-Rival (AI) (Coral Lane)');
+    expect(html).toContain('RUNNER_01');
+    expect(html).toContain('AUTO RIVAL (AI)');
+    expect(html).not.toContain('Navigates hurdles');
     expect(html).toContain('data-testid="prep-change-settings-btn"');
     expect(html).toContain('data-testid="prep-back-btn"');
     expect(html).toContain('data-testid="prep-confirm-race-btn"');

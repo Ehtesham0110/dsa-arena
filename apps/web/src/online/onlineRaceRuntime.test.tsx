@@ -13,7 +13,7 @@ import type {
   PuzzleDefinition,
   SanitizedOnlineMatchSnapshot,
 } from '@dsa-arena/shared';
-import { matchStore } from '../bridge/matchStore';
+import { createMatchStore, matchStore } from '../bridge/matchStore';
 import {
   getActiveRaceMode,
   getActiveRaceRenderSnapshot,
@@ -692,7 +692,9 @@ describe('M4.7.4B Live Online 3D Race Integration', () => {
     vi.spyOn(onlineStore, 'getState').mockReturnValue(countdownOnline);
     onlineRaceRuntime.syncFromOnlineState(countdownOnline, 5000);
     const countdownHudHtml = renderToStaticMarkup(<RaceHUD onReturnToLobby={() => undefined} />);
-    expect(countdownHudHtml).toContain('RACE STARTS IN 3...');
+    expect(countdownHudHtml).toContain('data-testid="race-countdown-overlay"');
+    expect(countdownHudHtml).toContain('>3<');
+    expect(countdownHudHtml).toContain('STARTING IN 3...');
     const puzzleHtml = renderToStaticMarkup(<FloatingPuzzlePanel />);
     expect(puzzleHtml).not.toContain('data-testid="puzzle-panel-player1"');
     expect(puzzleHtml).not.toContain('data-testid="puzzle-panel-player2"');
@@ -1053,5 +1055,35 @@ describe('M4.7.4B Live Online 3D Race Integration', () => {
     });
     const expiredHtml = renderToStaticMarkup(<VictoryOverlay onReturnToLobby={() => undefined} />);
     expect(expiredHtml).toContain('REMATCH EXPIRED (TIMED OUT)');
+  });
+
+  it('runs 3-2-1-GO synchronized AI Mode countdown before advancing simulation physics', () => {
+    const timedAi = createMatchStore({
+      player2Mode: 'AUTO_RIVAL',
+      puzzlePool: TEST_PUZZLE_POOL,
+      countdownSeconds: 3,
+      seed: 101,
+    });
+
+    expect(timedAi.getUiSnapshot().countdownRemainingSeconds).toBe(3);
+    // Simulation stays paused at Z=0 during 3..2..1 countdown ticks
+    for (let i = 0; i < 20; i += 1) {
+      timedAi.step(0.05, {
+        player1: { forward: true, slide: false, left: false, right: false },
+      });
+    }
+    expect(Math.ceil(timedAi.getUiSnapshot().countdownRemainingSeconds)).toBe(2);
+    expect(timedAi.getRenderSnapshot().elapsedSeconds).toBe(0);
+    expect(timedAi.getRenderSnapshot().players.player1.position.z).toBe(0);
+
+    // Finish remaining countdown to hit GO!
+    for (let i = 0; i < 45; i += 1) {
+      timedAi.step(0.05, {
+        player1: { forward: true, slide: false, left: false, right: false },
+      });
+    }
+    expect(timedAi.getUiSnapshot().countdownRemainingSeconds).toBe(0);
+    expect(timedAi.getRenderSnapshot().elapsedSeconds).toBeGreaterThan(0);
+    expect(timedAi.getRenderSnapshot().players.player1.position.z).toBeLessThan(0);
   });
 });

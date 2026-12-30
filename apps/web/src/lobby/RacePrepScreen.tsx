@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { onlineStore, useOnlineState } from '../online/onlineStore';
-import { formatDifficultyInitial, getMatchSummary } from './matchConfig';
+import { getMatchSummary } from './matchConfig';
 import type { SelectedMatchConfig } from './matchConfig';
 
 export interface RacePrepScreenProps {
@@ -22,7 +22,6 @@ export function RacePrepScreen({
   const [joinCode, setJoinCode] = useState('');
   const [isStartingOnline, setIsStartingOnline] = useState(false);
   const summary = getMatchSummary(config, playerName);
-  const isLocal2P = config.mode === 'LOCAL_2_PLAYER';
   const isFriendsRace = config.mode === 'FRIENDS_RACE';
 
   const room = online.activeRoom;
@@ -102,7 +101,6 @@ export function RacePrepScreen({
         <section className="prep-card" aria-label="Race preparation summary">
           <div className="prep-header">
             <div>
-              <div className="setup-summary-kicker">READY TO LAUNCH</div>
               <h1 className="prep-title" data-testid="prep-mode-title">
                 {summary.modeTitle}
               </h1>
@@ -125,9 +123,6 @@ export function RacePrepScreen({
             <div className="prep-online-room-box" data-testid="prep-online-room-box">
               {!room ? (
                 <div className="prep-online-empty">
-                  <span>
-                    Create a 1v1 room or enter your friend&apos;s 6-character code to stage the race.
-                  </span>
                   <div className="prep-online-controls">
                     <button
                       type="button"
@@ -213,18 +208,13 @@ export function RacePrepScreen({
               <div className="prep-racer-name" data-testid="prep-p1-name">
                 {isFriendsRace && room?.slots.player1
                   ? `${room.slots.player1.username} (LV ${room.slots.player1.level})`
-                  : effectiveSummary.player1Label}
+                  : playerName || effectiveSummary.player1Label}
               </div>
-              <div className="prep-racer-controls">
-                {isFriendsRace ? (
-                  room?.slots.player1?.isReady ? 'READY FOR RACE' : 'WAITING...'
-                ) : (
-                  <>
-                    <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move · <kbd>Space</kbd> Jump ·{' '}
-                    <kbd>1–4</kbd> Solve Gates
-                  </>
-                )}
-              </div>
+              {isFriendsRace ? (
+                <div className="prep-racer-controls">
+                  {room?.slots.player1?.isReady ? 'READY' : 'WAITING...'}
+                </div>
+              ) : null}
             </div>
 
             <div className="prep-vs-divider" aria-hidden="true">
@@ -233,54 +223,35 @@ export function RacePrepScreen({
 
             <div className="prep-racer-box is-p2">
               <span className="prep-racer-tag">
-                {isFriendsRace ? 'PLAYER 2 · CHALLENGER' : isLocal2P ? 'PLAYER 2' : 'OPPONENT'}
+                {isFriendsRace ? 'PLAYER 2 · CHALLENGER' : 'OPPONENT'}
               </span>
               <div className="prep-racer-name" data-testid="prep-opponent-name">
                 {isFriendsRace
                   ? room?.slots.player2
                     ? `${room.slots.player2.username} (LV ${room.slots.player2.level})`
-                    : 'Open Slot (Invite Friend or Share Code)'
-                  : effectiveSummary.opponentLabel}
+                    : 'Waiting for opponent'
+                  : 'AUTO RIVAL (AI)'}
               </div>
-              <div className="prep-racer-controls">
-                {isFriendsRace ? (
-                  room?.slots.player2
+              {isFriendsRace ? (
+                <div className="prep-racer-controls">
+                  {room?.slots.player2
                     ? room.slots.player2.isReady
-                      ? 'READY FOR RACE'
+                      ? 'READY'
                       : 'NOT READY'
-                    : 'Waiting for opponent to join'
-                ) : isLocal2P ? (
-                  <>
-                    <kbd>←↑↓→</kbd> Move · <kbd>R-Shift</kbd>/<kbd>/</kbd> Jump · Panel Click
-                  </>
-                ) : (
-                  'Navigates hurdles & solves gates using the same rules.'
-                )}
-              </div>
+                    : 'Open Slot'}
+                </div>
+              ) : null}
             </div>
           </div>
 
           <div className="prep-circuit-section">
-            <div className="prep-circuit-header">
-              <span>5-CHECKPOINT CIRCUIT</span>
-              <span className="prep-circuit-note">
-                Both racers face the exact same shared puzzle sequence
-              </span>
-            </div>
-
             <div className="prep-gate-list">
-              {effectiveSummary.checkpointLabels.map((label, idx) => {
-                const diff = effectiveSummary.gateDifficulties[idx] ?? effectiveSummary.difficulty;
-                return (
-                  <div key={`prep-gate-${idx}`} className="prep-gate-item">
-                    <span className="prep-gate-num">G{idx + 1}</span>
-                    <span className="prep-gate-cat">{label}</span>
-                    <span className={`diff-gate-chip is-${diff}`}>
-                      {formatDifficultyInitial(diff)}
-                    </span>
-                  </div>
-                );
-              })}
+              {effectiveSummary.checkpointLabels.map((label, idx) => (
+                <div key={`prep-gate-${idx}`} className="prep-gate-item">
+                  <span className="prep-gate-num">G{idx + 1}</span>
+                  <span className="prep-gate-cat">{label}</span>
+                </div>
+              ))}
             </div>
           </div>
 
@@ -309,13 +280,6 @@ export function RacePrepScreen({
                 className="prep-confirm-btn"
                 disabled={!canHostStart}
                 onClick={() => void handleStartOnlineRace()}
-                title={
-                  isRoomReady
-                    ? isHost
-                      ? 'Start the server-authoritative online 1v1 race.'
-                      : 'Only the room host can launch the online race.'
-                    : 'Waiting for both players to join and ready up.'
-                }
                 data-testid="prep-confirm-race-btn"
               >
                 {onlineStartLabel}

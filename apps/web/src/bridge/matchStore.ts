@@ -95,6 +95,8 @@ export interface MatchUiSnapshot {
   readonly finishReason: MatchFinishReason | null;
   readonly seed: number;
   readonly elapsedSeconds: number;
+  readonly countdownRemainingSeconds: number;
+  readonly hasCountdown: boolean;
   readonly difficulty: Difficulty;
   readonly player2Mode: Player2Mode;
   readonly winnerId: PlayerId | null;
@@ -182,11 +184,14 @@ export interface MatchStoreOptions extends CreateMatchOptions {
   readonly localPlayerId?: PlayerId;
   /** Optional custom or remote appearances assigned per player slot. */
   readonly playerAppearances?: PlayerAppearanceMap;
+  /** Optional synchronized pre-race countdown duration in seconds (default 0 for headless tests). */
+  readonly countdownSeconds?: number;
 }
 
 export type InitializeMatchOptions = CreateMatchOptions & {
   readonly localPlayerId?: PlayerId;
   readonly playerAppearances?: PlayerAppearanceMap;
+  readonly countdownSeconds?: number;
 };
 
 interface ActiveMatchMetadata {
@@ -197,6 +202,7 @@ interface ActiveMatchMetadata {
   readonly initialDifficulty: Difficulty;
   readonly localPlayerId: PlayerId;
   readonly playerAppearances: PlayerAppearanceMap;
+  readonly hasCountdown: boolean;
 }
 
 type Direction = keyof PlayerInput;
@@ -357,6 +363,7 @@ function clonePlayerAppearances(
 function buildUiSnapshot(
   state: MatchState,
   metadata: ActiveMatchMetadata,
+  countdownRemainingSeconds: number,
 ): MatchUiSnapshot {
   return {
     matchId: metadata.matchId,
@@ -370,6 +377,8 @@ function buildUiSnapshot(
     finishReason: state.finishReason,
     seed: state.seed,
     elapsedSeconds: state.elapsedSeconds,
+    countdownRemainingSeconds,
+    hasCountdown: metadata.hasCountdown,
     difficulty: state.difficulty,
     player2Mode: state.player2Mode,
     winnerId: state.winnerId,
@@ -477,6 +486,7 @@ function hasDiscreteUiChange(prev: MatchUiSnapshot, curr: MatchUiSnapshot): bool
     prev.player2Mode !== curr.player2Mode ||
     prev.winnerId !== curr.winnerId ||
     prev.checkpointCount !== curr.checkpointCount ||
+    Math.ceil(prev.countdownRemainingSeconds) !== Math.ceil(curr.countdownRemainingSeconds) ||
     hasPlayerDiscreteChange(prev.players.player1, curr.players.player1) ||
     hasPlayerDiscreteChange(prev.players.player2, curr.players.player2)
   );
@@ -588,6 +598,7 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     nextState: MatchState,
     localPlayerId: PlayerId,
     playerAppearances: PlayerAppearanceMap,
+    hasCountdown: boolean,
   ): ActiveMatchMetadata {
     return {
       matchId: createMatchId(),
@@ -597,6 +608,7 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       initialDifficulty: nextState.difficulty,
       localPlayerId,
       playerAppearances: clonePlayerAppearances(playerAppearances),
+      hasCountdown,
     };
   }
 
@@ -617,6 +629,8 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     matchOptions.player2Mode ?? 'AUTO_RIVAL',
     matchOptions.puzzlePool,
   );
+  let configuredCountdownSeconds = Math.max(0, initialOptions.countdownSeconds ?? 0);
+  let countdownRemainingSeconds = configuredCountdownSeconds;
   let lastMatchPuzzleIds: readonly string[] = [];
   let state: MatchState = createInitialMatchState({
     ...matchOptions,
@@ -626,10 +640,16 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     state,
     initialLocalPlayerId,
     clonePlayerAppearances(initialPlayerAppearances),
+    configuredCountdownSeconds > 0,
   );
   let cachedUiState: MatchState = state;
   let cachedUiMetadata: ActiveMatchMetadata = matchMetadata;
-  let cachedUiSnapshot: MatchUiSnapshot = buildUiSnapshot(state, matchMetadata);
+  let cachedUiCountdown: number = countdownRemainingSeconds;
+  let cachedUiSnapshot: MatchUiSnapshot = buildUiSnapshot(
+    state,
+    matchMetadata,
+    countdownRemainingSeconds,
+  );
   let cachedRenderState: MatchState = state;
   let cachedRenderMetadata: ActiveMatchMetadata = matchMetadata;
   let cachedRenderSnapshot: MatchRenderSnapshot = buildRenderSnapshot(state, matchMetadata);
@@ -660,10 +680,15 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
   };
 
   function getUiSnapshot(): MatchUiSnapshot {
-    if (cachedUiState !== state || cachedUiMetadata !== matchMetadata) {
+    if (
+      cachedUiState !== state ||
+      cachedUiMetadata !== matchMetadata ||
+      cachedUiCountdown !== countdownRemainingSeconds
+    ) {
       cachedUiState = state;
       cachedUiMetadata = matchMetadata;
-      cachedUiSnapshot = buildUiSnapshot(state, matchMetadata);
+      cachedUiCountdown = countdownRemainingSeconds;
+      cachedUiSnapshot = buildUiSnapshot(state, matchMetadata, countdownRemainingSeconds);
     }
     return cachedUiSnapshot;
   }
@@ -788,10 +813,13 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     const {
       localPlayerId = 'player1',
       playerAppearances,
+      countdownSeconds,
       ...matchCreateOptions
     } = options;
     const targetMode: Player2Mode = matchCreateOptions.player2Mode ?? 'AUTO_RIVAL';
     activePuzzlePool = resolveOfflinePuzzlePool(targetMode, matchCreateOptions.puzzlePool);
+    configuredCountdownSeconds = Math.max(0, countdownSeconds ?? 0);
+    countdownRemainingSeconds = configuredCountdownSeconds;
     const excludePuzzleIds =
       matchCreateOptions.excludePuzzleIds ??
       (matchCreateOptions.seed === undefined && lastMatchPuzzleIds.length > 0
@@ -807,6 +835,7 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       state,
       localPlayerId,
       playerAppearances ?? {},
+      configuredCountdownSeconds > 0,
     );
     clearInputs();
     uiNotifyAccumulatorSeconds = 0;
@@ -818,9 +847,14 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     const {
       localPlayerId = matchMetadata.localPlayerId,
       playerAppearances = matchMetadata.playerAppearances,
+      countdownSeconds,
       ...matchResetOptions
     } = overrides;
     const targetMode: Player2Mode = matchResetOptions.player2Mode ?? state.player2Mode;
+    if (countdownSeconds !== undefined) {
+      configuredCountdownSeconds = Math.max(0, countdownSeconds);
+    }
+    countdownRemainingSeconds = configuredCountdownSeconds;
     if (matchResetOptions.puzzlePool !== undefined) {
       activePuzzlePool = matchResetOptions.puzzlePool;
     } else if (targetMode === 'ONLINE_HUMAN') {
@@ -833,7 +867,12 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       puzzlePool: activePuzzlePool,
     });
     lastMatchPuzzleIds = state.puzzles.map((puzzle) => puzzle.id);
-    matchMetadata = createMatchMetadata(state, localPlayerId, playerAppearances);
+    matchMetadata = createMatchMetadata(
+      state,
+      localPlayerId,
+      playerAppearances,
+      configuredCountdownSeconds > 0,
+    );
     clearInputs();
     uiNotifyAccumulatorSeconds = 0;
     notify();
@@ -849,12 +888,34 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       return;
     }
 
+    let simDt = dt;
+    if (countdownRemainingSeconds > 0) {
+      const clamped = Math.min(dt, MAX_SIMULATION_DT);
+      const prevBeat = Math.ceil(countdownRemainingSeconds);
+      countdownRemainingSeconds = Math.max(
+        0,
+        Math.round((countdownRemainingSeconds - clamped) * 1000) / 1000,
+      );
+      const nextBeat = Math.ceil(countdownRemainingSeconds);
+
+      if (countdownRemainingSeconds > 0) {
+        if (nextBeat !== prevBeat) {
+          notify();
+        }
+        return;
+      }
+
+      // Countdown just hit GO! Transition into live simulation immediately.
+      notify();
+      simDt = Math.max(0.001, clamped - (prevBeat > 0 ? 0 : 0));
+    }
+
     const resolvedInputs: Partial<Record<PlayerId, PlayerInput>> = {
       player1: inputOverrides?.player1 ?? inputs.player1,
       player2: inputOverrides?.player2 ?? inputs.player2,
     };
 
-    const nextState = stepSimulation(state, resolvedInputs, dt, answerSubmissions);
+    const nextState = stepSimulation(state, resolvedInputs, simDt, answerSubmissions);
     if (nextState === state) {
       return;
     }
@@ -870,7 +931,7 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
       return;
     }
 
-    uiNotifyAccumulatorSeconds += Math.min(dt, MAX_SIMULATION_DT);
+    uiNotifyAccumulatorSeconds += Math.min(simDt, MAX_SIMULATION_DT);
     if (uiNotifyAccumulatorSeconds >= uiUpdateIntervalSeconds) {
       uiNotifyAccumulatorSeconds = 0;
       if (hasContinuousUiChange(lastNotifiedSnapshot, currentSnapshot)) {
@@ -883,6 +944,16 @@ export function createMatchStore(initialOptions: MatchStoreOptions = {}): MatchS
     playerId: PlayerId,
     selectedOptionIndex: number,
   ): StoreSubmitAnswerResult {
+    if (countdownRemainingSeconds > 0) {
+      return {
+        accepted: false,
+        correct: false,
+        unlockedCheckpointIndex: null,
+        eliminated: false,
+        reason: 'NOT_AT_CHECKPOINT',
+        snapshot: getUiSnapshot(),
+      };
+    }
     const prevStatus = state.status;
     const result = submitPuzzleAnswer(state, playerId, selectedOptionIndex);
     if (result.state !== state) {
