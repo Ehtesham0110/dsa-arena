@@ -98,6 +98,8 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
   let state: OnlineMatchClientState = INITIAL_ONLINE_MATCH_STATE;
   let attachedSocket: OnlineMatchSocketLike | null = null;
   let nextInputSeq = 0;
+  let pendingAnswerBaselineAttempts: number | null = null;
+  let pendingAnswerBaselineTimedOutCount: number | null = null;
   const listeners = new Set<OnlineMatchBridgeListener>();
 
   const setState = (updater: (prev: OnlineMatchClientState) => OnlineMatchClientState) => {
@@ -122,6 +124,8 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
       payload.lastInputSeq ?? 0,
     );
     nextInputSeq = restoredSeq;
+    pendingAnswerBaselineAttempts = null;
+    pendingAnswerBaselineTimedOutCount = null;
 
     if (isSameMatch && payload.snapshot.tick < prevTick) {
       setState((prev) => ({
@@ -189,11 +193,28 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
 
     const localSlot = payload.localPlayerId ?? state.localPlayerId;
     const localPlayer = localSlot ? payload.snapshot.players[localSlot] : null;
+    const pendingCpIdx = state.pendingAnswerCheckpointIndex;
+    const pendingCp =
+      pendingCpIdx !== null && localPlayer
+        ? localPlayer.checkpoints[pendingCpIdx]
+        : undefined;
+    const pendingOutcomeObserved =
+      pendingCp !== undefined &&
+      ((pendingAnswerBaselineAttempts !== null &&
+        pendingCp.attempts > pendingAnswerBaselineAttempts) ||
+        (pendingAnswerBaselineTimedOutCount !== null &&
+          pendingCp.timedOutCount > pendingAnswerBaselineTimedOutCount) ||
+        pendingCp.cooldownRemainingSeconds > 0);
     const stillAtPendingCheckpoint =
-      state.pendingAnswerCheckpointIndex !== null &&
-      localPlayer &&
+      pendingCpIdx !== null &&
+      localPlayer !== null &&
       localPlayer.status === 'AT_CHECKPOINT' &&
-      localPlayer.currentCheckpointIndex === state.pendingAnswerCheckpointIndex;
+      localPlayer.currentCheckpointIndex === pendingCpIdx &&
+      !pendingOutcomeObserved;
+    if (!stillAtPendingCheckpoint) {
+      pendingAnswerBaselineAttempts = null;
+      pendingAnswerBaselineTimedOutCount = null;
+    }
 
     setState((prev) => ({
       ...prev,
@@ -231,6 +252,8 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
     if (!payload || payload.matchId !== state.matchId || !payload.snapshot) {
       return;
     }
+    pendingAnswerBaselineAttempts = null;
+    pendingAnswerBaselineTimedOutCount = null;
     setState((prev) => ({
       ...prev,
       phase: 'FINISHED',
@@ -468,6 +491,9 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
       return { ok: false, error: err };
     }
 
+    const localCp = localPlayer.checkpoints[checkpointIndex];
+    pendingAnswerBaselineAttempts = localCp?.attempts ?? 0;
+    pendingAnswerBaselineTimedOutCount = localCp?.timedOutCount ?? 0;
     setState((prev) => ({
       ...prev,
       pendingAnswerCheckpointIndex: checkpointIndex,
@@ -480,6 +506,8 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
       checkpointIndex,
     });
     if (!ack.ok) {
+      pendingAnswerBaselineAttempts = null;
+      pendingAnswerBaselineTimedOutCount = null;
       setState((prev) => ({
         ...prev,
         pendingAnswerCheckpointIndex: null,
@@ -490,6 +518,8 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
 
   function clearActiveMatch(): void {
     nextInputSeq = 0;
+    pendingAnswerBaselineAttempts = null;
+    pendingAnswerBaselineTimedOutCount = null;
     setState(() => INITIAL_ONLINE_MATCH_STATE);
   }
 
@@ -569,6 +599,8 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
     errorCode = 'DISCONNECTED',
   ): void {
     nextInputSeq = 0;
+    pendingAnswerBaselineAttempts = null;
+    pendingAnswerBaselineTimedOutCount = null;
     if (
       state.phase === 'COUNTDOWN' ||
       state.phase === 'RACING' ||

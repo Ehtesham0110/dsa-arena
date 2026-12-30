@@ -385,4 +385,91 @@ describe('M4.7.4A Frontend Online Match Bridge Foundation', () => {
     expect(offlineStore.getUiSnapshot().status).toBe('RACING');
     expect(offlineStore.getUiSnapshot().player2Mode).toBe('AUTO_RIVAL');
   });
+
+  it('Phase 2.2: clears pendingAnswerCheckpointIndex after a wrong answer tick so player can retry after cooldown', async () => {
+    const bridge = createOnlineMatchBridge();
+    const mock = makeMockSocket(true);
+    mock.setAckHandler(() => ({ ok: true, queued: true, checkpointIndex: 0 }));
+    bridge.attachSocket(mock.socket);
+
+    mock.trigger('match:init', {
+      matchId: 'match-wrong-retry',
+      roomId: 'room-wrong-retry',
+      difficulty: 'medium',
+      courseProfile: 'full',
+      trackSeed: 55,
+      countdownMs: 0,
+      serverTimeMs: 100,
+      startAtServerMs: 100,
+      localPlayerId: 'player1',
+      players: SAMPLE_PLAYERS,
+      snapshot: makeSanitizedSnapshot(1, 'RACING', {
+        players: {
+          player1: makePlayerSnapshot('player1', {
+            status: 'AT_CHECKPOINT',
+            currentCheckpointIndex: 0,
+            hearts: 3,
+          }),
+          player2: makePlayerSnapshot('player2'),
+        },
+      }),
+    });
+
+    // Submit wrong #1 -> held pending until tick increments attempts / applies cooldown
+    const ack1 = await bridge.submitAnswer(0, 0);
+    expect(ack1.ok).toBe(true);
+    expect(bridge.getState().pendingAnswerCheckpointIndex).toBe(0);
+
+    // Pre-result tick with unchanged attempts stays pending
+    mock.trigger('match:state', {
+      matchId: 'match-wrong-retry',
+      roomId: 'room-wrong-retry',
+      serverTimeMs: 120,
+      countdownRemainingMs: 0,
+      localPlayerId: 'player1',
+      snapshot: makeSanitizedSnapshot(2, 'RACING', {
+        players: {
+          player1: makePlayerSnapshot('player1', {
+            status: 'AT_CHECKPOINT',
+            currentCheckpointIndex: 0,
+            hearts: 3,
+          }),
+          player2: makePlayerSnapshot('player2'),
+        },
+      }),
+    });
+    expect(bridge.getState().pendingAnswerCheckpointIndex).toBe(0);
+
+    // Server tick processes wrong answer #1 (hearts 3 -> 2, attempts 0 -> 1) -> pending clears
+    mock.trigger('match:state', {
+      matchId: 'match-wrong-retry',
+      roomId: 'room-wrong-retry',
+      serverTimeMs: 150,
+      countdownRemainingMs: 0,
+      localPlayerId: 'player1',
+      snapshot: makeSanitizedSnapshot(3, 'RACING', {
+        players: {
+          player1: makePlayerSnapshot('player1', {
+            status: 'AT_CHECKPOINT',
+            currentCheckpointIndex: 0,
+            hearts: 2,
+            checkpoints: [
+              {
+                checkpointIndex: 0,
+                status: 'LOCKED',
+                timeRemainingSeconds: 20,
+                cooldownRemainingSeconds: 0.75,
+                attempts: 1,
+                timedOutCount: 0,
+                lastSelectedOptionIndex: 0,
+                feedback: { kind: 'INCORRECT', message: 'Incorrect!' },
+              },
+            ],
+          }),
+          player2: makePlayerSnapshot('player2'),
+        },
+      }),
+    });
+    expect(bridge.getState().pendingAnswerCheckpointIndex).toBeNull();
+  });
 });
