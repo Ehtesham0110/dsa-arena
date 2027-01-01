@@ -128,6 +128,10 @@ describe('Milestone 3.3 / M4.7.2: Mode Selection, HUD Cleanup & Race Preparation
     expect(modeGridHtml).toMatch(
       /aria-pressed="true"[^>]*data-testid="mode-card-solo-race"/,
     );
+    expect(modeGridHtml.match(/data-testid="mode-card-/g)).toHaveLength(2);
+    expect(modeGridHtml).toContain('COMPETE AGAINST AI');
+    expect(modeGridHtml).toContain('CHALLENGE ANOTHER PLAYER');
+    expect(modeGridHtml).toContain('Disconnected');
     expect(modeGridHtml).toContain('AI MODE');
     expect(modeGridHtml).toContain('ONLINE 1V1');
     expect(modeGridHtml).not.toContain('mode-card-local-2-player');

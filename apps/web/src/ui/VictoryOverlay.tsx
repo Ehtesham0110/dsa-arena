@@ -50,6 +50,24 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
   const isP1Winner = winnerId === 'player1';
   const isLocalWinner = winnerId !== null && winnerId === localPlayerId;
 
+  const confirmedOnlineFinished =
+    isOnlineMatch &&
+    online.activeMatch.finishedResult?.matchId === snapshot.matchId &&
+    online.activeMatch.finishedResult.progression?.userId === online.user?.userId
+      ? (online.activeMatch.finishedResult.progression ?? null)
+      : null;
+  const confirmedOnlineLast =
+    isOnlineMatch && online.progression.lastMatchResult?.matchId === snapshot.matchId
+      ? online.progression.lastMatchResult
+      : null;
+  const confirmedOnlineHistory = isOnlineMatch
+    ? online.progression.history.find((entry) => entry.matchId === snapshot.matchId) ?? null
+    : null;
+  const onlineProgressionResult = confirmedOnlineFinished ?? confirmedOnlineLast;
+  const onlineHasConfirmedRewards = Boolean(
+    onlineProgressionResult || confirmedOnlineHistory,
+  );
+
   // Use the persisted record when App has already recorded this offline match, or derive
   // deterministically via the pure progression processor if rendered standalone.
   const recordedMatch = isOnlineMatch
@@ -64,31 +82,36 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
         );
 
   const outcome = isOnlineMatch
-    ? isDraw
-      ? 'DRAW'
-      : isLocalWinner
-        ? 'WIN'
-        : 'LOSS'
+    ? (onlineProgressionResult?.outcome ??
+      confirmedOnlineHistory?.result ??
+      (isDraw ? 'DRAW' : isLocalWinner ? 'WIN' : 'LOSS'))
     : (recordedMatch?.result ??
       derivedPreview?.record?.result ??
       (isDraw ? 'DRAW' : isLocalWinner ? 'WIN' : 'LOSS'));
   const xpBreakdown = isOnlineMatch
-    ? null
+    ? (onlineProgressionResult?.xpBreakdown ?? confirmedOnlineHistory?.xpBreakdown ?? null)
     : (recordedMatch?.xpBreakdown ?? derivedPreview?.xpBreakdown ?? null);
-  const levelProgress =
-    !isOnlineMatch && recordedMatch
+  const levelProgress = isOnlineMatch
+    ? (onlineProgressionResult?.levelProgress ?? online.progression.levelProgress)
+    : recordedMatch
       ? progression.levelProgress
       : derivedPreview?.rewarded
         ? getLevelProgress(derivedPreview.state.totalXp)
         : progression.levelProgress;
 
-  const previousLevel =
-    !isOnlineMatch && recordedMatch
+  const previousLevel = isOnlineMatch
+    ? (onlineProgressionResult?.previousLevel ?? levelProgress.level)
+    : recordedMatch
       ? getLevelProgress(
           Math.max(0, progression.levelProgress.totalXp - recordedMatch.xpAwarded),
         ).level
       : (derivedPreview?.previousLevel ?? progression.levelProgress.level);
-  const leveledUp = !isOnlineMatch && levelProgress.level > previousLevel;
+  const leveledUp = isOnlineMatch
+    ? Boolean(onlineProgressionResult?.leveledUp)
+    : levelProgress.level > previousLevel;
+  const onlineNewBadges = isOnlineMatch
+    ? (onlineProgressionResult?.newlyUnlockedBadges ?? [])
+    : [];
 
   const localPlayer = snapshot.players[localPlayerId];
   const opponentPlayerId = getOpponentPlayerId(localPlayerId);
@@ -118,7 +141,8 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
   );
   const revisionNotes = learningSummary.struggledTopics.slice(0, 2);
   const isSessionOnly =
-    !progression.persistence.persisted || progression.persistence.storageUnavailable;
+    !isOnlineMatch &&
+    (!progression.persistence.persisted || progression.persistence.storageUnavailable);
 
   const handleRematch = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
@@ -297,11 +321,48 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
           )}
         </p>
 
+        {isOnlineMatch && !onlineHasConfirmedRewards ? (
+          <section
+            className="victory-progression-box victory-online-pending"
+            aria-label="Online progression confirmation"
+            data-testid="victory-online-pending"
+          >
+            <div className="victory-xp-header">
+              <div className="victory-xp-earned-wrap">
+                <span className="victory-xp-label">ONLINE 1V1 REWARDS</span>
+                <strong className="victory-pending-text">
+                  {online.progression.status === 'ERROR'
+                    ? 'Server sync unavailable'
+                    : 'Confirming with server...'}
+                </strong>
+              </div>
+              {online.progression.status !== 'LOADING' ? (
+                <button
+                  type="button"
+                  className="victory-retry-sync-btn"
+                  onClick={() => void onlineStore.refreshProgression({ force: true })}
+                  data-testid="victory-online-retry-btn"
+                >
+                  Retry Sync
+                </button>
+              ) : null}
+            </div>
+            <p className="victory-pending-copy">
+              {online.progression.status === 'ERROR'
+                ? (online.progression.error ??
+                  'Could not verify Online XP rewards yet.')
+                : 'Waiting for authoritative server confirmation before displaying XP and level updates.'}
+            </p>
+          </section>
+        ) : null}
+
         {xpBreakdown ? (
           <section className="victory-progression-box" aria-label="Match progression rewards">
             <div className="victory-xp-header">
               <div className="victory-xp-earned-wrap">
-                <span className="victory-xp-label">XP EARNED</span>
+                <span className="victory-xp-label">
+                  {isOnlineMatch ? 'ONLINE XP EARNED' : 'XP EARNED'}
+                </span>
                 <strong className="victory-xp-earned" data-testid="victory-xp-earned">
                   +{xpBreakdown.totalXp} XP
                 </strong>
@@ -317,10 +378,20 @@ export function VictoryOverlay({ onReturnToLobby }: VictoryOverlayProps = {}) {
                   LVL {levelProgress.level}
                 </span>
                 <span className="victory-total-xp" data-testid="victory-total-xp">
-                  {levelProgress.totalXp} Total XP
+                  {levelProgress.totalXp} {isOnlineMatch ? 'Online Total XP' : 'Total XP'}
                 </span>
               </div>
             </div>
+
+            {onlineNewBadges.length > 0 ? (
+              <div className="victory-badges-unlocked" data-testid="victory-online-badges">
+                {onlineNewBadges.map((badge) => (
+                  <span key={badge.rewardKey} className="victory-badge-chip">
+                    {badge.label}
+                  </span>
+                ))}
+              </div>
+            ) : null}
 
             <div className="victory-xp-progress">
               <div className="victory-xp-progress-meta">

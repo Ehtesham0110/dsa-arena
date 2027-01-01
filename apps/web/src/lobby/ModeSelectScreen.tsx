@@ -11,40 +11,18 @@ export interface ModeSelectScreenProps {
   readonly config: SelectedMatchConfig;
   readonly playerName?: string;
   readonly onlineAvailable?: boolean;
+  readonly onlineConnecting?: boolean;
   readonly onSelectMode: (modeId: GameModeId) => void;
   readonly onSelectDifficulty: (difficulty: Difficulty) => void;
   readonly onContinue: () => void;
   readonly onBackToLobby: () => void;
 }
 
-function ModeEmblem({ modeId }: { readonly modeId: GameModeId }) {
-  if (modeId === 'SOLO_RACE') {
-    return (
-      <svg viewBox="0 0 36 36" className="mode-emblem-svg" aria-hidden="true">
-        <path
-          d="M10 28V8l16 5-16 5"
-          fill="#facc15"
-          stroke="#ffffff"
-          strokeWidth="2.2"
-          strokeLinejoin="round"
-        />
-        <circle cx="10" cy="8" r="2.2" fill="#ffffff" />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 36 36" className="mode-emblem-svg" aria-hidden="true">
-      <circle cx="13" cy="14" r="4.5" fill="#93c5fd" stroke="#ffffff" strokeWidth="2" />
-      <circle cx="23" cy="14" r="4.5" fill="#93c5fd" stroke="#ffffff" strokeWidth="2" />
-      <path d="M7 27c0-3.5 3-6 6-6s6 2.5 6 6M17 27c0-3.5 3-6 6-6s6 2.5 6 6" fill="none" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 export function ModeSelectScreen({
   config,
   playerName,
   onlineAvailable = false,
+  onlineConnecting = false,
   onSelectMode,
   onSelectDifficulty,
   onContinue,
@@ -56,7 +34,7 @@ export function ModeSelectScreen({
   });
 
   return (
-    <div className="setup-overlay" data-testid="mode-select-screen">
+    <div className="setup-overlay mode-select" data-testid="mode-select-screen">
       <header className="lobby-topbar setup-topbar">
         <div className="lobby-brand">
           <span className="lobby-brand-mark" aria-hidden="true" />
@@ -91,14 +69,8 @@ export function ModeSelectScreen({
                 const isOptionSupported = isSupportedGameMode(option.id, {
                   allowFriendsRace: onlineAvailable,
                 });
-                const isSelected = isOptionSupported && config.mode === option.id;
+                const isSelected = config.mode === option.id;
                 const isDisabled = !isOptionSupported;
-                const badgeText =
-                  option.id === 'FRIENDS_RACE' && onlineAvailable
-                    ? 'ONLINE 1V1'
-                    : option.id === 'FRIENDS_RACE'
-                      ? 'SERVER OFFLINE'
-                      : option.badge;
                 const testId = `mode-card-${option.id.toLowerCase().replace(/_/g, '-')}`;
 
                 return (
@@ -106,8 +78,8 @@ export function ModeSelectScreen({
                     key={option.id}
                     type="button"
                     disabled={isDisabled}
-                    aria-pressed={isOptionSupported ? isSelected : undefined}
-                    className={`mode-card ${isSelected ? 'is-selected' : ''} ${
+                    aria-pressed={isSelected}
+                    className={`mode-card mode-card--${option.id} ${isSelected ? 'is-selected' : ''} ${
                       isDisabled ? 'is-disabled' : ''
                     }`}
                     onClick={() => {
@@ -117,27 +89,16 @@ export function ModeSelectScreen({
                     }}
                     data-testid={testId}
                   >
-                    <div className="mode-card-top">
-                      <span
-                        className={`mode-card-badge ${
-                          isDisabled ? 'is-soon' : isSelected ? 'is-selected' : ''
-                        }`}
-                      >
-                        {badgeText}
-                      </span>
-                      {isSelected ? (
-                        <span className="mode-selected-check" aria-hidden="true">
-                          ✓ SELECTED
+                    <span className="mode-card-top">
+                      {isSelected && <span className="mode-selected-check">✓ SELECTED</span>}
+                      {option.id === 'FRIENDS_RACE' && (
+                        <span className="mode-connection" role="status">
+                          {onlineAvailable ? 'Connected' : onlineConnecting ? 'Connecting…' : 'Disconnected'}
                         </span>
-                      ) : null}
-                    </div>
-
-                    <div className="mode-card-hero">
-                      <div className={`mode-emblem-hex ${isSelected ? 'is-selected' : ''}`}>
-                        <ModeEmblem modeId={option.id} />
-                      </div>
-                      <div className="mode-card-title">{option.title}</div>
-                    </div>
+                      )}
+                    </span>
+                    <span className="mode-card-title">{option.title}</span>
+                    <span className="mode-card-desc">{option.description}</span>
                   </button>
                 );
               })}

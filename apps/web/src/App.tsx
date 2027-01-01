@@ -262,7 +262,8 @@ export function App() {
           <ModeSelectScreen
             config={matchConfig}
             playerName={profile.username}
-            onlineAvailable={online.status === 'CONNECTED'}
+            onlineAvailable={online.status === 'CONNECTED' && online.user !== null}
+            onlineConnecting={online.status === 'CONNECTING'}
             onSelectMode={handleSelectMode}
             onSelectDifficulty={handleSelectDifficulty}
             onContinue={() => setScreen('RACE_PREP')}

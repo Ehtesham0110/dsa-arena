@@ -1,10 +1,17 @@
 import type {
   CourseProfile,
   Difficulty,
+  LearningAnalyticsState,
+  LevelProgress,
+  LevelRewardMetadata,
   MatchFinishReason,
+  MatchOutcome,
+  MatchQuestionOutcome,
   OnlinePlayerConnectionState,
   PlayerId,
+  ProgressionStats,
   SanitizedOnlineMatchSnapshot,
+  XpBreakdown,
 } from '@dsa-arena/shared';
 import type { CharacterAppearance } from '../profile';
 
@@ -128,6 +135,83 @@ export interface OnlineMatchStatePayload {
   readonly snapshot: SanitizedOnlineMatchSnapshot;
 }
 
+export interface OnlineMatchProgressionResult {
+  readonly matchId: string;
+  readonly userId: string;
+  readonly slot: PlayerId;
+  readonly outcome: MatchOutcome;
+  readonly xpBreakdown: XpBreakdown;
+  readonly previousTotalXp: number;
+  readonly newTotalXp: number;
+  readonly previousLevel: number;
+  readonly newLevel: number;
+  readonly leveledUp: boolean;
+  readonly levelProgress: LevelProgress;
+  readonly newlyUnlockedBadges: readonly LevelRewardMetadata[];
+  readonly unlockedBadges: readonly string[];
+  readonly stats: ProgressionStats;
+  readonly credited: boolean;
+  readonly alreadyCredited: boolean;
+}
+
+export interface OnlineMatchHistoryEntry {
+  readonly matchId: string;
+  readonly startedAt: string;
+  readonly completedAt: string;
+  readonly mode: 'ONLINE_HUMAN';
+  readonly difficulty: Difficulty;
+  readonly courseProfile: CourseProfile;
+  readonly finishReason: MatchFinishReason;
+  readonly result: MatchOutcome;
+  readonly completionTimeSeconds: number | null;
+  readonly durationSeconds: number;
+  readonly gatesCleared: number;
+  readonly checkpointCount: number;
+  readonly questionsAttempted: number;
+  readonly correctAnswers: number;
+  readonly heartsRemaining: number;
+  readonly xpAwarded: number;
+  readonly xpBreakdown: XpBreakdown;
+  readonly opponent: {
+    readonly userId: string;
+    readonly username: string;
+    readonly outcome: MatchOutcome;
+  } | null;
+  readonly questionOutcomes: readonly MatchQuestionOutcome[];
+}
+
+export interface OnlineProgressionApiResponse {
+  readonly user: OnlineUserProfile;
+  readonly levelProgress: LevelProgress;
+  readonly stats: ProgressionStats;
+  readonly unlockedBadges: readonly string[];
+  readonly history: readonly OnlineMatchHistoryEntry[];
+  readonly learning: LearningAnalyticsState;
+}
+
+export type OnlineProgressionStatus = 'IDLE' | 'LOADING' | 'READY' | 'ERROR';
+
+// History confirms the award and current progress, but supplies no prior level.
+type OnlineRewardReceipt = Pick<OnlineMatchProgressionResult,
+  'matchId' | 'userId' | 'outcome' | 'xpBreakdown' | 'levelProgress'
+> & Partial<Pick<OnlineMatchProgressionResult,
+  'previousLevel' | 'leveledUp' | 'newlyUnlockedBadges'
+>>;
+
+export interface OnlineProgressionState {
+  readonly status: OnlineProgressionStatus;
+  readonly loaded: boolean;
+  readonly error: string | null;
+  readonly totalXp: number;
+  readonly levelProgress: LevelProgress;
+  readonly stats: ProgressionStats;
+  readonly unlockedBadges: readonly string[];
+  readonly history: readonly OnlineMatchHistoryEntry[];
+  readonly learning: LearningAnalyticsState;
+  readonly lastMatchResult: OnlineRewardReceipt | null;
+  readonly updatedAtMs: number | null;
+}
+
 export interface OnlineMatchFinishedPayload {
   readonly matchId: string;
   readonly roomId: string;
@@ -142,6 +226,7 @@ export interface OnlineMatchFinishedPayload {
     readonly player2: OnlineMatchParticipantInfo;
   };
   readonly snapshot: SanitizedOnlineMatchSnapshot;
+  readonly progression?: OnlineMatchProgressionResult | null;
 }
 
 export interface OnlineMatchConnectionStatusPayload {
@@ -224,6 +309,7 @@ export interface OnlineMatchClientState {
 export interface OnlineState {
   readonly status: OnlineConnectionStatus;
   readonly user: OnlineUserProfile | null;
+  readonly progression: OnlineProgressionState;
   readonly friends: readonly OnlineFriendSummary[];
   readonly incomingRequests: readonly OnlineFriendRequest[];
   readonly outgoingRequests: readonly OnlineFriendRequest[];

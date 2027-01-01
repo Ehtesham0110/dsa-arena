@@ -261,6 +261,26 @@ export class RoomManager {
     return toSnapshot(room);
   }
 
+  syncUserLevel(userId: string, level: number): RoomSnapshot | null {
+    const roomId = this.roomIdByUser.get(userId);
+    if (!roomId) return null;
+    const room = this.roomsById.get(roomId);
+    if (!room) return null;
+
+    if (room.slots.player1?.userId === userId) {
+      room.slots.player1 = {
+        ...room.slots.player1,
+        level,
+      };
+    } else if (room.slots.player2?.userId === userId) {
+      room.slots.player2 = {
+        ...room.slots.player2,
+        level,
+      };
+    }
+    return toSnapshot(room);
+  }
+
   leaveRoom(userId: string): LeaveRoomOutcome {
     const roomId = this.roomIdByUser.get(userId);
     if (!roomId) {

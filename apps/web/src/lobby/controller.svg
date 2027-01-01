@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 132 104">
+  <defs>
+    <linearGradient id="shell" x2=".35" y2="1">
+      <stop stop-color="#5979be"/><stop offset=".4" stop-color="#243e76"/><stop offset="1" stop-color="#091636"/>
+    </linearGradient>
+    <path id="pad" d="M16 32Q23 10 42 14Q66 18 90 14Q109 10 116 32C121 47 135 85 118 89C105 93 96 64 84 64H48C36 64 27 93 14 89C-3 85 11 47 16 32Z"/>
+    <g id="stick">
+      <circle r="11" fill="#030c22" stroke="#50dafa" stroke-width="2"/>
+      <circle r="7" fill="url(#shell)" stroke="#8eaedf"/>
+    </g>
+  </defs>
+  <g transform="rotate(12 66 52)">
+    <path d="M23 24Q21 6 46 10L49 18M109 24Q111 6 86 10L83 18" fill="#06112b" stroke="#76c9ff" stroke-width="2"/>
+    <use href="#pad" y="5" fill="#050d26" stroke="#149aff" stroke-width="2"/>
+    <use href="#pad" fill="url(#shell)" stroke="#9ceaff" stroke-width="2.5"/>
+    <use href="#stick" x="34" y="33"/><use href="#stick" x="80" y="52"/>
+    <path d="M46 44H54V50H60V58H54V64H46V58H40V50H46Z" fill="white" stroke="#050d26" stroke-width="2"/>
+    <g fill="#facc15" stroke="#070e2b" stroke-width="1.8">
+      <circle cx="98" cy="23" r="4.6"/><circle cx="98" cy="41" r="4.6"/>
+      <circle cx="89" cy="32" r="4.6" fill="#fff"/><circle cx="107" cy="32" r="4.6" fill="#5be9ff"/>
+    </g>
+    <path d="M57 27H61M71 27H75" stroke="#92ebff" stroke-width="4" stroke-linecap="round"/>
+  </g>
+</svg>

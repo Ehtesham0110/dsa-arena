@@ -10,6 +10,7 @@ import type {
   CourseProfile,
   Difficulty,
   MatchFinishReason,
+  MatchQuestionOutcome,
   MatchState,
   OnlinePlayerConnectionState,
   PlayerId,
@@ -24,6 +25,12 @@ import {
 } from '../puzzles/onlinePuzzleService';
 import type { RoomParticipant, RoomSnapshot } from '../rooms/RoomManager';
 import { AppError } from '../security/errors';
+import type {
+  AuthoritativeOnlineMatchInput,
+  AuthoritativeParticipantSummary,
+  ParticipantMatchProgressionResult,
+  RecordOnlineMatchResult,
+} from '../services/progressionService';
 
 export const ONLINE_SIMULATION_HZ = 30;
 export const ONLINE_SIMULATION_DT_SECONDS = 1 / ONLINE_SIMULATION_HZ;
@@ -98,6 +105,7 @@ export interface MatchFinishedPayload {
     readonly player2: OnlineMatchParticipantInfo;
   };
   readonly snapshot: SanitizedOnlineMatchSnapshot;
+  readonly progression?: ParticipantMatchProgressionResult | null;
 }
 
 export interface MatchConnectionStatusPayload {
@@ -173,6 +181,14 @@ export interface OnlineMatchManagerOptions {
   readonly trackSeedFactory?: () => number;
   readonly puzzleSeedFactory?: () => number;
   readonly onMatchForfeit?: (info: MatchForfeitInfo) => void;
+  readonly onMatchPersist?: (
+    input: AuthoritativeOnlineMatchInput,
+  ) => Promise<RecordOnlineMatchResult | null>;
+  readonly onProgressionUpdated?: (result: RecordOnlineMatchResult) => void;
+  readonly onPersistenceError?: (
+    err: unknown,
+    input: AuthoritativeOnlineMatchInput,
+  ) => void;
 }
 
 interface SlotRuntimeState {
@@ -319,8 +335,17 @@ export class OnlineMatchManager {
   private readonly autoScheduleLoops: boolean;
   private readonly trackSeedFactory: () => number;
   private readonly puzzleSeedFactory: () => number;
+  private readonly pendingPersistence = new Set<Promise<void>>();
   private emitter: MatchRuntimeEmitter | null = null;
   private forfeitListener: ((info: MatchForfeitInfo) => void) | null = null;
+  private matchPersistenceHandler:
+    | ((input: AuthoritativeOnlineMatchInput) => Promise<RecordOnlineMatchResult | null>)
+    | null = null;
+  private progressionUpdatedHandler: ((result: RecordOnlineMatchResult) => void) | null =
+    null;
+  private persistenceErrorHandler:
+    | ((err: unknown, input: AuthoritativeOnlineMatchInput) => void)
+    | null = null;
 
   constructor(options: OnlineMatchManagerOptions = {}) {
     this.now = options.now ?? (() => Date.now());
@@ -337,6 +362,9 @@ export class OnlineMatchManager {
     this.trackSeedFactory = options.trackSeedFactory ?? generateFreshSeed;
     this.puzzleSeedFactory = options.puzzleSeedFactory ?? generateFreshSeed;
     this.forfeitListener = options.onMatchForfeit ?? null;
+    this.matchPersistenceHandler = options.onMatchPersist ?? null;
+    this.progressionUpdatedHandler = options.onProgressionUpdated ?? null;
+    this.persistenceErrorHandler = options.onPersistenceError ?? null;
   }
 
   setEmitter(emitter: MatchRuntimeEmitter): void {
@@ -345,6 +373,27 @@ export class OnlineMatchManager {
 
   setForfeitListener(listener: (info: MatchForfeitInfo) => void): void {
     this.forfeitListener = listener;
+  }
+
+  setPersistenceHooks(hooks: {
+    readonly onMatchPersist?: (
+      input: AuthoritativeOnlineMatchInput,
+    ) => Promise<RecordOnlineMatchResult | null>;
+    readonly onProgressionUpdated?: (result: RecordOnlineMatchResult) => void;
+    readonly onPersistenceError?: (
+      err: unknown,
+      input: AuthoritativeOnlineMatchInput,
+    ) => void;
+  }): void {
+    this.matchPersistenceHandler = hooks.onMatchPersist ?? null;
+    this.progressionUpdatedHandler = hooks.onProgressionUpdated ?? null;
+    this.persistenceErrorHandler = hooks.onPersistenceError ?? null;
+  }
+
+  async flushPendingPersistence(): Promise<void> {
+    while (this.pendingPersistence.size > 0) {
+      await Promise.allSettled([...this.pendingPersistence]);
+    }
   }
 
   hasActiveMatchForRoom(roomId: string): boolean {
@@ -1509,17 +1558,99 @@ export class OnlineMatchManager {
     }
   }
 
+  private buildAuthoritativeMatchInput(
+    match: ActiveOnlineMatch,
+    serverTimeMs: number,
+  ): AuthoritativeOnlineMatchInput {
+    const buildParticipantSummary = (slot: PlayerId): AuthoritativeParticipantSummary => {
+      const slotState = match.slots[slot];
+      const player = match.state.players[slot];
+      const gatesCleared = player.checkpoints.filter(
+        (cp) => cp.status === 'UNLOCKED',
+      ).length;
+      const questionsAttempted = player.checkpoints.reduce(
+        (sum, cp) => sum + cp.attempts,
+        0,
+      );
+      const questionOutcomes: MatchQuestionOutcome[] = player.checkpoints.map((cp) => {
+        const puzzle = match.state.puzzles[cp.checkpointIndex];
+        return {
+          checkpointIndex: cp.checkpointIndex,
+          puzzleId: puzzle?.id ?? `gate-${cp.checkpointIndex}`,
+          category: puzzle?.category ?? 'ALGORITHM_TRACING',
+          topic: puzzle?.topic ?? 'Arrays',
+          difficulty: puzzle?.difficulty ?? match.state.difficulty,
+          question: puzzle?.question ?? `Gate ${cp.checkpointIndex + 1}`,
+          ...(puzzle?.explanation ? { explanation: puzzle.explanation } : {}),
+          attempts: cp.attempts,
+          correct: cp.status === 'UNLOCKED',
+          timedOutCount: cp.timedOutCount,
+        };
+      });
+
+      return {
+        userId: slotState.identity.userId,
+        username: slotState.identity.username,
+        slot,
+        finishTimeSeconds: player.finishTimeSeconds,
+        gatesCleared,
+        questionsAttempted,
+        questionsCorrect: gatesCleared,
+        heartsRemaining: player.hearts,
+        questionOutcomes,
+      };
+    };
+
+    const resolvedFinishReason: MatchFinishReason =
+      match.state.finishReason ??
+      (match.state.winnerId === null ? 'DRAW' : 'RACE_FINISH');
+
+    return {
+      matchId: match.matchId,
+      roomId: match.roomId,
+      difficulty: match.state.difficulty,
+      courseProfile: match.state.config.courseProfile,
+      checkpointCount: match.state.config.checkpointCount,
+      winnerSlot: match.state.winnerId,
+      finishReason: resolvedFinishReason,
+      startedAt: new Date(match.createdAtMs),
+      completedAt: new Date(serverTimeMs),
+      durationSeconds: match.state.elapsedSeconds,
+      participants: [buildParticipantSummary('player1'), buildParticipantSummary('player2')],
+    };
+  }
+
   private finishMatch(
     match: ActiveOnlineMatch,
     serverTimeMs: number,
     isDisconnectForfeit = false,
   ): void {
+    if (match.phase === 'FINISHED' || this.finishedMatchIds.has(match.matchId)) {
+      return;
+    }
+
     match.phase = 'FINISHED';
+    if (match.loopTimer !== null) {
+      clearInterval(match.loopTimer);
+      match.loopTimer = null;
+    }
+    this.recordFinishedMatchId(match.matchId);
+
     const players = {
       player1: match.slots.player1.identity,
       player2: match.slots.player2.identity,
     };
     const connections = this.buildConnectionsSnapshot(match, serverTimeMs);
+    const slotUserIds: Readonly<Record<PlayerId, string>> = {
+      player1: players.player1.userId,
+      player2: players.player2.userId,
+    };
+    const slotSocketIds: Readonly<Record<PlayerId, string | null>> = {
+      player1: match.slots.player1.controllingSocketId,
+      player2: match.slots.player2.controllingSocketId,
+    };
+    const authoritativeInput = this.buildAuthoritativeMatchInput(match, serverTimeMs);
+
     const forfeitInfo: MatchForfeitInfo | null = isDisconnectForfeit
       ? {
           matchId: match.matchId,
@@ -1529,36 +1660,43 @@ export class OnlineMatchManager {
         }
       : null;
 
-    if (this.emitter) {
-      for (const slot of ['player1', 'player2'] as const) {
-        const snapshot = serializeSafeViewerSnapshot(match.state, {
+    const envelopes: Record<PlayerId, MatchFinishedPayload> = {
+      player1: {
+        matchId: match.matchId,
+        roomId: match.roomId,
+        serverTimeMs,
+        elapsedSeconds: match.state.elapsedSeconds,
+        finishReason: match.state.finishReason,
+        winnerId: match.state.winnerId,
+        localPlayerId: 'player1',
+        connections,
+        players,
+        snapshot: serializeSafeViewerSnapshot(match.state, {
           matchId: match.matchId,
           tick: match.tick,
           phase: 'FINISHED',
-          viewerPlayerId: slot,
-        });
-        const payload: MatchFinishedPayload = {
+          viewerPlayerId: 'player1',
+        }),
+      },
+      player2: {
+        matchId: match.matchId,
+        roomId: match.roomId,
+        serverTimeMs,
+        elapsedSeconds: match.state.elapsedSeconds,
+        finishReason: match.state.finishReason,
+        winnerId: match.state.winnerId,
+        localPlayerId: 'player2',
+        connections,
+        players,
+        snapshot: serializeSafeViewerSnapshot(match.state, {
           matchId: match.matchId,
-          roomId: match.roomId,
-          serverTimeMs,
-          elapsedSeconds: match.state.elapsedSeconds,
-          finishReason: match.state.finishReason,
-          winnerId: match.state.winnerId,
-          localPlayerId: slot,
-          connections,
-          players,
-          snapshot,
-        };
-        assertNoPrivateLeaks(payload, { allowPostMatchDisclosures: true });
-        this.emitter.emitMatchFinished(
-          match.slots[slot].identity.userId,
-          payload,
-          match.slots[slot].controllingSocketId,
-        );
-      }
-    }
+          tick: match.tick,
+          phase: 'FINISHED',
+          viewerPlayerId: 'player2',
+        }),
+      },
+    };
 
-    this.recordFinishedMatchId(match.matchId);
     if (isDisconnectForfeit) {
       this.clearRematchSession(match.roomId);
       this.completedMatchByRoomId.delete(match.roomId);
@@ -1580,10 +1718,66 @@ export class OnlineMatchManager {
         participants: players,
       });
     }
+
     this.destroyMatchRuntime(match);
-    if (forfeitInfo) {
-      this.forfeitListener?.(forfeitInfo);
+
+    if (!this.matchPersistenceHandler) {
+      if (this.emitter) {
+        for (const slot of ['player1', 'player2'] as const) {
+          assertNoPrivateLeaks(envelopes[slot], { allowPostMatchDisclosures: true });
+          this.emitter.emitMatchFinished(
+            slotUserIds[slot],
+            envelopes[slot],
+            slotSocketIds[slot],
+          );
+        }
+      }
+      if (forfeitInfo) {
+        this.forfeitListener?.(forfeitInfo);
+      }
+      return;
     }
+
+    const persistenceHandler = this.matchPersistenceHandler;
+    let taskPromise: Promise<void>;
+    taskPromise = (async () => {
+      let persisted: RecordOnlineMatchResult | null = null;
+      try {
+        persisted = await persistenceHandler(authoritativeInput);
+      } catch (err) {
+        this.persistenceErrorHandler?.(err, authoritativeInput);
+      }
+
+      if (this.emitter) {
+        for (const slot of ['player1', 'player2'] as const) {
+          const payload: MatchFinishedPayload = {
+            ...envelopes[slot],
+            progression: persisted ? persisted.participants[slot] : null,
+          };
+          assertNoPrivateLeaks(payload, { allowPostMatchDisclosures: true });
+          this.emitter.emitMatchFinished(
+            slotUserIds[slot],
+            payload,
+            slotSocketIds[slot],
+          );
+        }
+      }
+
+      if (persisted) {
+        try {
+          this.progressionUpdatedHandler?.(persisted);
+        } catch {
+          // Non-fatal room level sync failure
+        }
+      }
+
+      if (forfeitInfo) {
+        this.forfeitListener?.(forfeitInfo);
+      }
+    })().finally(() => {
+      this.pendingPersistence.delete(taskPromise);
+    });
+    this.pendingPersistence.add(taskPromise);
   }
 
   private recordFinishedMatchId(matchId: string): void {

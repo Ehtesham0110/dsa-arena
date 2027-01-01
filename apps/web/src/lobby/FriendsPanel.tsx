@@ -12,7 +12,6 @@ export function FriendsPanel() {
   const party = usePartyState();
   const online = useOnlineState();
   const [friendTarget, setFriendTarget] = useState('');
-  const [joinCodeInput, setJoinCodeInput] = useState('');
   const isOnline = online.status === 'CONNECTED' && online.user !== null;
 
   if (isOnline && online.user) {
@@ -34,15 +33,6 @@ export function FriendsPanel() {
       if (!target) return;
       void onlineStore.sendFriendRequest(target).then((res) => {
         if (res.ok) setFriendTarget('');
-      });
-    };
-
-    const handleJoinByCode = (e: React.FormEvent) => {
-      e.preventDefault();
-      const code = joinCodeInput.trim();
-      if (!code) return;
-      void onlineStore.joinRoomByCode(code).then((joined) => {
-        if (joined) setJoinCodeInput('');
       });
     };
 
@@ -102,22 +92,7 @@ export function FriendsPanel() {
             </button>
           </form>
 
-          <form className="friends-inline-form" onSubmit={handleJoinByCode}>
-            <input
-              type="text"
-              className="friends-search-input"
-              placeholder="Join 1v1 room code..."
-              value={joinCodeInput}
-              onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-              data-testid="online-room-code-input"
-            />
-            <button
-              type="submit"
-              className="friend-btn friend-btn--invite"
-              data-testid="online-room-join-btn"
-            >
-              Join
-            </button>
+          <div className="friends-inline-form">
             <button
               type="button"
               className="friend-btn friend-btn--accept"
@@ -126,7 +101,7 @@ export function FriendsPanel() {
             >
               New Room
             </button>
-          </form>
+          </div>
 
           <input
             type="search"

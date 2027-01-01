@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 322 191">
+  <title>DSA ARENA</title>
+  <defs>
+    <linearGradient id="gold" x2="0" y2="1">
+      <stop stop-color="#fffba2"/>
+      <stop offset=".2" stop-color="#ffe533"/>
+      <stop offset=".53" stop-color="#ffb00b"/>
+      <stop offset=".54" stop-color="#ff8504"/>
+      <stop offset=".84" stop-color="#ffb61a"/>
+      <stop offset="1" stop-color="#fff065"/>
+    </linearGradient>
+    <g id="a" fill-rule="evenodd">
+      <path d="M0 77 18 12 13 5 39 0 60 77 39 77 42 71 39 60H20L16 72 19 77ZM24 46H35L30 23Z"/>
+    </g>
+    <g id="letters" fill-rule="evenodd">
+      <g transform="translate(48 8) scale(1.24 1.09)">
+        <path d="M-5 0H38L58 18V61L42 77H0L5 70V10ZM22 15V62H34L41 55V24L32 15Z"/>
+        <path d="M119 0 114 21 107 15H85L81 19V28L114 39 119 46V64L105 77H62L67 56 74 62H97L102 57V51L69 40 64 34V13L78 0Z"/>
+        <use href="#a" x="123"/>
+      </g>
+      <g transform="translate(9 101)">
+        <use href="#a"/>
+        <path d="M61 0H104L117 13V37L105 48 123 77H101L86 50H82V70L87 77H61L66 70V8ZM82 15V35H95L101 30V20L96 15Z"/>
+        <path d="M122 0H176L171 20 166 15H143V31H168L162 46H143V62H166L176 55 171 77H122L127 70V7Z"/>
+        <path d="M178 0H199L221 43V7L216 0H241L237 7V77H221L198 35V70L203 77H178L182 70V7Z"/>
+        <use href="#a" x="243"/>
+      </g>
+    </g>
+    <g id="facets" fill="#fff890">
+      <path d="M0 77 18 12 13 5 24 11 7 70ZM13 5 39 0 34 7 24 11ZM20 60 39 60 43 55 17 55Z"/>
+      <path fill="#b73b00" d="M39 0 60 77 52 71 34 7ZM24 46 35 46 39 50 20 50Z"/>
+    </g>
+  </defs>
+  <g stroke-linejoin="round">
+    <use href="#letters" y="4" stroke="#070f2e" stroke-width="10"/>
+    <use href="#letters" stroke="#070f2e" stroke-width="8"/>
+    <use href="#letters" y="4" stroke="#8d2906" stroke-width="3"/>
+    <use href="#letters" stroke="#ffcf23" stroke-width="2"/>
+    <use href="#letters" fill="url(#gold)"/>
+  </g>
+  <g fill="#fff890" transform="translate(48 8) scale(1.24 1.09)">
+    <path d="M-5 0H38L35 6H9ZM5 10 12 7V69L5 70ZM22 62H34L41 55 47 58 37 68H16Z"/>
+    <path fill="#b73b00" d="M38 0 58 18V61L51 57V21L35 6ZM22 15 16 9H34L46 21 41 24 32 15Z"/>
+    <path d="M78 0H119L111 6H79L70 16 64 13ZM64 13 70 16V31L64 34ZM81 28 114 39 119 46 76 32ZM74 62H97L102 57 108 60 100 68H72L67 56Z"/>
+    <path fill="#b73b00" d="M119 46V64L105 77H62L71 71H102L113 61V50ZM69 40 76 37 108 48 102 51Z"/>
+    <use href="#facets" x="123"/>
+  </g>
+  <g transform="translate(9 101)" fill="#fff890">
+    <use href="#facets"/><use href="#facets" x="243"/>
+    <path d="M61 0H104L101 6H72ZM66 8 72 6V68L66 70ZM82 35H95L101 30 107 33 98 41H77ZM122 0H176L168 6H133ZM127 7 133 6V69L127 70ZM143 31H168L160 37H137ZM143 62H166L176 55 167 68H137ZM178 0H199L195 6H188ZM182 7 188 6V69L182 70ZM221 7 227 6V58L221 43Z"/>
+    <path fill="#b73b00" d="M104 0 117 13V37L105 48 123 77 112 71 97 46 111 34V16L101 6ZM143 15H166L161 10H137ZM143 46H162L158 41H137ZM199 0 221 43 219 52 195 6ZM241 0 237 7V77L231 71V6Z"/>
+  </g>
+</svg>

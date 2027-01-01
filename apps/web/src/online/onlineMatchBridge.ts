@@ -252,6 +252,28 @@ export function createOnlineMatchBridge(): OnlineMatchBridge {
     if (!payload || payload.matchId !== state.matchId || !payload.snapshot) {
       return;
     }
+    const reward = payload.progression;
+    if (reward && (
+      (!reward.credited && !reward.alreadyCredited) ||
+      reward.matchId !== payload.matchId ||
+      reward.slot !== payload.localPlayerId ||
+      reward.userId !== payload.players[payload.localPlayerId].userId
+    )) {
+      // Accept the race outcome, but allow a later confirmed completion.
+      payload = { ...payload, progression: null };
+    }
+    if (state.phase === 'FINISHED' && state.finishedResult?.matchId === payload.matchId) {
+      const hadConfirmedProgression = Boolean(state.finishedResult.progression);
+      const hasNewProgression = Boolean(payload.progression);
+      if (hadConfirmedProgression || !hasNewProgression) {
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        finishedResult: payload,
+      }));
+      return;
+    }
     pendingAnswerBaselineAttempts = null;
     pendingAnswerBaselineTimedOutCount = null;
     setState((prev) => ({

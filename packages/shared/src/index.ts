@@ -5,3 +5,4 @@ export * from './puzzles';
 export * from './commands';
 export * from './onlineSnapshot';
 export * from './simulation';
+export * from './progression';

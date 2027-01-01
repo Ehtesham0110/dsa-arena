@@ -1,74 +1,36 @@
 import type {
   Difficulty,
+  LearningAnalyticsState,
+  LearningDimensionStats,
+  LevelCurveConfig,
+  LevelProgress,
+  LevelRewardMetadata,
   MatchFinishReason,
+  MatchOutcome,
+  MatchQuestionOutcome,
   MatchStatus,
   Player2Mode,
   PlayerId,
+  ProgressionStats,
   PuzzleCategory,
+  XpBreakdown,
+  XpRewardRules,
 } from '@dsa-arena/shared';
 
-export type MatchOutcome = 'WIN' | 'LOSS' | 'DRAW';
+export type {
+  LearningAnalyticsState,
+  LearningDimensionStats,
+  LevelCurveConfig,
+  LevelProgress,
+  LevelRewardMetadata,
+  MatchOutcome,
+  MatchQuestionOutcome,
+  ProgressionStats,
+  XpBreakdown,
+  XpRewardRules,
+};
 
 export type EligibleGameMode = Player2Mode;
-
-export interface XpRewardRules {
-  readonly xpPerCorrectAnswer: number;
-  readonly raceCompletionXp: number;
-  readonly victoryBonusXp: number;
-}
-
-export interface LevelCurveConfig {
-  /** XP required to advance from Level 1 to Level 2. */
-  readonly baseXpPerLevel: number;
-  /** Additional XP added to the requirement for each subsequent level. */
-  readonly xpStepPerLevel: number;
-}
-
-export interface LevelRewardMetadata {
-  readonly level: number;
-  readonly rewardKey: string;
-  readonly label: string;
-}
-
-export interface LevelProgress {
-  readonly totalXp: number;
-  readonly level: number;
-  readonly xpIntoLevel: number;
-  readonly xpRequiredForNextLevel: number;
-  readonly xpToNextLevel: number;
-  readonly progressPercent: number;
-  readonly currentLevelFloorXp: number;
-  readonly nextLevelThresholdXp: number;
-}
-
-export interface MatchQuestionOutcome {
-  readonly checkpointIndex: number;
-  readonly puzzleId: string;
-  readonly category: PuzzleCategory;
-  readonly topic: string;
-  readonly difficulty: Difficulty;
-  readonly question: string;
-  readonly explanation?: string;
-  readonly attempts: number;
-  readonly correct: boolean;
-  readonly timedOutCount: number;
-}
-
-export interface LearningDimensionStats {
-  readonly attempted: number;
-  readonly correct: number;
-  readonly accuracyPercent: number | null;
-}
-
-export interface LearningAnalyticsState {
-  /** Number of completed matches with genuine topic/category/difficulty breakdown. */
-  readonly trackedMatches: number;
-  /** Number of legacy/unclassified matches predating topic-level tracking. */
-  readonly legacyUnclassifiedMatches: number;
-  readonly byTopic: Readonly<Record<string, LearningDimensionStats>>;
-  readonly byCategory: Readonly<Partial<Record<PuzzleCategory, LearningDimensionStats>>>;
-  readonly byDifficulty: Readonly<Partial<Record<Difficulty, LearningDimensionStats>>>;
-}
 
 export interface StruggledTopicInsight {
   readonly topic: string;
@@ -106,13 +68,6 @@ export interface CompletedMatchInput {
   readonly questionOutcomes?: readonly MatchQuestionOutcome[];
 }
 
-export interface XpBreakdown {
-  readonly correctAnswerXp: number;
-  readonly completionXp: number;
-  readonly victoryBonusXp: number;
-  readonly totalXp: number;
-}
-
 export interface MatchHistoryRecord {
   readonly matchId: string;
   readonly completedAt: string;
@@ -127,17 +82,6 @@ export interface MatchHistoryRecord {
   readonly xpAwarded: number;
   readonly xpBreakdown: XpBreakdown;
   readonly questionOutcomes?: readonly MatchQuestionOutcome[];
-}
-
-export interface ProgressionStats {
-  readonly totalMatches: number;
-  readonly wins: number;
-  readonly losses: number;
-  readonly draws: number;
-  readonly totalGatesCleared: number;
-  readonly totalQuestionsAttempted: number;
-  readonly totalCorrectAnswers: number;
-  readonly accuracyPercent: number | null;
 }
 
 export interface ProgressionState {

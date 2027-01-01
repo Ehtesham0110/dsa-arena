@@ -19,7 +19,6 @@ export function RacePrepScreen({
   onBackToLobby,
 }: RacePrepScreenProps) {
   const online = useOnlineState();
-  const [joinCode, setJoinCode] = useState('');
   const [isStartingOnline, setIsStartingOnline] = useState(false);
   const summary = getMatchSummary(config, playerName);
   const isFriendsRace = config.mode === 'FRIENDS_RACE';
@@ -132,21 +131,8 @@ export function RacePrepScreen({
                     >
                       Create 1v1 Room
                     </button>
-                    <input
-                      type="text"
-                      className="friends-search-input"
-                      placeholder="Room code..."
-                      value={joinCode}
-                      onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                      data-testid="prep-join-code-input"
-                    />
-                    <button
-                      type="button"
-                      className="friend-btn friend-btn--invite"
-                      onClick={() => void onlineStore.joinRoomByCode(joinCode)}
-                      data-testid="prep-join-code-btn"
-                    >
-                      Join Room
+                    <button type="button" className="friend-btn friend-btn--invite" onClick={onBackToLobby}>
+                      Join from Home
                     </button>
                   </div>
                 </div>

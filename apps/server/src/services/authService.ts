@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { getLevelProgress } from '@dsa-arena/shared';
 import type { ServerConfig } from '../config/env';
 import { UserModel } from '../models/User';
 import type { AppearanceSubdoc, UserHydratedDoc } from '../models/User';
@@ -28,15 +29,7 @@ const DEFAULT_APPEARANCE: AppearanceSubdoc = {
 const FRIEND_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 export function computeLevelFromXp(totalXp: number): number {
-  let level = 1;
-  let remaining = Math.max(0, Math.floor(totalXp));
-  let needed = 100;
-  while (remaining >= needed) {
-    remaining -= needed;
-    level += 1;
-    needed = 100 + (level - 1) * 50;
-  }
-  return level;
+  return getLevelProgress(totalXp).level;
 }
 
 export function toPublicUserProfile(doc: {

@@ -41,7 +41,10 @@ import {
   createOnlineRaceRuntime,
   onlineRaceRuntime,
 } from './onlineRaceRuntime';
-import { onlineStore } from './onlineStore';
+import {
+  createEmptyOnlineProgressionState,
+  onlineStore,
+} from './onlineStore';
 import type { OnlineStore } from './onlineStore';
 import type {
   OnlineMatchParticipantInfo,
@@ -187,6 +190,7 @@ function makeMockOnlineStore(initialState: OnlineState): {
       return () => listeners.delete(listener);
     },
     bootstrapSession: async () => undefined,
+    refreshProgression: async () => undefined,
     refreshFriends: async () => undefined,
     syncProfile: async () => undefined,
     sendFriendRequest: async () => ({ ok: true, message: '' }),
@@ -247,6 +251,7 @@ function buildOnlineState(options: {
       totalXp: 0,
       appearance: participants[localPlayerId].appearance,
     },
+    progression: createEmptyOnlineProgressionState(),
     friends: [],
     incomingRequests: [],
     outgoingRequests: [],

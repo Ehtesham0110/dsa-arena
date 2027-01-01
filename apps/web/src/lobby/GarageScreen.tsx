@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { onlineStore, useOnlineState } from '../online/onlineStore';
 import {
   ACCENT_COLOR_OPTIONS,
   ACCESSORY_OPTIONS,
@@ -52,6 +53,8 @@ export function GarageScreen({
   onBackToLobby,
 }: GarageScreenProps) {
   const progression = useProgressionSnapshot();
+  const online = useOnlineState();
+  const onlineProg = online.progression;
   const { levelProgress, persistence } = progression;
   const { stats } = progression.state;
   const [usernameDraft, setUsernameDraft] = useState(savedProfile.username);
@@ -138,8 +141,39 @@ export function GarageScreen({
         </div>
 
         <div className="garage-top-right">
+          <div className="garage-online-chip" data-testid="garage-online-hud">
+            {onlineProg.loaded ? (
+              <>
+                <span className="garage-track-tag is-online">ONLINE 1V1</span>
+                <strong>LVL {onlineProg.levelProgress.level}</strong>
+                <span>{onlineProg.levelProgress.totalXp} XP</span>
+                <span>
+                  {onlineProg.stats.wins}W/{onlineProg.stats.losses}L
+                </span>
+              </>
+            ) : onlineProg.status === 'ERROR' ? (
+              <>
+                <span className="garage-track-tag is-online">ONLINE 1V1</span>
+                <span>Sync error</span>
+                <button
+                  type="button"
+                  className="lobby-inline-retry-btn"
+                  onClick={() => void onlineStore.refreshProgression({ force: true })}
+                  data-testid="garage-online-retry-btn"
+                >
+                  Retry
+                </button>
+              </>
+            ) : onlineProg.status === 'LOADING' || online.status === 'CONNECTING' ? (
+              <span data-testid="garage-online-loading">ONLINE 1V1 · Loading...</span>
+            ) : (
+              <span data-testid="garage-online-offline">ONLINE 1V1 · Offline</span>
+            )}
+          </div>
+
           <div className="garage-xp-hud">
             <div className="garage-xp-meta">
+              <span className="garage-track-tag is-ai">AI MODE</span>
               <span>{levelProgress.totalXp} XP</span>
               <span>
                 {levelProgress.xpIntoLevel}/{levelProgress.xpRequiredForNextLevel}

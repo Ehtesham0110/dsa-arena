@@ -285,7 +285,9 @@ export function attachSocketServer(
       outcome.leftRoomId,
       leavingUserId,
     );
-    if (!forfeited) {
+    if (forfeited) {
+      await deps.matchManager.flushPendingPersistence();
+    } else {
       deps.matchManager.cancelRematchForRoom(
         outcome.leftRoomId,
         rematchCancelReason,

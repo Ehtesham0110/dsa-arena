@@ -1,6 +1,12 @@
 import { useSyncExternalStore } from 'react';
 import { io } from 'socket.io-client';
 import type { Socket } from 'socket.io-client';
+import {
+  MAX_MATCH_HISTORY_RECORDS,
+  createEmptyLearningAnalytics,
+  createEmptyProgressionStats,
+  getLevelProgress,
+} from '@dsa-arena/shared';
 import type { Difficulty, PlayerInput } from '@dsa-arena/shared';
 import type { CharacterAppearance, StorageLike } from '../profile';
 import {
@@ -12,6 +18,9 @@ import type {
   OnlineFriendRequest,
   OnlineFriendStatus,
   OnlineFriendSummary,
+  OnlineMatchFinishedPayload,
+  OnlineProgressionApiResponse,
+  OnlineProgressionState,
   OnlineRematchActionResult,
   OnlineRoomInvitation,
   OnlineRoomSnapshot,
@@ -41,6 +50,7 @@ export interface OnlineStore {
     readonly username?: string;
     readonly appearance?: CharacterAppearance;
   }): Promise<void>;
+  refreshProgression(options?: { readonly force?: boolean }): Promise<void>;
   refreshFriends(): Promise<void>;
   syncProfile(updates: {
     readonly username?: string;
@@ -146,9 +156,26 @@ function resolveDefaultServerUrl(): string {
   return (envUrl?.trim() || 'http://localhost:3001').replace(/\/+$/, '');
 }
 
+export function createEmptyOnlineProgressionState(): OnlineProgressionState {
+  return {
+    status: 'IDLE',
+    loaded: false,
+    error: null,
+    totalXp: 0,
+    levelProgress: getLevelProgress(0),
+    stats: createEmptyProgressionStats(),
+    unlockedBadges: [],
+    history: [],
+    learning: createEmptyLearningAnalytics(),
+    lastMatchResult: null,
+    updatedAtMs: null,
+  };
+}
+
 const INITIAL_ONLINE_STATE: OnlineState = {
   status: 'DISCONNECTED',
   user: null,
+  progression: createEmptyOnlineProgressionState(),
   friends: [],
   incomingRequests: [],
   outgoingRequests: [],
@@ -182,6 +209,33 @@ export function createOnlineStore(options?: {
     readonly appearance?: CharacterAppearance;
   } | undefined;
   let disposed = false;
+  let sessionGeneration = 0;
+  let progressionRequestSeq = 0;
+  let inFlightProgressionPromise: Promise<void> | null = null;
+  let inFlightProgressionSeq = 0;
+  const appliedFinishedMatchIds = new Set<string>();
+  const pendingReconciliationMatchIds = new Set<string>();
+  let reconciliationTimer: ReturnType<typeof setTimeout> | undefined;
+  let reconciliationAttempt = 0;
+
+  function resetReconciliation() {
+    clearTimeout(reconciliationTimer);
+    reconciliationTimer = undefined;
+    reconciliationAttempt = 0;
+    pendingReconciliationMatchIds.clear();
+  }
+
+  // Persistence can lag a successful GET. Keep checking through the server's
+  // claim-expiry window, then leave manual retry available.
+  function scheduleReconciliation() {
+    const delay = [1000, 3000, 8000, 16000, 30000, 30000][reconciliationAttempt];
+    if (reconciliationTimer || delay === undefined || !pendingReconciliationMatchIds.size) return;
+    reconciliationTimer = setTimeout(() => {
+      reconciliationTimer = undefined;
+      reconciliationAttempt += 1;
+      void refreshProgression();
+    }, delay);
+  }
   const listeners = new Set<OnlineListener>();
   const matchBridge = createOnlineMatchBridge();
 
@@ -242,8 +296,73 @@ export function createOnlineStore(options?: {
     }
   };
 
+  function applyFinishedMatchProgression(finished: OnlineMatchFinishedPayload): void {
+    const matchId = finished.matchId;
+    const p = finished.progression ?? null;
+
+    // Never apply another account's progression result
+    if (p && state.user && p.userId !== state.user.userId) {
+      return;
+    }
+
+    if (appliedFinishedMatchIds.has(matchId)) {
+      return;
+    }
+
+    if (p) {
+      pendingReconciliationMatchIds.delete(matchId);
+      appliedFinishedMatchIds.add(matchId);
+      if (appliedFinishedMatchIds.size > 256) {
+        const oldest = appliedFinishedMatchIds.values().next().value;
+        if (oldest !== undefined) {
+          appliedFinishedMatchIds.delete(oldest);
+        }
+      }
+
+      setState((prev) => ({
+        ...prev,
+        user: prev.user
+          ? {
+              ...prev.user,
+              level: p.newLevel,
+              totalXp: p.newTotalXp,
+            }
+          : prev.user,
+        progression: {
+          ...prev.progression,
+          status: 'READY',
+          loaded: true,
+          error: null,
+          totalXp: p.newTotalXp,
+          levelProgress: p.levelProgress,
+          stats: p.stats,
+          unlockedBadges: p.unlockedBadges,
+          lastMatchResult: p,
+          updatedAtMs: Date.now(),
+        },
+      }));
+    } else {
+      // Delayed or failed server persistence during match:finished -> do not award XP locally,
+      // and request authoritative API reconciliation once per matchId.
+      if (pendingReconciliationMatchIds.has(matchId)) {
+        return;
+      }
+      pendingReconciliationMatchIds.add(matchId);
+      reconciliationAttempt = 0;
+    }
+
+    void refreshProgression({ force: true });
+  }
+
   matchBridge.subscribe((activeMatch) => {
+    const finished =
+      activeMatch.phase === 'FINISHED' && activeMatch.finishedResult
+        ? activeMatch.finishedResult
+        : null;
     setState((prev) => (prev.activeMatch === activeMatch ? prev : { ...prev, activeMatch }));
+    if (finished) {
+      applyFinishedMatchProgression(finished);
+    }
   });
 
   async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -308,6 +427,109 @@ export function createOnlineStore(options?: {
     });
   }
 
+  async function refreshProgression(
+    refreshOptions: { readonly force?: boolean } = {},
+  ): Promise<void> {
+    if (!token || disposed) return;
+    if (inFlightProgressionPromise && !refreshOptions.force) {
+      return inFlightProgressionPromise;
+    }
+
+    progressionRequestSeq += 1;
+    const mySeq = progressionRequestSeq;
+    const myGen = sessionGeneration;
+
+    setState((prev) => ({
+      ...prev,
+      progression: {
+        ...prev.progression,
+        status: 'LOADING',
+        error: null,
+      },
+    }));
+
+    const task = (async () => {
+      try {
+        const res = await apiFetch<OnlineProgressionApiResponse>('/api/progression');
+        if (disposed || myGen !== sessionGeneration || mySeq !== progressionRequestSeq) {
+          return;
+        }
+
+        for (const entry of res.history) pendingReconciliationMatchIds.delete(entry.matchId);
+        if (!pendingReconciliationMatchIds.size) resetReconciliation();
+        setState((prev) => {
+          // A read from before a confirmed finish must not roll back the reward.
+          if (res.stats.totalMatches < prev.progression.stats.totalMatches) {
+            return { ...prev, progression: { ...prev.progression, status: 'READY' } };
+          }
+          const nextHistory = res.history.slice(0, MAX_MATCH_HISTORY_RECORDS);
+          const finishedMatchId = prev.activeMatch.finishedResult?.matchId ?? null;
+          const matchedHistoryEntry = finishedMatchId
+            ? nextHistory.find((entry) => entry.matchId === finishedMatchId)
+            : undefined;
+
+          return {
+            ...prev,
+            user: prev.user
+              ? {
+                  ...prev.user,
+                  level: res.levelProgress.level,
+                  totalXp: res.levelProgress.totalXp,
+                }
+              : res.user,
+            progression: {
+              ...prev.progression,
+              status: 'READY',
+              loaded: true,
+              error: null,
+              totalXp: res.levelProgress.totalXp,
+              levelProgress: res.levelProgress,
+              stats: res.stats,
+              unlockedBadges: res.unlockedBadges,
+              history: nextHistory,
+              learning: res.learning,
+              lastMatchResult: matchedHistoryEntry &&
+                matchedHistoryEntry.matchId !== prev.progression.lastMatchResult?.matchId
+                ? {
+                    matchId: matchedHistoryEntry.matchId,
+                    userId: res.user.userId,
+                    outcome: matchedHistoryEntry.result,
+                    xpBreakdown: matchedHistoryEntry.xpBreakdown,
+                    levelProgress: res.levelProgress,
+                  }
+                : prev.progression.lastMatchResult,
+              updatedAtMs: Date.now(),
+            },
+          };
+        });
+      } catch (err) {
+        if (disposed || myGen !== sessionGeneration || mySeq !== progressionRequestSeq) {
+          return;
+        }
+        setState((prev) => ({
+          ...prev,
+          progression: {
+            ...prev.progression,
+            status: 'ERROR',
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Could not load Online 1v1 progression.',
+          },
+        }));
+      } finally {
+        if (inFlightProgressionSeq === mySeq) {
+          inFlightProgressionPromise = null;
+          if (!disposed && myGen === sessionGeneration) scheduleReconciliation();
+        }
+      }
+    })();
+
+    inFlightProgressionSeq = mySeq;
+    inFlightProgressionPromise = task;
+    return task;
+  }
+
   async function refreshFriends(): Promise<void> {
     if (!token) return;
     try {
@@ -369,6 +591,14 @@ export function createOnlineStore(options?: {
         const pendingMatchId = matchBridge.getState().matchId ?? undefined;
         setState((prev) => ({ ...prev, status: 'CONNECTED', error: null }));
         void refreshFriends();
+        if (
+          settled ||
+          wasMatchReconnecting ||
+          !state.progression.loaded ||
+          state.progression.status === 'ERROR'
+        ) {
+          void refreshProgression();
+        }
         client.emit('room:get_state', (ack: SocketAck<{ room: OnlineRoomSnapshot | null }>) => {
           if (ack && ack.ok) {
             setState((prev) => ({ ...prev, activeRoom: ack.room }));
@@ -521,7 +751,17 @@ export function createOnlineStore(options?: {
               throw err;
             }
             token = null;
+            sessionGeneration += 1;
+            progressionRequestSeq += 1;
+            inFlightProgressionPromise = null;
+            appliedFinishedMatchIds.clear();
+            resetReconciliation();
             clearStoredSession(storage);
+            setState((prev) => ({
+              ...prev,
+              user: null,
+              progression: createEmptyOnlineProgressionState(),
+            }));
           }
         }
 
@@ -560,7 +800,10 @@ export function createOnlineStore(options?: {
         }
 
         setState((prev) => ({ ...prev, user }));
-        await connectSocket(token!);
+        await Promise.all([
+          connectSocket(token!),
+          refreshProgression(),
+        ]);
         await refreshFriends();
       } catch {
         setState((prev) => ({ ...prev, status: 'UNAVAILABLE' }));
@@ -789,6 +1032,11 @@ export function createOnlineStore(options?: {
 
   function disconnect(): void {
     disposed = true;
+    sessionGeneration += 1;
+    progressionRequestSeq += 1;
+    inFlightProgressionPromise = null;
+    appliedFinishedMatchIds.clear();
+    resetReconciliation();
     clearRetryTimer();
     clearReconnectCountdownTimer();
     if (socket) {
@@ -808,6 +1056,7 @@ export function createOnlineStore(options?: {
       return () => listeners.delete(listener);
     },
     bootstrapSession,
+    refreshProgression,
     refreshFriends,
     syncProfile,
     sendFriendRequest,

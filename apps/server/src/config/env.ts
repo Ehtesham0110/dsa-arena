@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 export interface ServerConfig {
   readonly port: number;
@@ -26,6 +27,20 @@ function parsePort(raw?: string): number {
   return parsed;
 }
 
+// Keep local guest sessions valid across dev-server restarts. This file is
+// ignored by git and never used in production or when SESSION_SECRET is set.
+function developmentSessionSecret(): string {
+  const path = new URL('../../.session-secret.local', import.meta.url);
+  try {
+    writeFileSync(path, crypto.randomBytes(32).toString('hex'), { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+  const secret = readFileSync(path, 'utf8').trim();
+  if (secret.length < 16) throw new Error('Invalid development session secret.');
+  return secret;
+}
+
 export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const nodeEnv = parseNodeEnv(env.NODE_ENV);
   const port = parsePort(env.PORT);
@@ -45,7 +60,9 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
   const sessionSecret =
     rawSecret && rawSecret !== INSECURE_PLACEHOLDER_SECRET
       ? rawSecret
-      : crypto.randomBytes(32).toString('hex');
+      : nodeEnv === 'development'
+        ? developmentSessionSecret()
+        : crypto.randomBytes(32).toString('hex');
 
   return {
     port,

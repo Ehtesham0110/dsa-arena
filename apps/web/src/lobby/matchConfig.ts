@@ -55,8 +55,7 @@ export const GAME_MODE_OPTIONS: readonly GameModeOption[] = [
     id: 'SOLO_RACE',
     title: 'AI MODE',
     badge: '1P VS AI',
-    description:
-      'Race through 5 DSA checkpoint gates and obstacles against the AI Rival.',
+    description: 'COMPETE AGAINST AI',
     supported: true,
     player2Mode: 'AUTO_RIVAL',
     opponentLabel: 'Auto-Rival (AI)',
@@ -76,8 +75,7 @@ export const GAME_MODE_OPTIONS: readonly GameModeOption[] = [
     id: 'FRIENDS_RACE',
     title: 'ONLINE 1V1',
     badge: 'ONLINE 1V1',
-    description:
-      'Compete live against a friend or online challenger on separate screens.',
+    description: 'CHALLENGE ANOTHER PLAYER',
     supported: false,
     comingSoon: true,
     opponentLabel: 'Online Opponent',

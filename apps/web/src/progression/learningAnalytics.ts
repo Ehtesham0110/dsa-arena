@@ -1,110 +1,27 @@
-import type { Difficulty, PuzzleCategory } from '@dsa-arena/shared';
+import {
+  computeAccuracyPercent,
+  createEmptyLearningAnalytics,
+  updateLearningAnalytics,
+} from '@dsa-arena/shared';
 import type {
   LearningAnalyticsState,
-  LearningDimensionStats,
   MatchHistoryRecord,
   MatchLearningSummary,
   MatchQuestionOutcome,
   StruggledTopicInsight,
 } from './progressionTypes';
 
+export {
+  computeAccuracyPercent,
+  createEmptyLearningAnalytics,
+  updateLearningAnalytics,
+};
+
 export interface TopicAccuracyEntry {
   readonly topic: string;
   readonly attempted: number;
   readonly correct: number;
   readonly accuracyPercent: number | null;
-}
-
-export function computeAccuracyPercent(
-  correct: number,
-  attempted: number,
-): number | null {
-  if (attempted <= 0) {
-    return null;
-  }
-  return Math.round((correct / attempted) * 100);
-}
-
-export function createEmptyLearningAnalytics(): LearningAnalyticsState {
-  return {
-    trackedMatches: 0,
-    legacyUnclassifiedMatches: 0,
-    byTopic: {},
-    byCategory: {},
-    byDifficulty: {},
-  };
-}
-
-function addToBucket(
-  existing: LearningDimensionStats | undefined,
-  attempts: number,
-  correctDelta: number,
-): LearningDimensionStats {
-  const nextAttempted = (existing?.attempted ?? 0) + attempts;
-  const nextCorrect = (existing?.correct ?? 0) + correctDelta;
-  return {
-    attempted: nextAttempted,
-    correct: nextCorrect,
-    accuracyPercent: computeAccuracyPercent(nextCorrect, nextAttempted),
-  };
-}
-
-/**
- * Updates topic-, category-, and difficulty-wise learning analytics from a completed
- * match's genuine question outcomes.
- *
- * - Counts only questions with `attempts > 0` (accepted answer submissions).
- * - When `questionOutcomes` is omitted (e.g., legacy data), increments
- *   `legacyUnclassifiedMatches` without fabricating topic statistics.
- */
-export function updateLearningAnalytics(
-  current: LearningAnalyticsState,
-  questionOutcomes?: readonly MatchQuestionOutcome[],
-): LearningAnalyticsState {
-  if (!questionOutcomes) {
-    return {
-      ...current,
-      legacyUnclassifiedMatches: current.legacyUnclassifiedMatches + 1,
-    };
-  }
-
-  const nextByTopic: Record<string, LearningDimensionStats> = { ...current.byTopic };
-  const nextByCategory: Partial<Record<PuzzleCategory, LearningDimensionStats>> = {
-    ...current.byCategory,
-  };
-  const nextByDifficulty: Partial<Record<Difficulty, LearningDimensionStats>> = {
-    ...current.byDifficulty,
-  };
-
-  for (const item of questionOutcomes) {
-    if (item.attempts <= 0) {
-      continue;
-    }
-    const correctDelta = item.correct ? 1 : 0;
-    nextByTopic[item.topic] = addToBucket(
-      nextByTopic[item.topic],
-      item.attempts,
-      correctDelta,
-    );
-    nextByCategory[item.category] = addToBucket(
-      nextByCategory[item.category],
-      item.attempts,
-      correctDelta,
-    );
-    nextByDifficulty[item.difficulty] = addToBucket(
-      nextByDifficulty[item.difficulty],
-      item.attempts,
-      correctDelta,
-    );
-  }
-
-  return {
-    trackedMatches: current.trackedMatches + 1,
-    legacyUnclassifiedMatches: current.legacyUnclassifiedMatches,
-    byTopic: nextByTopic,
-    byCategory: nextByCategory,
-    byDifficulty: nextByDifficulty,
-  };
 }
 
 /**

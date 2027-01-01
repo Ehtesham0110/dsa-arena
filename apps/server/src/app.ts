@@ -13,8 +13,10 @@ import { RoomManager } from './rooms/RoomManager';
 import { registerAuthRoutes } from './routes/auth';
 import { registerFriendsRoutes } from './routes/friends';
 import { registerHealthRoutes } from './routes/health';
+import { registerProgressionRoutes } from './routes/progression';
 import { AppError } from './security/errors';
 import { SlidingWindowRateLimiter } from './security/rateLimiter';
+import { recordOnlineMatch } from './services/progressionService';
 
 export interface ServerBundle {
   readonly app: FastifyInstance;
@@ -91,6 +93,31 @@ export async function createServerApp(
     rateLimiter,
   });
 
+  if (!matchOptions?.onMatchPersist) {
+    matchManager.setPersistenceHooks({
+      onMatchPersist: (input) => recordOnlineMatch(input),
+      onProgressionUpdated: (result) => {
+        const updatedRooms = new Set<string>();
+        for (const slot of ['player1', 'player2'] as const) {
+          const p = result.participants[slot];
+          const updatedRoom = roomManager.syncUserLevel(p.userId, p.newLevel);
+          if (updatedRoom) {
+            updatedRooms.add(updatedRoom.roomId);
+          }
+        }
+        for (const roomId of updatedRooms) {
+          emitRoomUpdate(roomId);
+        }
+      },
+      onPersistenceError: (err, input) => {
+        app.log.error(
+          { err, matchId: input.matchId, roomId: input.roomId },
+          'Failed to persist completed online match progression',
+        );
+      },
+    });
+  }
+
   await registerHealthRoutes(app);
   await registerAuthRoutes(app, {
     config,
@@ -98,6 +125,7 @@ export async function createServerApp(
     roomManager,
     emitRoomUpdate,
   });
+  await registerProgressionRoutes(app, { config });
   await registerFriendsRoutes(app, {
     config,
     presence,
@@ -108,6 +136,7 @@ export async function createServerApp(
 
   const close = async () => {
     matchManager.clear();
+    await matchManager.flushPendingPersistence();
     await io.close();
     await app.close();
     roomManager.clear();

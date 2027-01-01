@@ -192,6 +192,9 @@ describe('Milestone 3.2 / M4.7.7A: Clean Lobby & Real Online Friends Panel Integ
     const html = renderToStaticMarkup(<LobbyUI onPlay={() => {}} onOpenGarage={() => {}} />);
 
     expect(html).toContain('DSA ARENA');
+    expect(html).toContain('JOIN A ROOM');
+    expect(html.match(/data-testid="online-room-code-input"/g)).toHaveLength(1);
+    expect(html).toContain('data-testid="online-room-join-btn"');
     expect(html).toContain('data-testid="lobby-nav-home"');
     expect(html).toContain('data-testid="lobby-nav-garage"');
     expect(html).not.toContain('data-testid="lobby-nav-leaderboard"');

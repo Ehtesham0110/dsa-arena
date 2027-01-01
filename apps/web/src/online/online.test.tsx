@@ -44,6 +44,9 @@ describe('Milestone 4.3: Frontend Online Integration & Mode Safety', () => {
       />,
     );
     expect(modeHtml).toContain('ONLINE 1V1');
+    expect(modeHtml).toContain('Connected');
+    expect(modeHtml).toMatch(/aria-pressed="true"[^>]*data-testid="mode-card-friends-race"/);
+    expect(modeHtml).toContain('data-testid="summary-mode">ONLINE 1V1');
     expect(modeHtml).toContain('data-testid="mode-card-friends-race"');
     expect(modeHtml).not.toContain('disabled=""[^>]*data-testid="mode-card-friends-race"');
 
@@ -58,7 +61,8 @@ describe('Milestone 4.3: Frontend Online Integration & Mode Safety', () => {
     );
     expect(prepHtml).toContain('data-testid="prep-online-room-box"');
     expect(prepHtml).toContain('data-testid="prep-create-room-btn"');
-    expect(prepHtml).toContain('data-testid="prep-join-code-btn"');
+    expect(prepHtml).not.toContain('prep-join-code-input');
+    expect(prepHtml).toContain('Join from Home');
     expect(prepHtml).toContain('WAITING FOR PLAYERS (1V1)');
   });
 });

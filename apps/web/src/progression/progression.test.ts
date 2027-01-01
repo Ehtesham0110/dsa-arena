@@ -35,6 +35,13 @@ function makeCompletedMatch(
 }
 
 describe('Milestone 3.5.1: XP Rules & Level Curve', () => {
+  it('rejects Online finishes before the local reward processor can grant AI XP', () => {
+    const state = createInitialProgressionState();
+    const result = processCompletedMatch(state, makeCompletedMatch({ mode: 'ONLINE_HUMAN' }));
+    expect(result.reason).toBe('INELIGIBLE_MODE');
+    expect(result.state).toBe(state);
+  });
+
   it('computes itemized XP per correct answer, completion bonus, and victory bonus', () => {
     expect(DEFAULT_XP_REWARD_RULES).toEqual({
       xpPerCorrectAnswer: 10,
